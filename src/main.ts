@@ -1,7 +1,7 @@
 import path from "node:path";
 import { realpath } from "node:fs/promises";
 import {
-  Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile, normalizePath, type Editor, type TAbstractFile
+  Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile, normalizePath, setIcon, type Editor, type TAbstractFile
 } from "obsidian";
 import { commentEditorExtension } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
@@ -50,6 +50,8 @@ export default class MiaoObsidian extends Plugin {
   private comments!: Comments;
   private readonly dockerDraft = new Draft();
   private readonly commentDrafts = new Map<string, { draft: Draft; path?: string }>();
+  private readonly commentActionByView = new WeakMap<MarkdownView, HTMLElement>();
+  private readonly commentActions = new Set<HTMLElement>();
   private selectionDraftKey?: string;
   private readonly geometry: FloatingGeometry = {};
   private shape: Shape = "expanded";
@@ -115,7 +117,7 @@ export default class MiaoObsidian extends Plugin {
       const key = this.comments.draft?.key;
       if (this.selectionDraftKey && this.selectionDraftKey !== key) this.dropCommentDraft(this.selectionDraftKey);
       this.selectionDraftKey = key;
-      this.syncReading();
+      this.syncCommentViews();
     }));
     this.registerView(CHAT_VIEW, leaf => new VaultChatView(leaf, this.chatProps, () => {
       if (!this.disposed && this.shape === "docked") { this.shape = "minimized"; this.refresh(); }
@@ -125,6 +127,7 @@ export default class MiaoObsidian extends Plugin {
       path: view => view.state.field(editorInfoField, false)?.file?.path }));
     this.addSettingTab(new MiaoSettingsTab(this.app, this, this.preferences, this.settingsChanged, () => this.detect(true)));
     this.addRibbonIcon("messages-square", "Vault Agent", () => this.toggleChat());
+    this.addRibbonIcon("message-square", "笔记评论", () => this.showComments());
     this.addCommand({ id: "toggle-vault-chat", name: "打开或最小化 Vault Agent", callback: () => this.toggleChat() });
     this.addCommand({ id: "toggle-chat-dock", name: "切换悬浮窗 / 右侧停靠", callback: () => {
       void this.setShape(this.shape === "docked" ? this.lastFloating : "docked").catch(this.report);
@@ -138,9 +141,9 @@ export default class MiaoObsidian extends Plugin {
     this.registerEvent(workspace.on("file-open", file => this.syncFile(file ?? workspace.getActiveFile())));
     this.registerEvent(workspace.on("active-leaf-change", leaf => {
       if (leaf?.view instanceof MarkdownView && leaf.view.file) this.syncFile(leaf.view.file);
-      else this.syncReading();
+      else this.syncCommentViews();
     }));
-    this.registerEvent(workspace.on("layout-change", this.syncReading));
+    this.registerEvent(workspace.on("layout-change", this.syncCommentViews));
     this.registerEvent(workspace.on("editor-change", (_editor, info) => {
       if (info.file?.path === this.comments.path) this.comments.contentsEdited();
     }));
@@ -174,6 +177,8 @@ export default class MiaoObsidian extends Plugin {
   }
   override onunload(): void {
     this.disposed = true;
+    for (const action of this.commentActions) action.remove();
+    this.commentActions.clear();
     this.reading?.destroy();
     this.reading = undefined;
     this.chat?.dispose();
@@ -228,16 +233,61 @@ export default class MiaoObsidian extends Plugin {
     this.chat.fileChanged({ kind, path: file.path, oldPath });
   }
   private syncFile(file: TFile | null): void {
+    if (this.disposed) return;
     this.lastFile = file?.extension === "md" ? file : undefined;
     const move = file && this.titleMoves.get(file);
     // file-open may arrive before vault.rename. The existing state must be
     // moved first, rather than opening a fresh state at the destination.
-    if (move && !move.migration && this.comments.path === move.from) return;
+    if (move && !move.migration && this.comments.path === move.from) {
+      this.syncCommentActions();
+      return;
+    }
     void this.comments.open(this.lastFile?.path).catch(this.report);
     this.refresh();
   }
-  private syncReading = (): void => {
+  private syncCommentViews = (): void => {
     if (this.disposed) return;
+    this.syncCommentActions();
+    this.syncReading();
+  };
+  private syncCommentActions(): void {
+    const count = this.comments.threads.filter(thread => !thread.resolvedAt).length;
+    const stale = new Set(this.commentActions);
+    for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
+      if (!(view instanceof MarkdownView)) continue;
+      const actions = view.containerEl.querySelector<HTMLElement>(".view-actions");
+      if (!actions) continue;
+      let action = this.commentActionByView.get(view);
+      if (!action) {
+        action = actions.ownerDocument.createElement("button");
+        action.setAttribute("type", "button");
+        action.className = "clickable-icon view-action miao-note-comments-action";
+        setIcon(action, "message-square");
+        action.addEventListener("click", () => {
+          if (view.file?.path !== this.comments.path) this.syncFile(view.file);
+          this.showComments();
+        });
+        this.commentActionByView.set(view, action);
+      }
+      if (action.parentElement !== actions) actions.prepend(action);
+      this.commentActions.add(action);
+      stale.delete(action);
+
+      const activeCount = view.file?.path === this.comments.path ? count : 0;
+      const label = activeCount ? `打开笔记评论（${activeCount} 条进行中）` : "打开笔记评论";
+      if (action.getAttribute("aria-label") !== label) action.setAttribute("aria-label", label);
+      const badge = action.querySelector(".miao-action-count");
+      if (activeCount) {
+        const el = badge ?? action.createSpan({ cls: "miao-action-count", attr: { "aria-hidden": "true" } });
+        if (el.textContent !== String(activeCount)) el.textContent = String(activeCount);
+      } else badge?.remove();
+    }
+    for (const action of stale) {
+      action.remove();
+      this.commentActions.delete(action);
+    }
+  }
+  private syncReading(): void {
     const workspace = this.app.workspace;
     // Keep the note's layer mounted while its comment sidebar has focus.
     const view = workspace.getActiveViewOfType(MarkdownView) ?? this.reading?.view;
@@ -248,7 +298,7 @@ export default class MiaoObsidian extends Plugin {
       this.reading = preview?.isConnected && view ? new ReadingCommentLayer(view, preview, this.commentBridge) : undefined;
     }
     this.reading?.schedule();
-  };
+  }
   private moveComments(from: string, to: string): Promise<void> {
     for (const draft of this.commentDrafts.values()) {
       if (draft.path === from || draft.path?.startsWith(from + "/")) draft.path = to + draft.path.slice(from.length);

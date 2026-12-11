@@ -1,3 +1,9 @@
+.view-actions .miao-note-comments-action { gap: 4px; }
+.miao-action-count {
+  min-width: 14px; padding-inline: 3px; border-radius: 999px; text-align: center;
+  background: var(--background-modifier-hover); color: var(--text-normal);
+  font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums;
+}
 .miao-float-host { position: absolute; inset: 0; z-index: 24; pointer-events: none; }
 .miao-float, .miao-docked-view, .miao-editor-layer, .miao-menu-host {
   --miao-panel: var(--background-primary);
