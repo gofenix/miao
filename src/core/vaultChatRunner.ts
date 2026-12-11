@@ -16,7 +16,7 @@ export class VaultChat extends Observable {
   session?: ChatSession;
   queue: QueueItem[] = [];
   active?: ActiveChat;
-  attachNote = false;
+  attachNote = true;
   undoing?: string;
   private closed = false;
   private generation = 0;

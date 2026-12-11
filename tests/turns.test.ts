@@ -69,13 +69,18 @@ it("queues rather than steering, supports single-item cancel, and ties changes t
     save: async session => { rows.set(session.id, structuredClone(session)); },
     delete: async () => []
   }, execute, clean, vi.fn());
+  expect(chat.attachNote).toBe(true);
   chat.newChat();
-  chat.send("first", []);
+  chat.send("first", [], { path: "first.md", title: "first" });
   chat.toggleAttachNote();
-  chat.send("drop", [{ path: "attachments/aa.png", name: "a" }]);
+  expect(chat.attachNote).toBe(false);
+  chat.send("drop", [{ path: "attachments/aa.png", name: "a" }], { path: "excluded.md", title: "excluded" });
+  expect(chat.queue[0]?.note).toBeUndefined();
+  chat.toggleAttachNote();
   chat.send("next", [], { path: "note.md", title: "note" });
   chat.cancelQueued(chat.queue[0]!.id);
   await vi.waitFor(() => expect(turns.length).toBe(1));
+  expect(turns[0]?.prompt).toContain("first.md");
   chat.fileChanged({ kind: "create", path: "new.md" });
   chat.fileChanged({ kind: "modify", path: "new.md" });
   release?.();
@@ -120,6 +125,45 @@ it("preserves a draft when clearing editor activation and still lets the draft b
   expect(comments.draft).toBe(pending);
   comments.select(undefined);
   expect(comments.draft).toBeUndefined();
+});
+it("resolves and reopens a comment without discarding its reply or undo record", async () => {
+  const { comments, draft, saved, current } = mockComments();
+  await comments.open("note.md");
+  draft();
+  await comments.send("@Pi rewrite", []);
+  const { id, messages } = comments.threads[0]!;
+  const reply = messages.at(-1)!;
+  await comments.setResolved(id, true);
+  expect(comments.selected).toBeUndefined();
+  expect(saved()[0]).toMatchObject({ id, resolvedAt: expect.any(Number), messages });
+  await expect(comments.send("closed", [], id)).rejects.toThrow("重新打开");
+  await comments.resolveEdit(id, reply.id, "undo");
+  expect(current()).toBe(initial);
+  expect(saved()[0]?.resolvedAt).toBeDefined();
+  await comments.setResolved(id, false);
+  expect(comments.selected).toBe(id);
+  expect(saved()[0]?.resolvedAt).toBeUndefined();
+  expect(saved()[0]?.messages.at(-1)?.editRecord?.reverted).toBe(true);
+});
+it("cannot resolve a comment while the agent or undo is updating it", async () => {
+  const { comments, draft, run, answer, update, saved } = mockComments();
+  await comments.open("note.md");
+  let release!: () => void;
+  run.mockImplementationOnce(async ({ base }) => { await new Promise<void>(done => { release = done; }); return answer(base); });
+  draft();
+  const sending = comments.send("@Pi rewrite", []);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  const id = comments.selected!;
+  await expect(comments.setResolved(id, true)).rejects.toThrow("还有操作在进行");
+  release();
+  await sending;
+  update.mockImplementationOnce(async () => { await new Promise<void>(done => { release = done; }); });
+  const undo = comments.resolveEdit(id, comments.threads[0]!.messages.at(-1)!.id, "undo");
+  await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+  await expect(comments.setResolved(id, true)).rejects.toThrow("还有操作在进行");
+  release();
+  await undo;
+  expect(saved()[0]?.resolvedAt).toBeUndefined();
 });
 it("recognizes real mentions and keeps unaddressed personal comments local", async () => {
   expect([mentionsPi("@Pi go"), mentionsPi("请 @pi 看看"), mentionsPi("(@PI)")]).toEqual([true, true, true]);

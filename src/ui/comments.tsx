@@ -97,10 +97,16 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
     if (compact && !selected && !(event.target as HTMLElement).closest("button, summary, a, input, textarea, .miao-edit-card")) select();
   }}>
     <div class="miao-comment-head">
-      <button type="button" class="miao-comment-title" onClick={select} title={quote} aria-pressed={selected}>
+      <button type="button" class="miao-comment-title" onClick={thread.resolvedAt ? undefined : select} title={quote}
+        aria-pressed={thread.resolvedAt ? undefined : selected} disabled={!!thread.resolvedAt}>
         <Icon name="chat" size={14} /><strong>{quote}</strong>{labels[resolution.status] && <span class={"miao-anchor-status " + resolution.status}>{labels[resolution.status]}</span>}
       </button>
-      <IconButton className="miao-remove-comment" icon="trash" title="删除评论" onClick={() => void ui.remove(thread.id).catch(actions.report)} />
+      {thread.resolvedAt ? <button type="button" class="miao-text-button" disabled={busy}
+        onClick={() => void comments.setResolved(thread.id, false).catch(actions.report)}>重新打开</button> :
+        <IconButton icon="check" title="标记为已解决" disabled={busy} onClick={() => void comments.setResolved(thread.id, true).catch(actions.report)} />}
+      <IconButton className="miao-remove-comment" icon="trash" title="删除评论" onClick={() => {
+        if (globalThis.confirm("删除这条评论及其记录？")) void ui.remove(thread.id).catch(actions.report);
+      }} />
     </div>
     <div class="miao-comment-messages" ref={messages} onScroll={compact ? event => {
       const el = event.currentTarget;
@@ -108,24 +114,28 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
     } : undefined}>
       {visible.map(item => <div class="miao-comment-message" key={item.id}>
         <div class="miao-message-label">{item.role === "user" ? "你" : AGENT_LABELS[item.agent ?? "pi"]}</div>
-        <ReplyBody message={item} actions={actions} source={comments.path ?? ""} />
+        <ReplyBody message={item} actions={actions} source={comments.path ?? ""} compactTrace />
         {item.editRecord && <EditCard edit={item.editRecord} busy={busy}
           resolve={action => comments.resolveEdit(thread.id, item.id, action, source).catch(actions.report)} />}
       </div>)}
     </div>
-    {compact && !selected ? <div class="miao-comment-footer is-compact">
+    {!thread.resolvedAt && (compact && !selected ? <div class="miao-comment-footer is-compact">
       <button type="button" class="miao-comment-reply-trigger" onClick={() => {
         focusReply.current = true;
         onActivate?.();
         comments.select(thread.id);
       }}>{busy ? "正在回复，点击查看…" : "回复评论…"}</button>
-    </div> : <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} autofocus={compact && focusReply.current} busy={busy} />}
+    </div> : <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} autofocus={compact && focusReply.current} busy={busy} />)}
   </article>;
 }
 export function DraftCard({ ui }: { ui: CommentUI }) {
   const draft = ui.comments.draft;
   if (!draft) return null;
-  return <article class="miao-comment-card is-selected" data-miao-draft>
+  return <article class="miao-comment-card is-selected" data-miao-draft onKeyDown={event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    event.preventDefault(); event.stopPropagation();
+    ui.comments.select(undefined);
+  }}>
     <div class="miao-draft-title"><Icon name="chat" size={15} /><strong>添加评论</strong>
       <IconButton icon="close" title="关闭评论草稿" onClick={() => ui.comments.select(undefined)} /></div>
     <blockquote>{draft.anchor.quote}</blockquote>
@@ -136,7 +146,10 @@ export function CommentsPanel({ ui }: { ui: CommentUI }) {
   const { comments, actions } = ui;
   useObservable(comments);
   const [source, setSource] = useState("");
+  const [resolved, setResolved] = useState(false);
   const selected = useRef<HTMLDivElement>(null);
+  const resolvedCount = comments.threads.filter(thread => thread.resolvedAt).length;
+  const threads = comments.threads.filter(thread => !!thread.resolvedAt === resolved);
   useEffect(() => {
     let current = true, sequence = 0;
     const read = () => {
@@ -150,15 +163,19 @@ export function CommentsPanel({ ui }: { ui: CommentUI }) {
     const off = comments.subscribe(read);
     return () => { current = false; off(); };
   }, [comments, actions]);
-  useEffect(() => { selected.current?.scrollIntoView({ block: "nearest" }); }, [comments.selected, comments.draft?.key]);
+  useLayoutEffect(() => { if (comments.selected || comments.draft) setResolved(false); }, [comments.selected, comments.draft?.key]);
+  useEffect(() => { selected.current?.scrollIntoView({ block: "nearest" }); }, [resolved, comments.selected, comments.draft?.key]);
   return <section class="miao-comments-panel">
-    <header><Icon name="chat" size={16} /><div><strong>笔记评论</strong><small title={comments.path}>{comments.path?.split("/").at(-1) ?? "未打开笔记"}</small></div>
-      <span class="miao-count">{comments.threads.length}</span></header>
+    <header><Icon name="chat" size={16} /><div><strong>笔记评论</strong><small title={comments.path}>{comments.path?.split("/").at(-1) ?? "未打开笔记"}</small></div></header>
+    <div class="miao-comment-filter" role="group" aria-label="筛选评论">
+      <button type="button" aria-pressed={!resolved} onClick={() => setResolved(false)}>进行中 <span>{comments.threads.length - resolvedCount}</span></button>
+      <button type="button" aria-pressed={resolved} onClick={() => setResolved(true)}>已解决 <span>{resolvedCount}</span></button>
+    </div>
     <div class="miao-comment-list">
-      {comments.draft && <div ref={selected}><DraftCard ui={ui} /></div>}
-      {!comments.draft && !comments.threads.length && <EmptyState><strong>{comments.path && !comments.ready ? "正在读取评论" : "还没有评论"}</strong>
-        <span>选中文字就能添加评论。</span></EmptyState>}
-      {comments.threads.map(thread => <div key={thread.id} ref={thread.id === comments.selected ? selected : undefined}>
+      {!resolved && comments.draft && <div ref={selected}><DraftCard ui={ui} /></div>}
+      {(resolved || !comments.draft) && !threads.length && <EmptyState><strong>{comments.path && !comments.ready ? "正在读取评论" : resolved ? "没有已解决的评论" : "没有进行中的评论"}</strong>
+        {!resolved && <span>选中文字就能添加评论。</span>}</EmptyState>}
+      {threads.map(thread => <div key={thread.id} ref={thread.id === comments.selected ? selected : undefined}>
         <CommentCard ui={ui} thread={thread} source={source} />
       </div>)}
     </div>
