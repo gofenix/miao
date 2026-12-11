@@ -118,7 +118,7 @@
 .miao-composer-row:focus-within { border-color: var(--miao-accent); }
 .miao-composer-row textarea {
   font: inherit; background: none; border: 0; border-radius: 0; box-shadow: none; flex: 1; min-width: 0; color: var(--text-normal);
-  resize: vertical; min-height: 28px; max-height: 130px; height: 28px; outline: none; padding: 4px 0;
+  resize: none; min-height: 28px; max-height: 130px; height: 28px; outline: none; padding: 4px 0;
 }
 .miao-composer-row textarea:focus { box-shadow: none; }
 .miao-composer-row textarea::placeholder { color: var(--text-muted); }
