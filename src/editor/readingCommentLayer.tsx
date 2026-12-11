@@ -406,17 +406,19 @@ export class ReadingCommentLayer {
       const thread = byId.get(id);
       if (!thread || comments.selected !== id) this.pendingJump = undefined;
       else {
-        const element = thread.anchor.target === "title" ? title : this.marks.get(id)?.[0];
+        const element = thread.anchor.target === "title" ? title : this.marks.get(id)?.find(mark => mark.getClientRects().length);
         if (element?.getClientRects().length) {
           this.pendingJump = undefined;
-          element.scrollIntoView({ block: "center", behavior: commentScrollBehavior(this.win) });
+          // A source-line jump has already moved the viewport. Center the now-mounted mark in place.
+          element.scrollIntoView({ block: "center", behavior: requestedLine == null ? commentScrollBehavior(this.win) : "instant" });
         } else if (thread.anchor.target !== "title") {
           const line = this.sourceLine(thread.anchor);
-          if (line != null && requestedLine !== line && readTopLine() != null) {
+          const { previewMode } = this.view;
+          if (line != null && requestedLine !== line && typeof previewMode.applyScroll === "function") {
             this.pendingJump.requestedLine = line;
             // Use Obsidian's source position to mount the section, then center
             // the precise anchor when the preview's mutation observer fires.
-            this.view.previewMode.applyScroll(line);
+            previewMode.applyScroll(line);
             this.schedule();
           }
         }
