@@ -1,12 +1,12 @@
 import { editsWithOffsets } from "./lineDiff";
-import type { AnchorStatus, Range, TextAnchor } from "./types";
+import type { AnchorStatus, AnchorTarget, Range, TextAnchor } from "./types";
 const CONTEXT = 64;
 export type ResolvedAnchor = { status: AnchorStatus; range?: Range };
-export function makeAnchor(text: string, { from, to }: Range): TextAnchor | undefined {
+export function makeAnchor(text: string, { from, to }: Range, target?: AnchorTarget): TextAnchor | undefined {
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to > text.length || from >= to) return;
   const boundary = (i: number) => /[\uDC00-\uDFFF]/.test(text.charAt(i));
   if (boundary(from) || boundary(to)) return;
-  return { quote: text.slice(from, to), prefix: Array.from(text.slice(Math.max(0, from - CONTEXT * 2), from)).slice(-CONTEXT).join(""),
+  return { ...(target ? { target } : {}), quote: text.slice(from, to), prefix: Array.from(text.slice(Math.max(0, from - CONTEXT * 2), from)).slice(-CONTEXT).join(""),
     suffix: Array.from(text.slice(to, to + CONTEXT * 2)).slice(0, CONTEXT).join(""), offsetHint: from, status: "anchored" };
 }
 export function resolveAnchor(anchor: TextAnchor, text: string): ResolvedAnchor {
@@ -48,7 +48,9 @@ export function anchorAfterAgentEdit(anchor: TextAnchor, before: string, after: 
     return position + shift;
   };
   const range = { from: map(old.from, false), to: map(old.to, true) };
-  const updated = makeAnchor(after, range);
+  const wholeTitle = anchor.target === "title" && old.from === 0 && old.to === before.length;
+  const updated = (wholeTitle ? undefined : makeAnchor(after, range, anchor.target)) ??
+    (anchor.target === "title" ? makeAnchor(after, { from: 0, to: after.length }, "title") : undefined);
   return updated ? { ...updated, quote: anchor.quote, updatedQuote: updated.quote, status: "updatedByAgent" }
     : { ...anchor, updatedQuote: undefined, status: "orphaned", offsetHint: range.from };
 }

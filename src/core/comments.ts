@@ -1,15 +1,17 @@
 import { anchorAfterAgentEdit } from "./anchorEngine";
 import { lineDiff } from "./lineDiff";
+import { proposedTitle } from "./noteTitle";
 import { Observable } from "./observable";
+import { Serial } from "./storage";
 import { threeWayMerge } from "./threeWayMerge";
-import { errorText, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type TextAnchor } from "./types";
+import { errorText, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
 import { mentionedAgent, type RuntimeChoice } from "../runtime/runtimeSelection";
 export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
   onLive: (result: Pick<TurnResult, "segments" | "text">) => void;
 };
-export type DocResult = TurnResult & { proposed?: string };
+export type DocResult = TurnResult & { proposed?: string; proposedTitle?: string };
 export type DocExecutor = (job: DocJob) => Promise<DocResult>;
 export interface CommentRepository {
   get(path: string): Promise<NoteComments | undefined>;
@@ -20,12 +22,18 @@ export interface CommentRepository {
 export interface NoteAccess {
   read(path: string): Promise<string>;
   update(path: string, transform: (current: string) => string): Promise<void>;
+  readTitle(path: string): Promise<string>;
+  renameTitle(path: string, before: string, after: string): Promise<string>;
 }
 type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean };
 export const mentionsPi = (text: string): boolean => mentionedAgent(text, ["pi"]) === "pi";
-function record(base: string, proposed: string, status: CommentEditRecord["status"], before = base, after = proposed): CommentEditRecord {
-  const diffLines = lineDiff(before, after);
-  return { base, proposed, status, autoMerged: false, reverted: false,
+export function canUndoEdit(edit: CommentEditRecord): boolean {
+  return edit.status === "applied" && !edit.reverted && (!!edit.title ||
+    (edit.appliedText != null && (edit.beforeApply ?? edit.base) !== edit.appliedText));
+}
+function record(base: string, proposed: string, status: CommentEditRecord["status"], before = base, after = proposed, title?: TitleChange): CommentEditRecord {
+  const diffLines = before === after ? [] : lineDiff(before, after);
+  return { base, proposed, status, title, autoMerged: false, reverted: false,
     addedLines: diffLines.reduce((n, item) => n + (item.kind === "add" ? item.lines.length : 0), 0),
     removedLines: diffLines.reduce((n, item) => n + (item.kind === "remove" ? item.lines.length : 0), 0),
     diffLines: diffLines.map(item => item.kind === "equal" && item.lines.length > 5
@@ -36,6 +44,7 @@ export class Comments extends Observable {
   selected?: string;
   draft?: { anchor: TextAnchor; key: string };
   private readonly edits = new Set<string>();
+  private readonly writes = new Serial();
   readonly active = new Map<string, { note: NoteState; abort: AbortController }>();
   private readonly states = new Map<string, NoteState>();
   private readonly pending = new Map<NoteState, Promise<void>>();
@@ -134,31 +143,17 @@ export class Comments extends Observable {
     const reply = thread?.messages.find(item => item.id === messageId);
     const edit = reply?.editRecord;
     if (!note || !thread || !reply || !edit || !this.live(note, thread)) return;
-    if (action === "undo" ? edit.status !== "applied" || edit.reverted || (edit.beforeApply ?? edit.base) === edit.appliedText : edit.status !== "conflict") return;
+    if (action === "undo" ? !canUndoEdit(edit) : edit.status !== "conflict") return;
     if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行。");
     this.edits.add(id);
     try {
       if (action === "keep") edit.status = "kept";
       else if (action === "undo") {
-        const before = edit.beforeApply ?? edit.base, applied = edit.appliedText;
-        if (before == null || applied == null) return;
-        const path = note.path;
-        let restored: TextAnchor | undefined;
-        await this.notes.update(path, current => {
-          if (!this.live(note, thread) || note.path !== path) return current;
-          const inverse = threeWayMerge(applied, current, before);
-          if (inverse.kind === "conflict") throw new Error("这段正文后来又改过，未撤销。");
-          const original = edit.anchorBefore ?? thread.anchor;
-          // Keep the previous anchor identity, including earlier AI edits on this thread.
-          restored = original;
-          return inverse.text;
-        });
-        if (!restored || !this.live(note, thread)) return;
-        thread.anchor = restored;
-        edit.reverted = true;
+        await this.writes.run(() => this.undo(note, thread, edit));
       } else {
         if (edit.proposed == null) return;
-        const next = await this.apply(note, thread, edit.base, edit.proposed, undefined, action === "overwrite" ? reviewedText : undefined, action === "overwrite");
+        const next = await this.writes.run(() => this.apply(note, thread, edit.base, edit.proposed!, edit.title,
+          undefined, action === "overwrite" ? reviewedText : undefined, action === "overwrite"));
         if (!next) return;
         if (next.status === "conflict") throw new Error("正文仍有冲突，未覆盖当前内容。");
         reply.editRecord = next;
@@ -170,28 +165,77 @@ export class Comments extends Observable {
   private live(note: NoteState, thread: CommentThread): boolean {
     return !this.closed && !note.deleted && note.threads.includes(thread);
   }
-  private async apply(note: NoteState, thread: CommentThread, base: string, proposed: string, signal?: AbortSignal,
+  private async moveTitle(note: NoteState, path: string, { before, after }: TitleChange): Promise<string> {
+    const next = await this.notes.renameTitle(path, before, after);
+    // The desktop vault event normally moves threads synchronously. Other
+    // NoteAccess implementations hand the new path back for migration here.
+    if (note.path === path && !note.deleted) await this.rename(path, next);
+    return next;
+  }
+  private async writeEdit(note: NoteState, valid: () => boolean, transform?: (text: string) => string, title?: TitleChange): Promise<void> {
+    const before = note.path;
+    const stopped = () => new DOMException("已停止或笔记已移动", "AbortError");
+    if (!valid()) throw stopped();
+    // Before renaming, check that the body can be written. Recheck at the
+    // actual write because the rename can take time and can update backlinks.
+    if (title && transform) transform(await this.notes.read(before));
+    if (!valid() || note.path !== before) throw stopped();
+    const path = title ? await this.moveTitle(note, before, title) : before;
+    try {
+      if (!valid() || note.path !== path) throw stopped();
+      if (transform) await this.notes.update(path, current => {
+        if (!valid() || note.path !== path) throw stopped();
+        return transform(current);
+      });
+    } catch (failure) {
+      if (title && !note.deleted && note.path === path) {
+        try { await this.moveTitle(note, path, { before: title.after, after: title.before }); }
+        catch (rollback) {
+          throw new Error(errorText(failure) + " 标题仍为「" + title.after + "」，无法自动回退。" + errorText(rollback));
+        }
+      }
+      throw failure;
+    }
+  }
+  private async undo(note: NoteState, thread: CommentThread, edit: CommentEditRecord): Promise<void> {
+    const before = edit.beforeApply ?? edit.base, applied = edit.appliedText;
+    const body = applied != null && before !== applied ? (current: string) => {
+      const inverse = threeWayMerge(applied, current, before);
+      if (inverse.kind === "conflict") throw new Error("这段正文后来又改过，未撤销。");
+      return inverse.text;
+    } : undefined;
+    const title = edit.title && { before: edit.title.after, after: edit.title.before };
+    await this.writeEdit(note, () => this.live(note, thread), body, title);
+    if (!this.live(note, thread)) return;
+    thread.anchor = edit.anchorBefore ?? thread.anchor;
+    edit.reverted = true;
+  }
+  private async apply(note: NoteState, thread: CommentThread, base: string, proposed: string, title?: TitleChange, signal?: AbortSignal,
     reviewedText?: string, overwrite = false): Promise<CommentEditRecord | undefined> {
     // The transform runs inside the editor or Vault.process, on the latest text at write time.
-    const path = note.path;
     let decision: { current: string; next: string; merged: boolean } | undefined;
-    let conflict = false;
-    await this.notes.update(path, current => {
-      if (!this.live(note, thread) || signal?.aborted || note.path !== path) return current;
+    const conflict = new Error("正文有冲突。");
+    const body = base === proposed ? undefined : (current: string) => {
       if (overwrite && reviewedText !== current) throw new Error("正文在查看之后有更新，请确认最新内容后再试。");
       const result = threeWayMerge(base, current, proposed);
-      if (!overwrite && result.kind === "conflict") { conflict = true; return current; }
+      if (!overwrite && result.kind === "conflict") throw conflict;
       const next = overwrite ? proposed : result.kind === "clean" ? result.text : current;
       decision = { current, next, merged: !overwrite && result.kind === "clean" && result.autoMerged };
       return next;
-    });
+    };
+    try { await this.writeEdit(note, () => this.live(note, thread) && !signal?.aborted, body, title); }
+    catch (failure) {
+      if (failure === conflict) return record(base, proposed, "conflict", base, proposed, title);
+      throw failure;
+    }
     if (!this.live(note, thread)) return;
-    if (conflict) return record(base, proposed, "conflict");
-    if (!decision) return;
-    const { current, next, merged } = decision;
+    if (!decision && !title) return;
+    const { current, next, merged } = decision ?? { current: base, next: base, merged: false };
     const anchorBefore = thread.anchor;
-    thread.anchor = anchorAfterAgentEdit(anchorBefore, current, next);
-    return { ...record(base, proposed, "applied", current, next), proposed: undefined, beforeApply: current === base ? undefined : current, appliedText: next, autoMerged: merged, anchorBefore };
+    if (anchorBefore.target === "title") {
+      if (title) thread.anchor = anchorAfterAgentEdit(anchorBefore, title.before, title.after);
+    } else thread.anchor = anchorAfterAgentEdit(anchorBefore, current, next);
+    return { ...record(base, proposed, "applied", current, next, title), proposed: undefined, beforeApply: current === base ? undefined : current, appliedText: next, autoMerged: merged, anchorBefore };
   }
   read(path: string): Promise<string> { return this.notes.read(path); }
   private async run(note: NoteState, thread: CommentThread, abort: AbortController, runtime: RuntimeChoice): Promise<void> {
@@ -202,10 +246,10 @@ export class Comments extends Observable {
     this.publish();
     try {
       const path = note.path;
-      const base = await this.notes.read(path);
+      const [base, beforeTitle] = await Promise.all([this.notes.read(path), this.notes.readTitle(path)]);
       if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       const result = await this.execute({
-        note: { path, title: path.split("/").at(-1)?.replace(/\.md$/i, "") ?? path }, base,
+        note: { path, title: beforeTitle }, base,
         thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).map(item => ({
           id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, attachments: item.attachments
         })) },
@@ -217,9 +261,18 @@ export class Comments extends Observable {
       thread.runtimeSession = result.sessionId;
       thread.runtimeAgent = runtime.agent;
       Object.assign(reply, { text: result.text, status: abort.signal.aborted ? "stopped" : result.status, segments: result.segments, error: result.error, durationMs: Date.now() - reply.at });
-      if (result.proposed != null && result.proposed !== base && reply.status === "done") {
-        try { reply.editRecord = await this.apply(note, thread, base, result.proposed, abort.signal); }
-        catch (error) { reply.editRecord = record(base, result.proposed, "conflict"); reply.error = errorText(error); }
+      if (reply.status === "done") {
+        const nextTitle = result.proposedTitle == null ? undefined : proposedTitle(result.proposedTitle, beforeTitle);
+        const title = nextTitle == null ? undefined : { before: beforeTitle, after: nextTitle };
+        const proposed = result.proposed ?? base;
+        if (proposed !== base || title) {
+          try { reply.editRecord = await this.writes.run(() => this.apply(note, thread, base, proposed, title, abort.signal)); }
+          catch (error) {
+            if (abort.signal.aborted) reply.status = "stopped";
+            else reply.editRecord = record(base, proposed, "conflict", base, proposed, title);
+            reply.error = errorText(error);
+          }
+        }
       }
     } catch (failure) {
       reply.status = abort.signal.aborted ? "stopped" : "error";
