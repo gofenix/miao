@@ -65,6 +65,7 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
       </Popover>}
       <div class="miao-header-spacer" />
       {collapsed && busy && <span class="miao-run-status"><i class="miao-pulse" /><Elapsed at={activeReply?.at ?? active.at} /></span>}
+      {collapsed && <IconButton icon="expand" title="展开对话" onClick={() => setShape("expanded")} />}
       {floating && <IconButton icon="minimize" title={collapsed ? "最小化对话" : "折叠对话"} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}
       <IconButton icon={floating ? "panel" : "expand"} title={floating ? "停靠到右侧" : "切回悬浮窗"} onClick={() => setShape(floating ? "docked" : "expanded")} />
     </header>
@@ -88,7 +89,7 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
       {!collapsed && !!items.length && <div class="miao-queue"><span>等待发送 · {items.length}</span>{items.map(item =>
         <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" title="取消这条排队消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
       <Composer draft={draft} actions={actions} runtime={runtime} placeholder={busy ? agent + " 正在处理…" : "问问 " + agent + "…"}
-        stop={busy ? () => chat.stop() : undefined} onFocus={collapsed ? () => setShape("expanded") : undefined}
+        stop={busy ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
           title={(chat.attachNote ? "不附带 " : "附带 ") + note.path} aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
           <Icon name="file" size={13} /><span>{note.path.split("/").at(-1)}</span>

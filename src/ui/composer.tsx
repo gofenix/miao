@@ -5,14 +5,15 @@ import { AGENT_LABELS, type AgentKind, type RuntimeSelection } from "../runtime/
 import { RuntimeSelector } from "./runtimeSelector";
 import { Draft, Icon, useObservable, type UIActions } from "./shared";
 
-export function Composer({ draft, actions, runtime, submit, placeholder, comment, leading, disabled = false, autofocus = false, stop, onFocus }: {
+export function Composer({ draft, actions, runtime, submit, placeholder, comment, leading, disabled = false, autofocus = false, stop, preserveHeightOnSubmit = false }: {
   draft: Draft; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
   placeholder: string; comment?: { toAgent: boolean; set: (value: boolean) => void }; leading?: ComponentChildren;
-  disabled?: boolean; autofocus?: boolean; stop?: () => void; onFocus?: () => void;
+  disabled?: boolean; autofocus?: boolean; stop?: () => void; preserveHeightOnSubmit?: boolean;
 }) {
   useObservable(draft);
   useObservable(runtime);
   const area = useRef<HTMLTextAreaElement>(null);
+  const holdHeight = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState<{ from: number; query: string }>();
   const [highlighted, setHighlighted] = useState(0);
@@ -21,7 +22,8 @@ export function Composer({ draft, actions, runtime, submit, placeholder, comment
   const matches = menu ? runtime.agents.filter(agent => agent.startsWith(menu.query)) : [];
   useEffect(() => { if (autofocus) { area.current?.focus(); area.current?.setSelectionRange(draft.text.length, draft.text.length); } }, [autofocus, draft]);
   useLayoutEffect(() => {
-    if (!area.current) return;
+    if (!area.current || (holdHeight.current && !draft.text)) return;
+    holdHeight.current = false;
     area.current.style.height = "auto";
     area.current.style.height = area.current.scrollHeight + "px";
   }, [draft.text]);
@@ -29,6 +31,9 @@ export function Composer({ draft, actions, runtime, submit, placeholder, comment
   async function send() {
     if (!enabled) return;
     const text = draft.text, files = draft.attachments;
+    // Clearing a multiline draft and expanding happen together. Keep the same
+    // bottom-anchored input rect until the next draft starts.
+    holdHeight.current = preserveHeightOnSubmit;
     draft.clear();
     setMenu(undefined);
     setSending(true);
@@ -71,7 +76,7 @@ export function Composer({ draft, actions, runtime, submit, placeholder, comment
     </div>)}</div>}
     <textarea aria-label={placeholder} ref={area} rows={1} placeholder={placeholder} value={draft.text}
       disabled={disabled} readOnly={sending} aria-controls={matches.length ? menuId : undefined} aria-expanded={comment ? !!matches.length : undefined}
-      onFocus={onFocus} onInput={event => { draft.set(event.currentTarget.value); detect(event.currentTarget); }}
+      onInput={event => { holdHeight.current = false; draft.set(event.currentTarget.value); detect(event.currentTarget); }}
       onBlur={() => setMenu(undefined)}
       onPaste={event => {
         const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));

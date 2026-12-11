@@ -8,6 +8,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { Comments, type NoteAccess, type DocExecutor } from "../src/core/comments";
 import { VaultChat } from "../src/core/vaultChatRunner";
 import { makeAnchor, resolveAnchor } from "../src/core/anchorEngine";
+import { noteTitle, titleRenamePath } from "../src/core/noteTitle";
 import { errorText, message, uid, type ChatSession, type FileChange, type NoteComments, type Shape } from "../src/core/types";
 import { runTurn, type TurnExecutor } from "../src/runtime/runTurn";
 import { commentEditorExtension } from "../src/editor/floatingCommentLayer";
@@ -50,7 +51,7 @@ function pause(signal: AbortSignal, ms = 410): Promise<void> {
     if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
   });
 }
-function mock(onChange?: (file: FileChange, content: string) => void): TurnExecutor {
+function mock(onChange?: (file: FileChange, content: string) => void, title = false): TurnExecutor {
   return async ({ signal, sessionId }, observer) => {
     observer.session(sessionId ?? "preview-" + uid());
     await pause(signal, 210);
@@ -62,12 +63,13 @@ function mock(onChange?: (file: FileChange, content: string) => void): TurnExecu
     const line = "- 附上当前版本的实测证据\n";
     const before = notes.get(actionNote) ?? "";
     const after = before.includes(line) ? before : before + line;
-    observer.event({ type: "tool-start", id: "edit", name: onChange ? "write" : "edit", summary: onChange ? actionNote : "target.md",
-      target: onChange ? actionNote : "target.md", ...(onChange ? { mutation: { content: after } } : {}) });
+    const target = onChange ? actionNote : title ? "title.txt" : "target.md";
+    observer.event({ type: "tool-start", id: "edit", name: onChange ? "write" : "edit", summary: target,
+      target, ...(onChange ? { mutation: { content: after } } : {}) });
     await pause(signal);
     if (before !== after) onChange?.({ path: actionNote, kind: "modify" }, after);
     observer.event({ type: "tool-end", id: "edit", summary: before === after && onChange ? "无需变更" : "1 处变更", failed: false, durationMs: 410 });
-    observer.event({ type: "text", delta: onChange ? "已在「行动项」里补充一条验收任务。" : "我写了一版更具体的表述。" });
+    observer.event({ type: "text", delta: onChange ? "已在「行动项」里补充一条验收任务。" : title ? "我改了顶部笔记标题，正文保持不变。" : "我写了一版更具体的表述。" });
     await pause(signal, 200);
     observer.event({ type: "text", delta: onChange ? "\n\n点 [[行动项]] 可跳转，也可以撤销这轮写入。" : "\n\n没冲突就会原地写回，改动可以在这条评论里撤销。" });
     observer.event({ type: "completed" });
@@ -100,6 +102,7 @@ function Preview() {
   const noticeTimer = useRef<number>();
   const editorHost = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>();
+  const inlineTitle = useRef<HTMLDivElement>();
   const current = useRef(home);
   const actions = useRef<UIActions>({
     attach: async file => {
@@ -115,16 +118,32 @@ function Preview() {
       noticeTimer.current = window.setTimeout(() => setNotice(""), 3800);
     }
   }).current;
-  const executor: DocExecutor = async ({ base, request, thread, onLive }) => {
-    const result = await runTurn(mock(), request, thread.messages.slice(0, -1), (segments, text) => onLive({ segments, text }));
+  const executor: DocExecutor = async ({ note, base, request, thread, onLive }) => {
+    const title = thread.anchor.target === "title";
+    const result = await runTurn(mock(undefined, title), request, thread.messages.slice(0, -1), (segments, text) => onLive({ segments, text }));
+    if (result.status !== "done") return result;
+    if (title) return { ...result, proposedTitle: note.title + "（修订）" };
     const range = resolveAnchor(thread.anchor, base).range;
-    if (result.status !== "done" || !range) return result;
+    if (!range) return result;
     const text = base.slice(range.from, range.to);
     const rewritten = text.replace(/[。.!?？!！\s]+$/, "") + "，并附上可复查的版本号和验证证据。";
     return { ...result, proposed: base.slice(0, range.from) + rewritten + base.slice(range.to) };
   };
   const noteAccess: VaultUndoAccess & NoteAccess = {
     read: async path => current.current === path && editor.current ? editor.current.state.doc.toString() : notes.get(path) ?? "",
+    readTitle: async path => noteTitle(path),
+    renameTitle: async (path, before, after) => {
+      const next = titleRenamePath(path, before, after), text = notes.get(path);
+      if (text == null || notes.has(next)) throw new Error("同名笔记已存在或原笔记已移动。");
+      notes.set(next, text);
+      notes.delete(path);
+      if (current.current === path) {
+        current.current = next;
+        if (inlineTitle.current) inlineTitle.current.textContent = after;
+        setPath(next);
+      }
+      return next;
+    },
     update: async (path, transform) => {
       const before = notes.get(path) ?? "", after = transform(before);
       if (after === before) return;
@@ -141,7 +160,10 @@ function Preview() {
   const [comments] = useState(() => new Comments({
     get: async path => structuredClone(sidecars.get(path)),
     save: async (path, threads) => { sidecars.set(path, structuredClone({ id: sidecars.get(path)?.id ?? uid(), threads })); },
-    rename: async () => {}, delete: async () => []
+    rename: async (from, to) => {
+      const saved = sidecars.get(from);
+      if (saved) { sidecars.delete(from); sidecars.set(to, saved); }
+    }, delete: async () => []
   }, noteAccess, executor, actions.remove, actions.report));
   const [chat] = useState(() => {
     const instance = new VaultChat({
@@ -194,12 +216,20 @@ function Preview() {
     current.current = file;
     setPath(file);
     editor.current?.setState(state(notes.get(file)!));
+    if (inlineTitle.current) inlineTitle.current.textContent = noteTitle(file);
     void comments.open(file).catch(actions.report);
   }
   useEffect(() => {
     if (!editorHost.current) return;
     const view = new EditorView({ state: state(notes.get(home)!), parent: editorHost.current });
     editor.current = view;
+    const title = document.createElement("div");
+    title.className = "inline-title";
+    title.contentEditable = "true";
+    title.setAttribute("aria-label", "笔记标题");
+    title.textContent = noteTitle(home);
+    view.scrollDOM.prepend(title);
+    inlineTitle.current = title;
     void comments.open(home).then(() => {
       if (comments.path === home && comments.threads[0]) comments.select(comments.threads[0].id);
     }).catch(actions.report);
@@ -226,7 +256,7 @@ function Preview() {
         {[...notes.keys()].map(file => <button key={file} type="button" class={file === path ? "active" : ""} aria-label={file}
           onClick={() => openFile(file)}><Icon name="file" size={15} /><span>{file.split("/").at(-1)}</span></button>)}</nav>
       <section class="preview-paper"><div class="preview-breadcrumb"><Icon name="file" size={13} />{path}</div><div class="preview-editor" ref={editorHost} />
-        <div class="preview-bottom"><strong>操作提示</strong><span>划选正文 → 评论 → 让 Pi 改写 → 展开行内 Diff 或撤销</span></div></section>
+        <div class="preview-bottom"><strong>操作提示</strong><span>划选顶部标题或正文 → 评论 → 让 Pi 改写 → 查看行内 Diff 或撤销</span></div></section>
       {sidebarOpen && <aside class="preview-sidebar miao-docked-view">
         {sidebar === "chat" ? <ChatView {...chatProps} shape="docked" /> : <CommentsPanel ui={commentUI()} />}
       </aside>}

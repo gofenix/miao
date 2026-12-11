@@ -18,14 +18,13 @@ describe("floating chat geometry", () => {
     expect(fitFloatingGeometry(workspace, dragged)).toEqual({ ...dragged, height: 520 });
   });
 
-  it("uses 360px and 384px widths without shifting the bottom or right edge across shapes", () => {
-    expect(fitFloatingShape(workspace, {}, "collapsed")).toEqual({ right: 20, bottom: 36, width: 360, height: undefined });
-    const dragged = { right: 120, bottom: 160 };
+  it("uses the exact expanded width and edges in the collapsed shape, including after resize", () => {
+    expect(fitFloatingShape(workspace, {}, "collapsed")).toEqual({ right: 20, bottom: 36, width: 384, height: undefined });
+    const dragged = { right: 120, bottom: 160, width: 465 };
     for (const size of [workspace, { width: 330, height: 280 }]) {
       const expanded = fitFloatingShape(size, dragged, "expanded");
-      for (const shape of ["collapsed", "minimized"] as const) {
-        expect(fitFloatingShape(size, dragged, shape)).toMatchObject({ right: expanded.right, bottom: expanded.bottom });
-      }
+      expect(fitFloatingShape(size, dragged, "collapsed")).toEqual({ ...expanded, height: undefined });
+      expect(fitFloatingShape(size, dragged, "minimized")).toMatchObject({ right: expanded.right, bottom: expanded.bottom });
     }
   });
 
