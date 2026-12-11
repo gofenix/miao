@@ -2,7 +2,8 @@ import { render } from "preact";
 import type { MarkdownView } from "obsidian";
 import { findPlainRange, makeAnchor, makeAnchorFromPlainSelection, projectMarkdown, projectPlainText, resolveAnchor } from "../core/anchorEngine";
 import type { Range, TextAnchor } from "../core/types";
-import { commentRail, type CommentBridge, type VisibleComment } from "./commentRail";
+import { commentRail, commentScrollBehavior, orderVisibleComments, type CommentBridge, type VisibleComment } from "./commentRail";
+import { documentCommentOrder, type CommentAnchorBox } from "./layout";
 import { SelectionToolbar } from "./selection";
 
 type Mode = "open" | "selected" | "draft";
@@ -75,9 +76,11 @@ export class ReadingCommentLayer {
   private frame?: number;
   private destroyed = false;
   private selecting = false;
-  private wide = false;
+  private wide?: boolean;
+  private pendingJump?: { id: string; requestedLine?: number };
   private dirty = true;
   private source?: string;
+  private lineStarts = [0];
   private projection?: ReturnType<typeof projectMarkdown>;
   private dom?: ReturnType<typeof collectText>;
   private lastTargets?: string;
@@ -164,10 +167,20 @@ export class ReadingCommentLayer {
   };
 
   private select = (id: string) => {
-    this.bridge.ui().comments.select(id);
-    if (this.wide) this.bridge.avoidChat();
-    else this.bridge.showSidebar();
+    this.bridge.ui().comments.selectInRail(id);
+    this.bridge.avoidChat();
   };
+
+  jump = (id: string) => {
+    this.select(id);
+    this.pendingJump = { id };
+    this.schedule();
+  };
+
+  private sourceLine(anchor: TextAnchor): number | undefined {
+    const range = this.sourceRanges.get(anchor);
+    if (range) return lowerBound(this.lineStarts, range.from + 1) - 1;
+  }
 
   private click = (event: MouseEvent) => {
     const target = event.target as Element;
@@ -176,7 +189,7 @@ export class ReadingCommentLayer {
     const mark = target.closest?.<HTMLElement>(".miao-reading-mark[data-miao-thread]");
     let id = mark?.dataset.miaoThread;
     if (!id && this.title?.contains(target)) {
-      const titles = comments.threads.filter(thread => !thread.resolvedAt && thread.anchor.target === "title");
+      const titles = comments.threads.filter(thread => thread.resolvedAt == null && thread.anchor.target === "title");
       id = (titles.find(thread => thread.id === comments.selected) ?? titles[0])?.id;
     }
     if (id === "draft") return;
@@ -306,8 +319,7 @@ export class ReadingCommentLayer {
       this.dismissed = key;
       this.win.getSelection()?.removeAllRanges();
       this.bridge.ui().comments.startDraft(anchor);
-      if (this.preview.clientWidth >= this.bridge.wideThreshold()) this.bridge.avoidChat();
-      else this.bridge.showSidebar();
+      this.bridge.avoidChat();
       this.schedule();
     }} />;
   }
@@ -318,6 +330,7 @@ export class ReadingCommentLayer {
     const source = this.view.previewMode.get();
     if (source !== this.source) {
       this.source = source;
+      this.lineStarts = [0, ...Array.from(source.matchAll(/\n/g), match => match.index + 1)];
       this.sourceRanges.clear();
       this.projection = undefined;
       this.dirty = true;
@@ -326,30 +339,89 @@ export class ReadingCommentLayer {
     const title = preview.querySelector<HTMLElement>(".inline-title") ?? undefined;
     if (this.sizer !== sizer) { this.sizer = sizer; this.dirty = true; this.dom = undefined; }
     if (this.title !== title) { this.updateTitle(this.title); this.title = title; }
-    const threads = comments.threads.filter(thread => !thread.resolvedAt), draft = comments.draft;
+    const threads = comments.threads.filter(thread => thread.resolvedAt == null), draft = comments.draft;
     const targets: ReadingTarget[] = threads.map(thread => ({ id: thread.id, anchor: thread.anchor,
       mode: thread.id === comments.selected ? "selected" : "open" }));
     if (draft) targets.push({ id: "draft", anchor: draft.anchor, mode: "draft" });
     const titles = targets.filter(item => item.anchor.target === "title");
     this.updateTitle(title, [...modes].reverse().find(mode => titles.some(item => item.mode === mode)));
     this.refreshMarks(targets.filter(item => item.anchor.target !== "title"), source);
-    this.wide = !!targets.length && preview.clientWidth >= bridge.wideThreshold();
-    preview.classList.toggle("miao-reading-wide", this.wide);
+    const wide = preview.clientWidth >= bridge.wideThreshold();
+    const expanded = comments.railExpanded(wide);
+    preview.classList.toggle("miao-reading-wide", wide && expanded);
+    if (wide !== this.wide) { this.wide = wide; bridge.onWidthChange?.(); }
     Object.assign(layer.style, { top: preview.scrollTop + "px", left: preview.scrollLeft + "px",
       width: preview.clientWidth + "px", height: preview.clientHeight + "px" });
     const bounds = layer.getBoundingClientRect(), min = 4;
     const max = bounds.height - 4 - bridge.bottomReserve(bounds);
+    let topLine: number | undefined;
+    let measuredScroll = false;
+    const readTopLine = () => {
+      if (!measuredScroll) {
+        const line = this.view.previewMode.getScroll?.();
+        if (typeof line === "number" && Number.isFinite(line)) topLine = line;
+        measuredScroll = true;
+      }
+      return topLine;
+    };
     const visible: VisibleComment[] = [];
+    const anchors: CommentAnchorBox[] = [];
     const byId = new Map(threads.map(thread => [thread.id, thread]));
+    const order = documentCommentOrder(targets.map(({ id, anchor }) => ({
+      id, title: anchor.target === "title", offset: this.sourceRanges.get(anchor)?.from ?? anchor.offsetHint
+    })));
     for (const target of targets) {
       const elements = target.anchor.target === "title" ? (title ? [title] : []) : this.marks.get(target.id) ?? [];
-      const rect = elements.flatMap(el => Array.from(el.getClientRects())).find(rect => rect.height && rect.bottom > bounds.top && rect.top < bounds.bottom);
-      if (rect) visible.push({ id: target.id, anchor: rect.top - bounds.top, selected: target.mode !== "open", thread: byId.get(target.id) });
+      const rects = elements.flatMap(el => Array.from(el.getClientRects())).filter(rect => rect.height > 0);
+      const thread = byId.get(target.id), selected = target.mode !== "open";
+      if (thread) for (const { top, bottom } of rects) anchors.push({ id: target.id, top, bottom });
+      const rect = rects.find(rect => rect.bottom > bounds.top && rect.top < bounds.bottom);
+      if (rect) visible.push({ id: target.id, anchor: rect.top - bounds.top, selected, thread });
+      else if (!rects.length) {
+        // Obsidian detaches offscreen sections. Count these anchors by source line
+        // until their actual mark geometry is available.
+        const line = target.anchor.target === "title" ? undefined : this.sourceLine(target.anchor);
+        const firstLine = line == null ? undefined : readTopLine();
+        if (line != null && firstLine != null) {
+          const lineHeight = preview.scrollHeight / this.lineStarts.length;
+          const top = bounds.top + (line - firstLine) * lineHeight;
+          if (line < firstLine || top >= bounds.bottom) {
+            if (thread) anchors.push({ id: target.id, top, bottom: line < firstLine ? Math.min(top + lineHeight, bounds.top) : top + lineHeight });
+            continue;
+          }
+        }
+        visible.push({ id: target.id, anchor: min, selected, thread, unanchored: true });
+      }
     }
-    const nodes = commentRail(layer, bridge, source, visible, this.wide, min, max, this.select);
+    const nodes = commentRail(layer, bridge, source, {
+      visible: orderVisibleComments(visible, order), order: order.filter(id => id !== "draft"),
+      anchors, viewport: bounds, resolvedCount: comments.threads.length - threads.length,
+      wide, expanded, hasDraft: !!draft, min, max, select: this.select, jump: this.jump
+    });
     const toolbar = !draft && this.toolbar(source, bounds, min, max);
     if (toolbar) nodes.push(toolbar);
     render(nodes, layer);
+    if (this.pendingJump) {
+      const { id, requestedLine } = this.pendingJump;
+      const thread = byId.get(id);
+      if (!thread || comments.selected !== id) this.pendingJump = undefined;
+      else {
+        const element = thread.anchor.target === "title" ? title : this.marks.get(id)?.[0];
+        if (element?.getClientRects().length) {
+          this.pendingJump = undefined;
+          element.scrollIntoView({ block: "center", behavior: commentScrollBehavior(this.win) });
+        } else if (thread.anchor.target !== "title") {
+          const line = this.sourceLine(thread.anchor);
+          if (line != null && requestedLine !== line && readTopLine() != null) {
+            this.pendingJump.requestedLine = line;
+            // Use Obsidian's source position to mount the section, then center
+            // the precise anchor when the preview's mutation observer fires.
+            this.view.previewMode.applyScroll(line);
+            this.schedule();
+          }
+        }
+      }
+    }
     const measured = new Set(layer.querySelectorAll<HTMLElement>("[data-miao-placement]"));
     if (sizer) measured.add(sizer);
     for (const el of this.observed) if (!measured.has(el)) { this.resize.unobserve(el); this.observed.delete(el); }

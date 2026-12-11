@@ -54,6 +54,7 @@ export function useObservable(value: Pick<Observable, "subscribe">): void {
 }
 const paths = {
   spark: "M12 2.5 14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4Z",
+  up: "m18 15-6-6-6 6",
   down: "m6 9 6 6 6-6",
   back: "m14 6-6 6 6 6",
   check: "m5 12 4 4L19 6",

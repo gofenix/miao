@@ -6,7 +6,7 @@ export type Settings = {
   piPath: string; agent: AgentKind; commentToAgent: boolean; model: string; thinking: string; restrictTools: boolean; defaultShape: "expanded" | "docked"; floatingThreshold: number;
 };
 export const DEFAULT_SETTINGS: Settings = {
-  piPath: "", agent: "pi", commentToAgent: true, model: "", thinking: "", restrictTools: false, defaultShape: "expanded", floatingThreshold: 960
+  piPath: "", agent: "pi", commentToAgent: true, model: "", thinking: "", restrictTools: false, defaultShape: "expanded", floatingThreshold: 860
 };
 export function normalizeSettings(data: unknown): Settings {
   if (!data || typeof data !== "object") return { ...DEFAULT_SETTINGS };
@@ -20,7 +20,7 @@ export function normalizeSettings(data: unknown): Settings {
     restrictTools: settings.restrictTools === true,
     defaultShape: settings.defaultShape === "docked" ? "docked" : "expanded",
     floatingThreshold: typeof settings.floatingThreshold === "number" && Number.isFinite(settings.floatingThreshold)
-      ? Math.max(640, Math.min(1600, settings.floatingThreshold)) : 960
+      ? Math.max(640, Math.min(1600, settings.floatingThreshold)) : DEFAULT_SETTINGS.floatingThreshold
   };
 }
 export class MiaoSettingsTab extends PluginSettingTab {
@@ -50,7 +50,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
     new Setting(containerEl).setName("默认对话形态").setDesc("下次打开 Obsidian 时使用。").addDropdown(dropdown =>
       dropdown.addOption("expanded", "悬浮窗").addOption("docked", "右侧停靠栏").setValue(current.defaultShape)
         .onChange(value => { current.defaultShape = value === "docked" ? "docked" : "expanded"; this.change(); }));
-    new Setting(containerEl).setName("浮动评论宽度阈值").setDesc("低于这个编辑器宽度时，在行侧显示徽标。")
+    new Setting(containerEl).setName("评论栏宽度阈值").setDesc("低于此宽度默认收起，展开时覆盖在正文右侧。")
       .addSlider(slider => slider.setLimits(640, 1600, 20).setValue(current.floatingThreshold).setDynamicTooltip()
         .onChange(value => { current.floatingThreshold = value; this.change(); }));
   }
