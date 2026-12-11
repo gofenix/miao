@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { Attachment } from "../core/types";
 import { Draft, Icon, PiBadge, useObservable, type PiState, type UIActions } from "./shared";
-export function Composer({ draft, actions, submit, placeholder, piState, mention = false, disabled = false, autofocus = false, busy = false }: {
+export function Composer({ draft, actions, submit, placeholder, piState, mention = false, disabled = false, autofocus = false, busy = false, retainFocus = false }: {
   draft: Draft; actions: UIActions; submit: (text: string, files: Attachment[]) => void | Promise<void>;
-  placeholder: string; piState: PiState; mention?: boolean; disabled?: boolean; autofocus?: boolean; busy?: boolean
+  placeholder: string; piState: PiState; mention?: boolean; disabled?: boolean; autofocus?: boolean; busy?: boolean; retainFocus?: boolean;
 }) {
   useObservable(draft);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -60,7 +60,8 @@ export function Composer({ draft, actions, submit, placeholder, piState, mention
       <button type="button" class="miao-icon-button" title="添加图片" aria-label="添加图片" onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="clip" /></button>
       <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden ref={picker}
         onChange={event => { add(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
-      <textarea aria-label={placeholder} ref={area} rows={1} placeholder={placeholder} value={draft.text} disabled={disabled || sending}
+      <textarea aria-label={placeholder} ref={area} rows={1} placeholder={placeholder} value={draft.text}
+        disabled={disabled || (sending && !retainFocus)} readOnly={sending && retainFocus}
         aria-controls={menu != null ? menuId : undefined} aria-expanded={mention ? menu != null : undefined}
         onInput={event => { draft.set(event.currentTarget.value); detect(event.currentTarget); }}
         onBlur={() => setMenu(undefined)}
@@ -75,7 +76,10 @@ export function Composer({ draft, actions, submit, placeholder, piState, mention
           if (menu != null && highlighted && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); insert(); return; }
           if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); }
         }} />
-      <button class="miao-send" type="button" title={busy ? "排队发送" : "发送"} aria-label={busy ? "排队发送" : "发送"} disabled={!enabled} onClick={() => void send()}><Icon name="send" /></button>
+      <button class="miao-send" type="button" title={busy ? "排队发送" : "发送"} aria-label={busy ? "排队发送" : "发送"} disabled={!enabled} onClick={() => {
+        if (retainFocus) area.current?.focus({ preventScroll: true });
+        void send();
+      }}><Icon name="send" /></button>
     </div>
     {menu != null && <div class="miao-mention" id={menuId} role="listbox" aria-label="提及 Agent">
       <button type="button" role="option" aria-selected={highlighted} onMouseDown={event => event.preventDefault()} onClick={insert}>
