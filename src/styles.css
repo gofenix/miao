@@ -242,12 +242,29 @@
 .cm-editor.miao-editor-wide > .cm-scroller { padding-inline-end: min(30%, 300px); }
 .miao-editor-layer { position: absolute; inset: 0; z-index: 7; pointer-events: none; overflow: clip; }
 .miao-floating-comment {
-  position: absolute; width: min(277px, 28%); right: 10px; pointer-events: auto; overflow: auto;
+  position: absolute; width: min(277px, 28%); right: 10px; pointer-events: auto;
+  display: flex; flex-direction: column; overflow: hidden;
   border-radius: 10px; box-shadow: 0 2px 8px var(--miao-shadow);
 }
 .miao-floating-comment:has(> .miao-comment-card.is-selected) {
   box-shadow: 0 5px 16px var(--miao-shadow), 0 2px 7px color-mix(in srgb, var(--miao-accent) 20%, transparent);
 }
+.miao-floating-comment > .miao-comment-card {
+  display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; overflow: hidden;
+}
+.miao-floating-comment > .miao-comment-card > :is(.miao-comment-head, .miao-draft-title, blockquote, .miao-comment-footer) { flex: none; }
+.miao-floating-comment > .miao-comment-card > .miao-comment-messages {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; align-content: start; overscroll-behavior-y: contain;
+}
+.miao-floating-comment .miao-comment-footer {
+  padding: 6px; border-top: 1px solid color-mix(in srgb, var(--miao-border) 72%, transparent); background: var(--miao-panel);
+}
+.miao-floating-comment button.miao-comment-reply-trigger {
+  width: 100%; height: 28px; justify-content: flex-start; text-align: start; padding: 0 8px;
+  border: 1px solid var(--miao-border); border-radius: 8px; background: var(--miao-panel); color: var(--text-muted);
+  font: inherit; box-shadow: none;
+}
+.miao-floating-comment button.miao-comment-reply-trigger:hover { background: var(--miao-hover); }
 .miao-editor-layer button.miao-line-badge {
   position: absolute; right: 7px; width: 23px; height: 23px; display: grid; place-items: center; padding: 0; border-radius: 7px;
   pointer-events: auto; background: var(--miao-panel); color: var(--text-muted); border: 1px solid var(--miao-border);
