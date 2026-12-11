@@ -41,15 +41,15 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
     observer.observe(transcript.current);
     return () => observer.disconnect();
   }, [session?.id, shape]);
-  if (shape === "minimized") return <button class="miao-capsule" type="button" title="展开对话" onClick={() => setShape("expanded")}>
+  if (shape === "minimized") return <button class="miao-capsule" type="button" aria-label={agent + " · 展开对话"} onClick={() => setShape("expanded")}>
     {busy ? <i class="miao-pulse" /> : <Icon name="spark" size={15} />}<span>{agent}</span>
   </button>;
 
   function pick(action: () => void) { close(); trigger.current?.focus({ preventScroll: true }); action(); }
 
-  return <section class="miao-chat" aria-label="Vault Agent">
+  return <section class="miao-chat">
     <header class="miao-chat-header" onPointerDown={drag}>
-      <button class="miao-pill miao-session-trigger" type="button" ref={trigger} title={session?.title ?? "新对话"}
+      <button class="miao-pill miao-session-trigger" type="button" ref={trigger}
         aria-label={"会话 · " + (session?.title ?? "新对话")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(!menu)}>
         <span>{session?.title ?? "新对话"}</span><Icon name="down" size={13} />
       </button>
@@ -66,10 +66,10 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
       </Popover>}
       <div class="miao-header-spacer" />
       {collapsed && busy && <span class="miao-run-status"><i class="miao-pulse" /><Elapsed at={activeReply?.at ?? active.at} /></span>}
-      <IconButton icon="plus" title="新建对话" onClick={() => chat.newChat()} />
-      {collapsed && <IconButton icon="expand" title="展开对话" onClick={() => setShape("expanded")} />}
-      {floating && <IconButton icon="minimize" title={collapsed ? "最小化对话" : "折叠对话"} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}
-      <IconButton icon={floating ? "panel" : "expand"} title={floating ? "停靠到右侧" : "切回悬浮窗"} onClick={() => setShape(floating ? "docked" : "expanded")} />
+      <IconButton icon="plus" label="新建对话" onClick={() => chat.newChat()} />
+      {collapsed && <IconButton icon="expand" label="展开对话" onClick={() => setShape("expanded")} />}
+      {floating && <IconButton icon="minimize" label={collapsed ? "最小化对话" : "折叠对话"} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}
+      <IconButton icon={floating ? "panel" : "expand"} label={floating ? "停靠到右侧" : "切回悬浮窗"} onClick={() => setShape(floating ? "docked" : "expanded")} />
     </header>
     {piState === "unavailable" && runtime.value.agent === "pi" && <div class="miao-runtime-error" title={detail}>未找到可用的 Pi CLI，请检查插件设置。</div>}
     {!collapsed && <div class="miao-chat-log" ref={log} onScroll={event => {
@@ -89,11 +89,11 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
     </div>}
     <footer class="miao-chat-footer">
       {!collapsed && !!items.length && <div class="miao-queue"><span>等待发送 · {items.length}</span>{items.map(item =>
-        <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" title="取消这条排队消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
+        <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" label="取消这条排队消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
       <Composer draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "继续输入下一句（回车排队）…" : "问问 " + agent + "…"}
         stop={busy ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
-          title={chat.attachNote ? "已附带当前笔记 " + note.path + "（点击取消）" : "点击附带当前笔记 " + note.path}
+          aria-label={chat.attachNote ? "已附带当前笔记 " + note.path + "（点击取消）" : "附带 " + filename + " · " + note.path}
           aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
           {chat.attachNote ? <><Icon name="file" size={13} /><span>{filename}</span></> : <><Icon name="plus" size={13} /><span>附带 {filename}</span></>}
         </button>}

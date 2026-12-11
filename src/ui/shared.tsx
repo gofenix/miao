@@ -78,10 +78,10 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
-export function IconButton({ icon, title, onClick, disabled, className = "" }: {
-  icon: IconName; title: string; onClick: () => void; disabled?: boolean; className?: string
+export function IconButton({ icon, label, onClick, disabled, className = "" }: {
+  icon: IconName; label: string; onClick: () => void; disabled?: boolean; className?: string
 }) {
-  return <button type="button" class={"miao-icon-button " + className} title={title} aria-label={title} onClick={onClick} disabled={disabled}><Icon name={icon} /></button>;
+  return <button type="button" class={"miao-icon-button " + className} aria-label={label} onClick={onClick} disabled={disabled}><Icon name={icon} /></button>;
 }
 export function EmptyState({ icon = "chat", children }: { icon?: IconName; children: ComponentChildren }) {
   return <div class="miao-empty"><div class="miao-emblem"><Icon name={icon} size={21} /></div>{children}</div>;
