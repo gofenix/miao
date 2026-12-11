@@ -178,8 +178,11 @@
 .miao-comment-list { display: grid; align-content: start; gap: 8px; overflow: auto; min-height: 0; padding: 8px 8px 36px; }
 .miao-count { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .miao-comment-card { background: var(--miao-panel); border: 1px solid var(--miao-border); border-radius: 10px; min-width: 0; }
-.miao-comment-card.is-selected { border-color: color-mix(in srgb, var(--miao-accent) 42%, var(--miao-border)); }
+.miao-comment-card.is-selected { border-color: color-mix(in srgb, var(--miao-accent) 72%, var(--miao-border)); }
 .miao-comment-head, .miao-draft-title { display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 7px; min-height: 30px; border-bottom: 1px solid var(--miao-border); color: var(--text-muted); }
+.miao-comment-card.is-selected > :is(.miao-comment-head, .miao-draft-title) {
+  background: var(--miao-tint); border-radius: 9px 9px 0 0; color: var(--text-normal);
+}
 .miao-comment-head button.miao-comment-title {
   display: flex; flex: 1; align-items: center; gap: 5px; padding: 1px 0; border: 0; min-width: 0; height: 25px;
   color: inherit; background: transparent; font-size: 12px;
@@ -210,22 +213,49 @@
 .miao-diff-lines span { text-align: center; user-select: none; }
 .miao-diff-lines code { background: transparent; color: var(--text-normal); white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 3px 0 0; }
 .miao-anchor-open, .miao-anchor-selected, .miao-anchor-draft {
-  border-radius: 2px; cursor: pointer; background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
-  box-shadow: inset 0 -1px color-mix(in srgb, var(--interactive-accent) 45%, transparent);
+  border-radius: 2px; transition: background-color 140ms ease, box-shadow 140ms ease;
 }
-.miao-anchor-selected, .miao-anchor-draft { background: color-mix(in srgb, var(--interactive-accent) 23%, transparent); }
+.miao-anchor-open, .miao-anchor-selected { cursor: pointer; }
+.miao-anchor-open {
+  background: color-mix(in srgb, var(--color-yellow, #d4a72c) 15%, transparent);
+  box-shadow: inset 0 -1.5px color-mix(in srgb, var(--color-yellow, #d4a72c) 52%, transparent);
+}
+.miao-anchor-open:hover {
+  background: color-mix(in srgb, var(--color-yellow, #d4a72c) 26%, transparent);
+  box-shadow: inset 0 -2px color-mix(in srgb, var(--color-yellow, #d4a72c) 82%, transparent);
+}
+.miao-anchor-selected {
+  background: color-mix(in srgb, var(--interactive-accent) 26%, transparent);
+  box-shadow: inset 0 -2px var(--interactive-accent);
+}
+:is(.theme-dark, [data-theme="dark"]) .miao-anchor-selected {
+  background: color-mix(in srgb, var(--interactive-accent) 32%, transparent);
+}
+.miao-anchor-draft {
+  background: color-mix(in srgb, var(--interactive-accent) 21%, transparent);
+  box-shadow: inset 0 -1.5px var(--interactive-accent);
+  outline: 1px dashed color-mix(in srgb, var(--interactive-accent) 55%, transparent); outline-offset: -1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .miao-anchor-open, .miao-anchor-selected, .miao-anchor-draft { transition: none; }
+}
 .cm-editor:has(> .miao-editor-layer) { position: relative; }
 .cm-editor.miao-editor-wide > .cm-scroller { padding-inline-end: min(30%, 300px); }
 .miao-editor-layer { position: absolute; inset: 0; z-index: 7; pointer-events: none; overflow: clip; }
 .miao-floating-comment {
   position: absolute; width: min(277px, 28%); right: 10px; pointer-events: auto; overflow: auto;
-  border-radius: 10px; box-shadow: 0 4px 15px var(--miao-shadow);
+  border-radius: 10px; box-shadow: 0 2px 8px var(--miao-shadow);
+}
+.miao-floating-comment:has(> .miao-comment-card.is-selected) {
+  box-shadow: 0 5px 16px var(--miao-shadow), 0 2px 7px color-mix(in srgb, var(--miao-accent) 20%, transparent);
 }
 .miao-editor-layer button.miao-line-badge {
   position: absolute; right: 7px; width: 23px; height: 23px; display: grid; place-items: center; padding: 0; border-radius: 7px;
   pointer-events: auto; background: var(--miao-panel); color: var(--text-muted); border: 1px solid var(--miao-border);
 }
-.miao-line-badge.is-selected { outline: 1px solid var(--miao-accent); }
+.miao-editor-layer button.miao-line-badge.is-selected {
+  background: var(--miao-accent); color: var(--text-on-accent, white); border-color: var(--miao-accent);
+}
 .miao-selection-toolbar { position: absolute; pointer-events: auto; }
 .miao-selection-toolbar button {
   display: inline-flex; height: 28px; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid var(--miao-border); border-radius: 999px;

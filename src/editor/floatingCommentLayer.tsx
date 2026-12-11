@@ -58,7 +58,7 @@ class FloatingCommentLayer {
     view.contentDOM.addEventListener("mousedown", this.mouseDown);
     this.win.addEventListener("mouseup", this.mouseUp);
     view.dom.addEventListener("click", this.clickMark);
-    view.dom.addEventListener("keydown", this.escapeToolbar);
+    view.dom.addEventListener("keydown", this.escapeSelection);
     this.schedule();
   }
   update(update: ViewUpdate): void {
@@ -78,7 +78,7 @@ class FloatingCommentLayer {
     this.view.contentDOM.removeEventListener("mousedown", this.mouseDown);
     this.win.removeEventListener("mouseup", this.mouseUp);
     this.view.dom.removeEventListener("click", this.clickMark);
-    this.view.dom.removeEventListener("keydown", this.escapeToolbar);
+    this.view.dom.removeEventListener("keydown", this.escapeSelection);
     this.view.dom.classList.remove("miao-editor-wide");
     render(null, this.el);
     this.el.remove();
@@ -87,12 +87,17 @@ class FloatingCommentLayer {
     const path = this.bridge.path(this.view);
     return !!path && path === this.bridge.ui().comments.path;
   }
-  private escapeToolbar = (event: KeyboardEvent) => {
+  private escapeSelection = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !this.active()) return;
     const { from, to } = this.view.state.selection.main;
-    if (event.key === "Escape" && from < to && this.dismissedSelection !== from + ":" + to) {
-      this.dismissedSelection = from + ":" + to;
+    const selection = from + ":" + to;
+    if (from < to && this.dismissedSelection !== selection && this.el.querySelector(".miao-selection-toolbar")) {
+      this.dismissedSelection = selection;
       this.schedule();
+      return;
     }
+    const { comments } = this.bridge.ui();
+    if (comments.selected) comments.select(undefined, { preserveDraft: true });
   };
   private mouseDown = (event: MouseEvent) => {
     if (event.button !== 0 || !this.active()) return;
@@ -105,11 +110,17 @@ class FloatingCommentLayer {
     this.schedule();
   };
   private clickMark = (event: MouseEvent) => {
-    if (!this.active() || !this.view.state.selection.main.empty) return;
-    const el = (event.target as HTMLElement).closest?.<HTMLElement>("[data-miao-thread]");
-    if (!el || !this.view.contentDOM.contains(el)) return;
-    const id = el.dataset.miaoThread;
-    if (id && id !== "draft") this.select(id);
+    const target = event.target as HTMLElement | null;
+    if (event.button !== 0 || !target || !this.view.contentDOM.contains(target) ||
+      !this.active() || !this.view.state.selection.main.empty) return;
+    const mark = target.closest?.<HTMLElement>("[data-miao-thread]");
+    if (mark && this.view.contentDOM.contains(mark)) {
+      const id = mark.dataset.miaoThread;
+      if (id && id !== "draft") this.select(id);
+      return;
+    }
+    const { comments } = this.bridge.ui();
+    if (comments.selected) comments.select(undefined, { preserveDraft: true });
   };
   private select = (id: string) => {
     this.bridge.ui().comments.select(id);
@@ -204,7 +215,7 @@ class FloatingCommentLayer {
     } else {
       const positions = layoutCards(visible.filter(item => item.thread).map(item => ({ ...item, height: 23 })), min, max, 3);
       for (const pos of positions) nodes.push(<button type="button" key={pos.id} class={"miao-line-badge" + (pos.selected ? " is-selected" : "")}
-        style={{ top: pos.top }} onClick={() => this.select(pos.id)} title="展开评论" aria-label="展开评论"><Icon name="chat" size={13} /></button>);
+        style={{ top: pos.top }} onClick={() => this.select(pos.id)} title="展开评论" aria-label="展开评论" aria-pressed={pos.selected}><Icon name="chat" size={13} /></button>);
     }
     if (toolbar) nodes.push(<SelectionToolbar key="toolbar" placement={toolbar} onSelect={this.begin} />);
     render(nodes, this.el);
