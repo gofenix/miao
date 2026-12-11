@@ -73,9 +73,10 @@ export function ReplyBody({ message, source, actions, openFile, undo, undoDisabl
     : <div class="miao-prose">{text}</div>;
   return <>
     {hasTrace && <details class="miao-trace-summary">
-      <summary>{!message.status ? <><i class="miao-pulse" /> 正在思考… · {tools} 步 <Elapsed at={message.at} /></> : <>
+      <summary>{!message.status ? <><i class="miao-pulse" /> 正在思考…{tools > 0 && ` · ${tools} 步`} <Elapsed at={message.at} /></> : <>
         {message.status === "stopped" ? "已停止" : message.status === "error" ? "运行失败" :
-          message.durationMs == null ? "已完成" : "已思考 " + Math.floor(message.durationMs / 1000) + "s"} · 执行 {tools} 步
+          message.durationMs == null ? tools > 0 ? "已完成" : "思考过程" : `已思考 ${Math.floor(message.durationMs / 1000)}s`}
+        {tools > 0 && ` · 执行 ${tools} 步`}
       </>}</summary>
       {trace.map((segment, index) => segment.type === "tools" ? <ToolTrack steps={segment.steps} key={index} /> :
         <div key={index} class="miao-tool-track miao-prose">{segment.text}</div>)}

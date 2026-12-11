@@ -82,7 +82,7 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
         </EmptyState>}
         {session?.messages.map(item => <article class={"miao-message " + item.role} key={item.id}>
           {item.role === "assistant" && <div class="miao-message-label"><Icon name="spark" size={12} />{AGENT_LABELS[item.agent ?? "pi"]}</div>}
-          <ReplyBody message={item} actions={actions} source={note?.path ?? ""} openFile={openFile}
+          <ReplyBody message={item} actions={actions} source={note?.path ?? ""} openFile={openFile} compactTrace
             undo={() => void chat.undoFiles(item.id).catch(actions.report)} undoDisabled={busy || !!chat.undoing} />
         </article>)}
       </div>
