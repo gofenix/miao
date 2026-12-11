@@ -89,9 +89,9 @@
 .miao-runtime-error { margin: 0 7px 4px; padding: 4px 6px; border-radius: 6px; background: var(--miao-hover); }
 .miao-run-status { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
 .miao-elapsed { color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.miao-tools, .miao-thinking { margin: 4px 0; color: var(--text-muted); font-size: 11px; }
-.miao-tools summary, .miao-thinking summary { width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.miao-tools summary:hover, .miao-thinking summary:hover { color: var(--text-normal); }
+.miao-tools, .miao-thinking, .miao-trace-summary { margin: 4px 0; color: var(--text-muted); font-size: 11px; }
+:is(.miao-tools, .miao-thinking, .miao-trace-summary) summary { width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+:is(.miao-tools, .miao-thinking, .miao-trace-summary) summary:hover { color: var(--text-normal); }
 .miao-tool-track { padding-inline-start: 8px; margin: 4px 0 5px 3px; border-inline-start: 1.5px solid var(--miao-border); }
 .miao-tool-step { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px; padding: 4px 0; }
 .miao-tool-step small { color: var(--text-faint); }
@@ -131,10 +131,12 @@
 .miao-runtime-selector { min-width: 0; max-width: 56%; }
 .is-comment .miao-runtime-selector { max-width: min(100%, 220px); }
 .miao-runtime-selector > button { max-width: 100%; }
-:is(.miao-float, .miao-docked-view, .miao-editor-layer) button.miao-send {
+:is(.miao-float, .miao-docked-view, .miao-editor-layer) button:is(.miao-send, .miao-stop) {
   display: grid; place-items: center; width: 25px; height: 25px; flex: 0 0 25px; padding: 0; border-radius: 7px;
   color: var(--text-on-accent, white); background: var(--miao-accent); border: 0;
 }
+:is(.miao-float, .miao-docked-view, .miao-editor-layer) button.miao-stop { color: var(--text-muted); background: var(--miao-hover); }
+:is(.miao-float, .miao-docked-view, .miao-editor-layer) button.miao-stop:hover { color: var(--text-normal); background: var(--miao-tint); }
 :is(.miao-float, .miao-docked-view, .miao-editor-layer) button.miao-send:disabled { color: var(--text-muted); background: var(--miao-hover); opacity: .65; }
 .miao-thumbnails { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 3px; }
 .miao-thumbnails > div { display: grid; place-items: center; width: 43px; height: 43px; position: relative; color: var(--text-muted); background: var(--miao-surface); border-radius: 6px; }
@@ -173,7 +175,13 @@
 .miao-comments-panel > header strong { display: block; font-size: 12px; font-weight: 600; }
 .miao-comments-panel > header small { color: var(--text-muted); display: block; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-comment-list { display: grid; align-content: start; gap: 8px; overflow: auto; min-height: 0; padding: 8px 8px 36px; }
-.miao-count { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.miao-comment-filter { display: flex; gap: 2px; margin: 8px 8px 0; padding: 2px; border-radius: 8px; background: var(--miao-hover); }
+.miao-docked-view .miao-comment-filter button {
+  flex: 1; height: 25px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 11px;
+}
+.miao-docked-view .miao-comment-filter button:hover { color: var(--text-normal); }
+.miao-docked-view .miao-comment-filter button[aria-pressed="true"] { background: var(--miao-panel); color: var(--text-normal); }
+.miao-comment-filter span { margin-inline-start: 3px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .miao-comment-card { background: var(--miao-panel); border: 1px solid var(--miao-border); border-radius: 10px; min-width: 0; }
 .miao-comment-card.is-selected { border-color: color-mix(in srgb, var(--miao-accent) 72%, var(--miao-border)); }
 .miao-comment-head, .miao-draft-title { display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 7px; min-height: 30px; border-bottom: 1px solid var(--miao-border); color: var(--text-muted); }
@@ -184,6 +192,7 @@
   display: flex; flex: 1; align-items: center; gap: 5px; padding: 1px 0; border: 0; min-width: 0; height: 25px;
   color: inherit; background: transparent; font-size: 12px;
 }
+.miao-comment-head button.miao-comment-title:disabled { opacity: 1; cursor: default; }
 .miao-comment-title svg, .miao-draft-title svg { flex: none; }
 .miao-comment-title strong, .miao-draft-title strong { flex: 1; min-width: 0; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
 .miao-remove-comment { opacity: .42; transition: opacity 120ms ease; }
@@ -214,15 +223,15 @@
   border-radius: 2px; transition: background-color 140ms ease, box-shadow 140ms ease;
 }
 .miao-anchor-open, .miao-anchor-selected { cursor: pointer; }
-:is(.miao-anchor-open, .miao-title-anchor-open) {
+:is(.miao-anchor-open, .miao-title-anchor-open, .miao-reading-mark.miao-anchor-open) {
   background: color-mix(in srgb, var(--color-yellow, #d4a72c) 15%, transparent);
   box-shadow: inset 0 -1.5px color-mix(in srgb, var(--color-yellow, #d4a72c) 52%, transparent);
 }
-:is(.miao-anchor-open, .miao-title-anchor-open):hover {
+:is(.miao-anchor-open, .miao-title-anchor-open, .miao-reading-mark.miao-anchor-open):hover {
   background: color-mix(in srgb, var(--color-yellow, #d4a72c) 26%, transparent);
   box-shadow: inset 0 -2px color-mix(in srgb, var(--color-yellow, #d4a72c) 82%, transparent);
 }
-:is(.miao-anchor-selected, .miao-title-anchor-selected) {
+:is(.miao-anchor-selected, .miao-title-anchor-selected, .miao-reading-mark.miao-anchor-selected) {
   background: color-mix(in srgb, var(--interactive-accent) 26%, transparent);
   box-shadow: inset 0 -2px var(--interactive-accent);
 }
@@ -230,7 +239,7 @@
 :is(.theme-dark, [data-theme="dark"]) :is(.miao-anchor-selected, .miao-title-anchor-selected) {
   background: color-mix(in srgb, var(--interactive-accent) 32%, transparent);
 }
-:is(.miao-anchor-draft, .miao-title-anchor-draft) {
+:is(.miao-anchor-draft, .miao-title-anchor-draft, .miao-reading-mark.miao-anchor-draft) {
   background: color-mix(in srgb, var(--interactive-accent) 21%, transparent);
   box-shadow: inset 0 -1.5px var(--interactive-accent);
   outline: 1px dashed color-mix(in srgb, var(--interactive-accent) 55%, transparent); outline-offset: -1px;
@@ -240,9 +249,14 @@
 }
 .cm-editor:has(> .miao-editor-layer) { position: relative; }
 .cm-editor.miao-editor-wide > .cm-scroller { padding-inline-end: min(30%, 300px); }
+.markdown-preview-view:has(> .miao-reading-layer) { position: relative; }
+.markdown-preview-view.miao-reading-wide { padding-inline-end: calc(var(--file-margins-inline, 0px) + min(30%, 300px)); }
+.markdown-preview-view mark.miao-reading-mark { color: inherit; padding: 0; }
+.markdown-preview-view mark.miao-reading-mark:not(.miao-anchor-open, .miao-anchor-selected, .miao-anchor-draft) { background: transparent; }
 .miao-editor-layer { position: absolute; inset: 0; z-index: 7; pointer-events: none; overflow: clip; }
+.miao-reading-layer { right: auto; bottom: auto; }
 .miao-floating-comment {
-  position: absolute; width: min(277px, 28%); right: 10px; pointer-events: auto;
+  position: absolute; width: min(277px, calc(30% - 33px)); right: 33px; pointer-events: auto;
   display: flex; flex-direction: column; overflow: hidden;
   border-radius: 10px; box-shadow: 0 2px 8px var(--miao-shadow);
 }
@@ -272,6 +286,11 @@
 .miao-editor-layer button.miao-line-badge.is-selected {
   background: var(--miao-accent); color: var(--text-on-accent, white); border-color: var(--miao-accent);
 }
+.miao-badge-strip {
+  position: absolute; right: 3px; width: 29px; overflow-y: auto; scrollbar-width: thin;
+  display: flex; flex-direction: column; align-items: center; gap: 3px; pointer-events: auto;
+}
+.miao-editor-layer .miao-badge-strip button.miao-line-badge { position: static; flex: 0 0 23px; }
 .miao-selection-toolbar { position: absolute; pointer-events: auto; }
 .miao-selection-toolbar button {
   display: inline-flex; height: 28px; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid var(--miao-border); border-radius: 999px;

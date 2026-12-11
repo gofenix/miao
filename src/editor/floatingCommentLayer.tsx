@@ -1,11 +1,9 @@
-import { render, type JSX } from "preact";
+import { render } from "preact";
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { makeAnchor, resolveAnchor } from "../core/anchorEngine";
 import type { CommentThread, Range, TextAnchor } from "../core/types";
-import { CommentCard, DraftCard, type CommentUI } from "../ui/comments";
-import { Icon } from "../ui/shared";
-import { layoutCards } from "./layout";
+import { commentRail, type CommentBridge, type VisibleComment } from "./commentRail";
 import { SelectionToolbar, type ToolbarPosition } from "./selection";
 type DisplayAnchor = Range & { id: string; mode: "draft" | "open" | "selected" };
 const updateAnchors = StateEffect.define<DisplayAnchor[]>();
@@ -21,17 +19,12 @@ const marks = StateField.define<DecorationSet>({
   },
   provide: field => EditorView.decorations.from(field)
 });
-export type EditorBridge = {
-  ui: () => CommentUI;
+export type EditorBridge = CommentBridge & {
   path: (view: EditorView) => string | undefined;
-  wideThreshold: () => number;
-  showSidebar: () => void;
-  avoidChat: () => void;
 };
 export function commentEditorExtension(bridge: EditorBridge): Extension {
   return [marks, ViewPlugin.define(view => new FloatingCommentLayer(view, bridge))];
 }
-type Visible = { id: string; anchor: number; selected: boolean; thread?: CommentThread };
 const titleModes = ["draft", "selected", "open"] as const;
 function nativeRange(win: Window, container?: HTMLElement): globalThis.Range | undefined {
   const selection = win.getSelection();
@@ -151,10 +144,11 @@ class FloatingCommentLayer {
     if (this.active()) this.schedule();
   };
   private escapeSelection = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || !this.active()) return;
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !this.active()) return;
     const title = this.titleSelection();
     if (title && this.dismissedTitle !== title.key && this.el.querySelector(".miao-selection-toolbar")) {
       this.dismissedTitle = title.key;
+      event.preventDefault();
       this.schedule();
       return;
     }
@@ -162,11 +156,15 @@ class FloatingCommentLayer {
     const selection = from + ":" + to;
     if (from < to && this.dismissedSelection !== selection && this.el.querySelector(".miao-selection-toolbar")) {
       this.dismissedSelection = selection;
+      event.preventDefault();
       this.schedule();
       return;
     }
     const { comments } = this.bridge.ui();
-    if (comments.selected) comments.select(undefined, { preserveDraft: true });
+    if (comments.draft || comments.selected) {
+      event.preventDefault();
+      comments.select(undefined);
+    }
   };
   private mouseDown = (event: MouseEvent) => {
     if (event.button !== 0 || !this.active()) return;
@@ -194,7 +192,7 @@ class FloatingCommentLayer {
   private clickTitle = (event: MouseEvent) => {
     if (event.button !== 0 || !this.active() || this.win.getSelection()?.isCollapsed === false) return;
     const { comments } = this.bridge.ui();
-    const threads = comments.threads.filter(thread => thread.anchor.target === "title");
+    const threads = comments.threads.filter(thread => !thread.resolvedAt && thread.anchor.target === "title");
     const thread = threads.find(thread => thread.id === comments.selected) ?? threads[0];
     if (thread) this.select(thread.id);
   };
@@ -225,7 +223,8 @@ class FloatingCommentLayer {
     const bounds = view.dom.getBoundingClientRect();
     const scroller = view.scrollDOM.getBoundingClientRect();
     const text = active ? view.state.doc.toString() : "";
-    const threads = active ? comments.threads : [];
+    const allThreads = active ? comments.threads : undefined;
+    const threads = allThreads?.filter(thread => !thread.resolvedAt) ?? [];
     const draft = active ? comments.draft : undefined;
     const titles = threads.filter(thread => thread.anchor.target === "title");
     const titleDraft = draft?.anchor.target === "title";
@@ -233,18 +232,19 @@ class FloatingCommentLayer {
     const wide = active && !!(threads.length || draft) && bounds.width >= this.bridge.wideThreshold();
     this.wide = wide;
     view.dom.classList.toggle("miao-editor-wide", wide);
-    if (text !== this.source || this.cachedThreads !== threads) {
+    if (text !== this.source || this.cachedThreads !== allThreads) {
       this.source = text;
-      this.cachedThreads = threads;
+      this.cachedThreads = allThreads;
       this.cachedAnchors.clear();
     }
-    const visible: Visible[] = [];
+    const visible: VisibleComment[] = [];
     const decorations: DisplayAnchor[] = [];
     const titleRect = (titles.length || titleDraft) ? this.title?.getBoundingClientRect() : undefined;
     const titleViewport = this.title && view.scrollDOM.contains(this.title) ? scroller : bounds;
     const titleVisible = titleRect && titleRect.height > 0 && titleRect.bottom > titleViewport.top && titleRect.top < titleViewport.bottom;
     const min = Math.max(4, Math.min(scroller.top, titleVisible ? titleRect.top : scroller.top) - bounds.top + 4);
-    const max = Math.min(bounds.height - 4, scroller.bottom - bounds.top - 4);
+    const reserve = this.bridge.bottomReserve(bounds);
+    const max = Math.min(bounds.height - 4 - reserve, scroller.bottom - bounds.top - 4);
     const add = (range: Range | undefined, id: string, mode: DisplayAnchor["mode"], thread?: CommentThread) => {
       if (!range) return;
       decorations.push({ ...range, id, mode });
@@ -303,25 +303,7 @@ class FloatingCommentLayer {
           left: Math.max(6, Math.min(bounds.width - 80, rect.left - bounds.left)) };
       }
     }
-    const nodes: JSX.Element[] = [];
-    if (wide) {
-      const heightLimit = Math.max(0, Math.min(460, max - min));
-      const recorded = new Map([...this.el.querySelectorAll<HTMLElement>("[data-miao-placement]")].map(el => [el.dataset.miaoPlacement, el.offsetHeight]));
-      const positions = layoutCards(visible.map(item => ({ ...item, height: Math.min(heightLimit, recorded.get(item.id) || 104) })), min, max);
-      const map = new Map(positions.map(pos => [pos.id, pos.top]));
-      // Keep deferred cards mounted offscreen long enough to measure their true heights.
-      for (const item of visible) {
-        const top = map.get(item.id);
-        nodes.push(<div class="miao-floating-comment" data-miao-placement={item.id} key={item.id} aria-hidden={top == null}
-          inert={top == null} style={{ top: top ?? -500, maxHeight: heightLimit, visibility: top == null ? "hidden" : "visible" }}>
-          {item.thread ? <CommentCard ui={ui} thread={item.thread} source={text} compact onActivate={this.bridge.avoidChat} /> : <DraftCard ui={ui} />}
-        </div>);
-      }
-    } else {
-      const positions = layoutCards(visible.filter(item => item.thread || titleDraft).map(item => ({ ...item, height: 23 })), min, max, 3);
-      for (const pos of positions) nodes.push(<button type="button" key={pos.id} class={"miao-line-badge" + (pos.selected ? " is-selected" : "")}
-        style={{ top: pos.top }} onClick={pos.id === "draft" ? this.bridge.showSidebar : () => this.select(pos.id)} title="展开评论" aria-label="展开评论" aria-pressed={pos.selected}><Icon name="chat" size={13} /></button>);
-    }
+    const nodes = commentRail(this.el, this.bridge, text, visible, wide, min, max, this.select);
     if (toolbar) {
       const { anchor, key } = toolbar;
       nodes.push(<SelectionToolbar key="toolbar" placement={toolbar} onSelect={() => this.begin(anchor, key)} />);

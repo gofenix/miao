@@ -5,8 +5,8 @@ import { ChatView, type ChatProps } from "./ui/chat";
 import { FloatingChat, type FloatingGeometry } from "./ui/floatingChat";
 export const CHAT_VIEW = "miao-vault-chat";
 export const COMMENT_VIEW = "miao-note-comments";
-export function mountFloatingChat(host: HTMLElement, props: ChatProps, geometry: FloatingGeometry): void {
-  render(<FloatingChat {...props} geometry={geometry} />, host);
+export function mountFloatingChat(host: HTMLElement, props: ChatProps, geometry: FloatingGeometry, onGeometryChange: () => void): void {
+  render(<FloatingChat {...props} geometry={geometry} onGeometryChange={onGeometryChange} />, host);
 }
 export function unmount(host: HTMLElement): void { render(null, host); }
 export class VaultChatView extends ItemView {

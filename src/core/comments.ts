@@ -75,6 +75,7 @@ export class Comments extends Observable {
     if (!note?.loaded || note.deleted) throw new Error("评论仍在加载，请稍后发送。");
     if (id && (this.active.has(id) || this.edits.has(id))) throw new Error("Pi 正在回复这条评论。");
     let thread = id ? note.threads.find(item => item.id === id) : undefined;
+    if (thread?.resolvedAt) throw new Error("请先重新打开这条评论。");
     if (!thread) {
       if (!draft || id) throw new Error("原选区已关闭，请重新选择。");
       thread = { id: uid(), anchor: draft.anchor, messages: [] };
@@ -136,6 +137,19 @@ export class Comments extends Observable {
     await this.saveThread(note);
     const files = new Set(thread.messages.flatMap(item => item.attachments?.map(file => file.path) ?? []));
     await Promise.all([...files].map(path => this.cleanup(path)));
+  }
+  async setResolved(id: string, resolved: boolean): Promise<void> {
+    const note = this.path ? this.states.get(this.path) : undefined;
+    const thread = note?.threads.find(item => item.id === id);
+    if (!note || !thread || !this.live(note, thread)) return;
+    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行。");
+    thread.resolvedAt = resolved ? Date.now() : undefined;
+    if (!resolved) this.select(id);
+    else {
+      if (this.selected === id) this.selected = undefined;
+      this.publish();
+    }
+    await this.saveThread(note);
   }
   async resolveEdit(id: string, messageId: string, action: "retry" | "overwrite" | "keep" | "undo", reviewedText?: string): Promise<void> {
     const note = this.path ? this.states.get(this.path) : undefined;

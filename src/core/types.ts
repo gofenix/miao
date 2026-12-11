@@ -29,6 +29,7 @@ export type ChatSession = { id: string; title: string; updatedAt: number; runtim
 export type ChatEntry = Pick<ChatSession, "id" | "title" | "updatedAt">;
 export type CommentThread = {
   id: string; anchor: TextAnchor; messages: Message[]; runtimeSession?: string; runtimeAgent?: AgentKind;
+  resolvedAt?: number;
   proposal?: { base: string; proposed: string };
 };
 export type NoteComments = { id: string; threads: CommentThread[] };
