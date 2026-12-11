@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Attachment } from "../core/types";
 import { AGENT_LABELS, type AgentKind, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { RuntimeSelector } from "./runtimeSelector";
@@ -20,7 +20,7 @@ export function Composer({ draft, actions, runtime, submit, placeholder, comment
   const [sending, setSending] = useState(false);
   const menuId = useId();
   const matches = menu ? runtime.agents.filter(agent => agent.startsWith(menu.query)) : [];
-  useEffect(() => { if (autofocus) { area.current?.focus(); area.current?.setSelectionRange(draft.text.length, draft.text.length); } }, [autofocus, draft]);
+  useLayoutEffect(() => { if (autofocus) { area.current?.focus({ preventScroll: true }); area.current?.setSelectionRange(draft.text.length, draft.text.length); } }, [autofocus, draft]);
   useLayoutEffect(() => {
     if (!area.current || (holdHeight.current && !draft.text)) return;
     holdHeight.current = false;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { resolveAnchor } from "../core/anchorEngine";
 import { canUndoEdit, type Comments } from "../core/comments";
 import { noteTitle } from "../core/noteTitle";
@@ -67,6 +67,31 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
   const resolution = useMemo(() => resolveAnchor(thread.anchor, anchorSource), [thread.anchor, anchorSource]);
   const quote = resolution.status === "updatedByAgent" ? thread.anchor.updatedQuote : thread.anchor.quote;
   const visible = compact && !selected ? thread.messages.slice(-1) : thread.messages;
+  const messages = useRef<HTMLDivElement>(null);
+  const nearBottom = useRef(true);
+  const focusReply = useRef(false);
+  useLayoutEffect(() => {
+    // The composer handles the pending request during this commit.
+    focusReply.current = false;
+  });
+  useLayoutEffect(() => {
+    const el = messages.current;
+    if (compact && selected && el) {
+      nearBottom.current = true;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [compact, selected]);
+  useLayoutEffect(() => {
+    const el = messages.current;
+    if (!compact || !el) return;
+    const scrollEnd = () => { if (nearBottom.current) el.scrollTop = el.scrollHeight; };
+    scrollEnd();
+    // Reply content can grow without a new message, including after Markdown renders.
+    const observer = new ResizeObserver(scrollEnd);
+    observer.observe(el);
+    for (const message of el.children) observer.observe(message);
+    return () => observer.disconnect();
+  }, [compact, visible.length, visible.at(-1)?.id]);
   const select = () => { if (!selected) onActivate?.(); comments.select(selected ? undefined : thread.id); };
   return <article class={"miao-comment-card" + (selected ? " is-selected" : "")} onClick={event => {
     if (compact && !selected && !(event.target as HTMLElement).closest("button, summary, a, input, textarea, .miao-edit-card")) select();
@@ -77,7 +102,10 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
       </button>
       <IconButton className="miao-remove-comment" icon="trash" title="删除评论" onClick={() => void ui.remove(thread.id).catch(actions.report)} />
     </div>
-    <div class="miao-comment-messages">
+    <div class="miao-comment-messages" ref={messages} onScroll={compact ? event => {
+      const el = event.currentTarget;
+      nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+    } : undefined}>
       {visible.map(item => <div class="miao-comment-message" key={item.id}>
         <div class="miao-message-label">{item.role === "user" ? "你" : AGENT_LABELS[item.agent ?? "pi"]}</div>
         <ReplyBody message={item} actions={actions} source={comments.path ?? ""} />
@@ -85,7 +113,13 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
           resolve={action => comments.resolveEdit(thread.id, item.id, action, source).catch(actions.report)} />}
       </div>)}
     </div>
-    {(!compact || selected) && <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} busy={busy} />}
+    {compact && !selected ? <div class="miao-comment-footer is-compact">
+      <button type="button" class="miao-comment-reply-trigger" onClick={() => {
+        focusReply.current = true;
+        onActivate?.();
+        comments.select(thread.id);
+      }}>{busy ? "正在回复，点击查看…" : "回复评论…"}</button>
+    </div> : <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} autofocus={compact && focusReply.current} busy={busy} />}
   </article>;
 }
 export function DraftCard({ ui }: { ui: CommentUI }) {
