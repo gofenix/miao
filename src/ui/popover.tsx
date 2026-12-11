@@ -1,12 +1,14 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { createPortal } from "preact/compat";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { uid } from "../core/types";
 import { Icon } from "./shared";
 
 export function Popover({ anchor, close, label, width = 264, children }: {
   anchor: RefObject<HTMLButtonElement>; close: () => void; label: string; width?: number; children: ComponentChildren;
 }) {
   const menu = useRef<HTMLDivElement>(null);
+  const [labelId] = useState(uid);
   const opener = anchor.current;
   const doc = opener?.ownerDocument;
   useLayoutEffect(() => {
@@ -44,7 +46,10 @@ export function Popover({ anchor, close, label, width = 264, children }: {
       doc.removeEventListener("keydown", key, true);
     };
   }, [anchor, doc, width, close]);
-  return doc ? createPortal(<div ref={menu} class="miao-menu-host" tabIndex={-1} role="dialog" aria-label={label}>{children}</div>, doc.body) : null;
+  return doc ? createPortal(<div ref={menu} class="miao-menu-host" tabIndex={-1} role="dialog" aria-labelledby={labelId}>
+    <span id={labelId} hidden>{label}</span>
+    {children}
+  </div>, doc.body) : null;
 }
 
 export function MenuItem({ text, hint, checked, next, disabled, onClick }: {

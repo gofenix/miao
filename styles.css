@@ -68,7 +68,7 @@
 .miao-chat-log { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 8px; }
 .miao-float-expanded .miao-chat-log { animation: miao-reveal 160ms ease-out; }
 .miao-chat-footer { flex: none; padding: 4px 8px 8px; }
-.miao-docked-view .miao-chat-footer { padding: 6px 9px 36px; }
+.miao-docked-view .miao-chat-footer { padding: 6px 9px 26px; }
 .miao-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px; padding: 30px 10px 19px; color: var(--text-muted); }
 .miao-empty strong { color: var(--text-normal); font-weight: 600; }
 .miao-emblem { padding: 7px; color: var(--text-muted); display: flex; }
@@ -169,12 +169,10 @@
 .miao-resize { position: absolute; bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; touch-action: none; }
 .miao-resize::after { content: ""; position: absolute; right: 3px; bottom: 3px; width: 5px; height: 5px; border: solid var(--miao-border); border-width: 0 1px 1px 0; }
 .miao-comments-panel { display: flex; flex-direction: column; background: var(--miao-surface); height: 100%; min-height: 0; }
-.miao-comments-panel > header { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-bottom: 1px solid var(--miao-border); }
-.miao-comments-panel > header > svg { color: var(--text-muted); flex: none; }
-.miao-comments-panel > header > div { flex: 1; min-width: 0; }
-.miao-comments-panel > header strong { display: block; font-size: 12px; font-weight: 600; }
-.miao-comments-panel > header small { color: var(--text-muted); display: block; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.miao-comment-list { display: grid; align-content: start; gap: 8px; overflow: auto; min-height: 0; padding: 8px 8px 36px; }
+.miao-comments-panel > header { display: flex; align-items: center; gap: 8px; padding: 0 11px; height: 36px; flex: 0 0 36px; border-bottom: 1px solid var(--miao-border); }
+.miao-comments-panel > header strong { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.miao-comments-panel > header small { flex: none; color: var(--text-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.miao-comment-list { display: grid; align-content: start; gap: 8px; overflow: auto; min-height: 0; padding: 8px 8px 28px; }
 .miao-comment-filter { display: flex; gap: 2px; margin: 8px 8px 0; padding: 2px; border-radius: 8px; background: var(--miao-hover); }
 .miao-docked-view .miao-comment-filter button {
   flex: 1; height: 25px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 11px;

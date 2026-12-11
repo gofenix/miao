@@ -39,7 +39,7 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
   const { badges, scroll } = layoutBadges(overflow, min, max);
   const buttons = badges.map(pos => <button type="button" key={pos.id} class={"miao-line-badge" + (pos.selected ? " is-selected" : "")}
     style={scroll ? undefined : { top: pos.top }} onClick={pos.thread ? () => select(pos.id) : bridge.showSidebar}
-    title="点击展开评论" aria-label="点击展开评论" aria-pressed={pos.selected}><Icon name="chat" size={13} /></button>);
+    aria-label="点击展开评论" aria-pressed={pos.selected}><Icon name="chat" size={13} /></button>);
   if (scroll) nodes.push(<div class="miao-badge-strip" key="badge-strip" style={{ top: min, height: max - min }}>{buttons}</div>);
   else nodes.push(...buttons);
   return nodes;

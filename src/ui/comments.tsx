@@ -27,7 +27,7 @@ function EditCard({ edit, resolve, busy }: {
   const title = edit.title && <span>标题：{edit.title.before} → {edit.title.after}</span>;
   return <div class={"miao-edit-card " + edit.status}>
     {body || !title ? <details class="miao-edit-diff">
-      <summary aria-label={"查看 Diff · " + status}>{title && <>{title} · </>}<span class="miao-plus">+{edit.addedLines}</span> <span class="miao-minus">−{edit.removedLines}</span> · {status}</summary>
+      <summary>{title && <>{title} · </>}<span class="miao-plus">+{edit.addedLines}</span> <span class="miao-minus">−{edit.removedLines}</span> · {status}</summary>
       <div class="miao-diff-lines">{edit.diffLines.flatMap((group, index) => group.lines.map((line, i) => <div class={group.kind} key={index + "-" + i}>
         <span>{group.kind === "add" ? "+" : group.kind === "remove" ? "−" : " "}</span><code>{line.replace(/\r?\n$/, "") || " "}</code>
       </div>))}</div>
@@ -103,8 +103,8 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
       </button>
       {thread.resolvedAt ? <button type="button" class="miao-text-button" disabled={busy}
         onClick={() => void comments.setResolved(thread.id, false).catch(actions.report)}>重新打开</button> :
-        <IconButton icon="check" title="标记为已解决" disabled={busy} onClick={() => void comments.setResolved(thread.id, true).catch(actions.report)} />}
-      <IconButton className="miao-remove-comment" icon="trash" title="删除评论" onClick={() => {
+        <IconButton icon="check" label="标记为已解决" disabled={busy} onClick={() => void comments.setResolved(thread.id, true).catch(actions.report)} />}
+      <IconButton className="miao-remove-comment" icon="trash" label="删除评论" onClick={() => {
         if (globalThis.confirm("删除这条评论及其记录？")) void ui.remove(thread.id).catch(actions.report);
       }} />
     </div>
@@ -137,7 +137,7 @@ export function DraftCard({ ui }: { ui: CommentUI }) {
     ui.comments.select(undefined);
   }}>
     <div class="miao-draft-title"><Icon name="chat" size={15} /><strong>添加评论</strong>
-      <IconButton icon="close" title="关闭评论草稿" onClick={() => ui.comments.select(undefined)} /></div>
+      <IconButton icon="close" label="关闭评论草稿" onClick={() => ui.comments.select(undefined)} /></div>
     <blockquote>{draft.anchor.quote}</blockquote>
     <CommentComposer key={draft.key} ui={ui} draft={ui.draftFor(draft.key)} autofocus />
   </article>;
@@ -166,8 +166,11 @@ export function CommentsPanel({ ui }: { ui: CommentUI }) {
   useLayoutEffect(() => { if (comments.selected || comments.draft) setResolved(false); }, [comments.selected, comments.draft?.key]);
   useEffect(() => { selected.current?.scrollIntoView({ block: "nearest" }); }, [resolved, comments.selected, comments.draft?.key]);
   return <section class="miao-comments-panel">
-    <header><Icon name="chat" size={16} /><div><strong>笔记评论</strong><small title={comments.path}>{comments.path?.split("/").at(-1) ?? "未打开笔记"}</small></div></header>
-    <div class="miao-comment-filter" role="group" aria-label="筛选评论">
+    <header>
+      <strong title={comments.path}>{comments.path?.split("/").at(-1) ?? "未打开笔记"}</strong>
+      {comments.path && <small>{comments.threads.length} 条</small>}
+    </header>
+    <div class="miao-comment-filter" role="group">
       <button type="button" aria-pressed={!resolved} onClick={() => setResolved(false)}>进行中 <span>{comments.threads.length - resolvedCount}</span></button>
       <button type="button" aria-pressed={resolved} onClick={() => setResolved(true)}>已解决 <span>{resolvedCount}</span></button>
     </div>
