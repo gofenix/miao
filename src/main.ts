@@ -449,7 +449,7 @@ export default class MiaoObsidian extends Plugin {
     if (this.sidebarRequest || this.disposed) return;
     const workspace = this.app.workspace;
     this.sidebarRequest = (async () => {
-      const leaf = workspace.getLeavesOfType(COMMENT_VIEW)[0] ?? workspace.getRightLeaf(workspace.getLeavesOfType(CHAT_VIEW).length > 0);
+      const leaf = workspace.getLeavesOfType(COMMENT_VIEW)[0] ?? workspace.getRightLeaf(false);
       if (!leaf) throw new Error("无法打开评论侧栏。");
       if (leaf.getViewState().type !== COMMENT_VIEW) await leaf.setViewState({ type: COMMENT_VIEW, active: true });
       if (this.disposed) leaf.detach(); else await workspace.revealLeaf(leaf);
