@@ -34,8 +34,9 @@ export function docAgentRunner(
         ...[...copies].map(([relative, name]) => copyFile(attachmentPath(relative), path.join(cwd, name)))
       ]);
       const images = request.images.map(relative => path.join(cwd, copies.get(relative)!));
+      const prompt = "Read context.json and target.md in this scratch directory.\nLatest user comment:\n" + request.prompt;
       const result = await runTurn((attempt, observer) => execute(cwd, attempt, observer),
-        { ...request, images, instructions }, thread.messages.slice(0, -1),
+        { ...request, prompt, images, instructions }, thread.messages.slice(0, -1),
         (segments, text) => onLive({ segments, text }));
       if (result.status !== "done") return result;
       const file = await lstat(target);
