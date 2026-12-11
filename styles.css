@@ -11,17 +11,22 @@
   color: var(--text-normal); font: var(--font-ui-small, 13px)/1.5 var(--font-interface);
 }
 .miao-float *, .miao-docked-view *, .miao-editor-layer *, .miao-diff-review * { box-sizing: border-box; }
-.miao-float { position: absolute; pointer-events: auto; }
-.miao-float-expanded {
-  right: 20px; bottom: 36px; width: 440px; height: 510px; max-width: calc(100% - 16px); max-height: calc(100% - 44px);
+.miao-float { position: absolute; right: 20px; bottom: 36px; pointer-events: auto; }
+.miao-float-expanded, .miao-float-collapsed {
+  box-sizing: border-box; width: min(420px, calc(100% - 32px));
   border: 1px solid var(--miao-border); border-radius: 15px; background: var(--miao-panel);
+}
+.miao-float-collapsed { box-shadow: 0 5px 20px var(--miao-shadow); }
+.miao-float-expanded {
+  height: min(510px, calc(100% - 44px));
   box-shadow: 0 14px 48px var(--miao-shadow), 0 2px 6px var(--miao-shadow);
 }
-.miao-float-expanded .miao-chat { border-radius: inherit; }
+.miao-float-minimized { max-width: calc(100% - 32px); }
+.miao-float .miao-chat { border-radius: inherit; }
 .miao-float-expanded .miao-chat-header { cursor: grab; touch-action: none; }
 .miao-float-expanded .miao-chat-header:active { cursor: grabbing; }
-.miao-float-minimized { right: 20px; bottom: 36px; }
-.miao-float-collapsed { left: 50%; transform: translateX(-50%); bottom: 36px; width: min(560px, calc(100% - 30px)); }
+.miao-float-expanded .miao-chat-details, .miao-float-expanded .miao-chat-extras { animation: miao-chat-reveal 140ms ease-out; }
+@keyframes miao-chat-reveal { from { opacity: .6; transform: translateY(5px); } }
 .miao-float button, .miao-docked-view button, .miao-editor-layer button, .miao-diff-review button {
   font: inherit; cursor: pointer; box-shadow: none; margin: 0;
 }
@@ -36,20 +41,26 @@
 .miao-editor-layer .miao-icon-button:hover, .miao-diff-review .miao-icon-button:hover {
   color: var(--text-normal); background: var(--background-modifier-hover);
 }
-.miao-capsule, .miao-quick {
+.miao-capsule {
   display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--miao-panel);
   border: 1px solid var(--miao-border); border-radius: 13px; box-shadow: 0 5px 20px var(--miao-shadow);
 }
-.miao-float button.miao-capsule { border-radius: 999px; padding: 8px 14px; height: auto; font-weight: 650; }
+.miao-float button.miao-capsule { max-width: 100%; border-radius: 999px; padding: 8px 14px; height: auto; font-weight: 650; }
 .miao-capsule > svg { color: var(--miao-accent); }
-.miao-quick .miao-composer { flex: 1; margin: 0; }
+.miao-capsule > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.miao-chat-input-bar { display: flex; align-items: flex-end; gap: 8px; padding: 7px 10px; }
+.miao-chat-shape-toggle { position: relative; display: inline-flex; }
+.miao-chat-shape-toggle .miao-pulse { position: absolute; top: 2px; right: 2px; pointer-events: none; }
 .miao-pulse, .miao-pi-badge i { width: 6px; height: 6px; display: inline-block; border-radius: 50%; background: var(--text-faint); }
 .miao-pi-badge.ready i, .miao-pulse { background: var(--color-green, var(--miao-accent)); }
 .miao-pi-badge.checking i { background: var(--color-yellow, var(--miao-accent)); }
 .miao-pulse { animation: miao-pulse 1.5s ease-in-out infinite; }
 @keyframes miao-pulse { 50% { opacity: .38; } }
-@media (prefers-reduced-motion: reduce) { .miao-pulse { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .miao-pulse, .miao-float-expanded .miao-chat-details, .miao-float-expanded .miao-chat-extras { animation: none; }
+}
 .miao-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--miao-panel); }
+.miao-chat-details { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; border-radius: inherit; }
 .miao-docked-view { padding: 0 !important; height: 100%; }
 .miao-docked-view .miao-chat-footer { padding-bottom: 36px; }
 .miao-docked-view .miao-comment-list { padding-bottom: 36px; }
@@ -103,6 +114,8 @@
 .miao-change-list button > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-change-list button small { color: var(--text-muted); white-space: nowrap; }
 .miao-chat-footer { padding: 7px 11px 12px; border-top: 1px solid var(--miao-border); }
+.miao-float .miao-chat-footer { flex: none; padding: 0; border: 0; }
+.miao-float .miao-chat-extras { padding: 7px 10px 0; border-top: 1px solid var(--miao-border); }
 .miao-chat-options { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 11px; color: var(--text-muted); min-height: 23px; }
 .miao-chat-options label { display: flex; align-items: center; min-width: 0; }
 .miao-chat-options input { margin: 0 5px 0 0; width: 13px; height: 13px; }
