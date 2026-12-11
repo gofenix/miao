@@ -21,9 +21,13 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
   useLayoutEffect(() => { nearBottom.current = true; if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [session?.id]);
   if (shape === "minimized") return <button class="miao-capsule" type="button" onClick={() => setShape("expanded")}><Icon name="pi" />
     <span>{busy ? "Pi 正在工作" : "Vault Agent"}</span>{busy && <i class="miao-pulse" />}</button>;
-  const compose = <Composer draft={draft} actions={actions} submit={(text, files) => chat.send(text, files, currentNote())}
+  const compose = <Composer draft={draft} actions={actions} submit={(text, files) => {
+    chat.send(text, files, currentNote());
+    if (shape === "collapsed") setShape("expanded");
+  }}
     piState={piState} busy={busy} placeholder={busy ? "继续追问，Pi 会按顺序处理" : "问问 Pi…"} />;
-  if (shape === "collapsed") return <div class="miao-quick"><IconButton icon="pi" title="展开对话" onClick={() => setShape("expanded")} />
+  if (shape === "collapsed") return <div class="miao-quick"><IconButton icon="pi" title={busy ? "Pi 正在工作，点击展开查看" : "展开对话"} onClick={() => setShape("expanded")} />
+    {busy && <i class="miao-pulse" aria-label="Pi 正在工作" />}
     {compose}<IconButton icon="minimize" title="最小化对话" onClick={() => setShape("minimized")} /></div>;
   return <section class="miao-chat" aria-label="Vault Agent">
     <header class="miao-chat-header" onPointerDown={drag}>
