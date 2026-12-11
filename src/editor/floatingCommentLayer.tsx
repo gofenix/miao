@@ -305,7 +305,7 @@ class FloatingCommentLayer {
     }
     const nodes: JSX.Element[] = [];
     if (wide) {
-      const heightLimit = Math.max(0, Math.min(420, max - min));
+      const heightLimit = Math.max(0, Math.min(460, max - min));
       const recorded = new Map([...this.el.querySelectorAll<HTMLElement>("[data-miao-placement]")].map(el => [el.dataset.miaoPlacement, el.offsetHeight]));
       const positions = layoutCards(visible.map(item => ({ ...item, height: Math.min(heightLimit, recorded.get(item.id) || 104) })), min, max);
       const map = new Map(positions.map(pos => [pos.id, pos.top]));
