@@ -1,0 +1,43 @@
+import type { RuntimeEvent } from "./types";
+export type PiEvent = RuntimeEvent | { type: "session"; id: string };
+const object = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const string = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
+function summary(value: unknown): string {
+  if (value == null) return "";
+  const result = object(value);
+  const content = Array.isArray(result.content) ? result.content.map(entry => string(object(entry).text)).filter(Boolean) : [];
+  return (content.length ? content.join("\n") : typeof value === "string" ? value : JSON.stringify(value)).slice(0, 500);
+}
+export function parsePiEvent(input: unknown): PiEvent[] {
+  const frame = object(input);
+  switch (frame.type) {
+    case "session": return typeof frame.id === "string" && frame.id ? [{ type: "session", id: frame.id }] : [];
+    case "message_update": {
+      const event = object(frame.assistantMessageEvent);
+      const delta = string(event.delta);
+      if (!delta) return [];
+      if (event.type === "text_delta") return [{ type: "text", delta }];
+      if (event.type === "thinking_delta") return [{ type: "thinking", delta }];
+      return [];
+    }
+    case "tool_execution_start":
+      return [{ type: "tool-start", id: string(frame.toolCallId), name: string(frame.toolName, "Tool"), summary: summary(frame.args) }];
+    case "tool_execution_end":
+      return [{ type: "tool-end", id: string(frame.toolCallId), summary: summary(frame.result),
+        failed: frame.isError === true, durationMs: typeof frame.durationMs === "number" ? frame.durationMs : undefined }];
+    case "turn_end": {
+      const message = object(frame.message);
+      const reason = string(message.stopReason);
+      if (["error", "aborted", "length"].includes(reason)) {
+        return [{ type: "error", message: string(message.errorMessage) || "Pi turn ended with " + reason + "." }];
+      }
+      // Pi emits a turn_end for tool rounds as well as for the final answer.
+      if (reason === "toolUse" || reason === "tool_use" || reason === "toolCalls"
+          || (Array.isArray(frame.toolResults) && frame.toolResults.length > 0)) return [];
+      return [{ type: "completed" }];
+    }
+    case "error": return [{ type: "error", message: string(frame.message, "Pi reported an error.") }];
+    default: return [];
+  }
+}

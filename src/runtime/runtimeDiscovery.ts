@@ -1,0 +1,93 @@
+import os from "node:os";
+import path from "node:path";
+import { access, readdir, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { OwnedProcess } from "./ownedProcess";
+export type FoundRuntime = { binary: string; version: string; env: NodeJS.ProcessEnv };
+type DiscoveryOptions = { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
+  executable?: (file: string) => Promise<boolean>; version?: (file: string, env: NodeJS.ProcessEnv) => Promise<string>;
+  directories?: (root: string) => Promise<string[]> };
+async function executable(file: string): Promise<boolean> {
+  try { await access(file, process.platform === "win32" ? constants.F_OK : constants.X_OK); return (await stat(file)).isFile(); }
+  catch { return false; }
+}
+async function directories(root: string): Promise<string[]> {
+  try { return (await readdir(root, { withFileTypes: true })).filter(item => item.isDirectory()).map(item => item.name); }
+  catch { return []; }
+}
+function version(file: string, env: NodeJS.ProcessEnv, probes: Set<() => void>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const owned = new OwnedProcess(file, ["--version"], os.homedir(), env);
+    let stdout = "";
+    const finish = (failure?: Error) => {
+      clearTimeout(timer);
+      probes.delete(cancel);
+      if (failure) { owned.stop(); reject(failure); } else resolve(stdout.trim());
+    };
+    const cancel = () => finish(new DOMException("已停止", "AbortError"));
+    const timer = setTimeout(() => finish(new Error("Pi 版本探测超时。")), 4000);
+    probes.add(cancel);
+    owned.child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = (stdout + chunk).slice(0, 1024); });
+    owned.child.on("error", error => finish(error));
+    owned.child.on("close", code => finish(code === 0 && stdout.trim() ? undefined : new Error("pi --version 未成功（" + code + "）。")));
+  });
+}
+export class RuntimeDiscovery {
+  private closed = false;
+  private readonly probes = new Set<() => void>();
+  private cache?: { override: string; expires: number; result: Promise<FoundRuntime> };
+  constructor(private readonly options: DiscoveryOptions = {}) {}
+  dispose(): void {
+    this.closed = true;
+    for (const stop of [...this.probes]) stop();
+  }
+  detect(override = "", refresh = false): Promise<FoundRuntime> {
+    if (this.closed) return Promise.reject(new DOMException("已停止", "AbortError"));
+    override = override.trim();
+    const now = (this.options.now ?? Date.now)();
+    if (!refresh && this.cache?.override === override && this.cache.expires > now) return this.cache.result;
+    const result = this.search(override);
+    this.cache = { override, expires: now + 15_000, result };
+    return result;
+  }
+  private async search(override: string): Promise<FoundRuntime> {
+    const { platform = process.platform, env = process.env, home = os.homedir() } = this.options;
+    const windows = platform === "win32";
+    const paths = windows ? path.win32 : path.posix;
+    const pathKey = Object.keys(env).find(key => key.toUpperCase() === "PATH") ?? "PATH";
+    const dirs = (env[pathKey] ?? "").split(paths.delimiter).map(dir => dir.replace(/^"|"$/g, "")).filter(dir => paths.isAbsolute(dir));
+    const versions = this.options.directories ?? directories;
+    if (windows) {
+      dirs.push(paths.join(env.APPDATA || paths.join(home, "AppData", "Roaming"), "npm"));
+      if (env.LOCALAPPDATA) dirs.push(paths.join(env.LOCALAPPDATA, "Volta", "bin"));
+      for (const [root, suffix] of [[env.NVM_HOME, []], [env.FNM_DIR ? paths.join(env.FNM_DIR, "node-versions") : env.APPDATA ? paths.join(env.APPDATA, "fnm", "node-versions") : undefined, ["installation"]]] as const) {
+        if (root) for (const entry of (await versions(root)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) dirs.push(paths.join(root, entry, ...suffix));
+      }
+    } else {
+      dirs.push("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+        ...[".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".local/share/mise/shims", ".asdf/shims"].map(dir => paths.join(home, dir)));
+      const roots = new Map<string, string[]>([
+        [paths.join(env.NVM_DIR ?? paths.join(home, ".nvm"), "versions/node"), ["bin"]],
+        [paths.join(home, ".local/share/fnm/node-versions"), ["installation", "bin"]],
+        [paths.join(home, ".fnm/node-versions"), ["installation", "bin"]],
+        [paths.join(home, "Library/Application Support/fnm/node-versions"), ["installation", "bin"]]
+      ]);
+      if (env.FNM_DIR) roots.set(paths.join(env.FNM_DIR, "node-versions"), ["installation", "bin"]);
+      for (const [root, suffix] of roots) {
+        for (const entry of (await versions(root)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) dirs.push(paths.join(root, entry, ...suffix));
+      }
+    }
+    if (override && !paths.isAbsolute(override)) throw new Error("请填写 Pi CLI 的绝对路径。");
+    const unique = [...new Set(dirs)];
+    const candidates = override ? [override] : unique.flatMap(dir => (windows ? ["pi.exe", "pi.cmd"] : ["pi"]).map(name => paths.join(dir, name)));
+    let failure: unknown;
+    for (const binary of candidates) {
+      if (!(await (this.options.executable ?? executable)(binary))) continue;
+      if (this.closed) throw new DOMException("已停止", "AbortError");
+      const launchEnv = { ...env, [pathKey]: [...new Set([paths.dirname(binary), ...unique])].join(paths.delimiter) };
+      try { return { binary, version: await (this.options.version?.(binary, launchEnv) ?? version(binary, launchEnv, this.probes)), env: launchEnv }; }
+      catch (error) { failure = error; }
+    }
+    throw failure ?? new Error(override ? "Pi CLI 不存在或不可执行。" : "未找到 Pi CLI。请安装 Pi 或在设置中填写绝对路径。");
+  }
+}

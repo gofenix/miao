@@ -1,0 +1,9 @@
+{
+  "id": "miao-obsidian",
+  "name": "MiaoObsidian",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Talk to Pi across your vault and review edits from anchored note comments.",
+  "author": "MiaoObsidian",
+  "isDesktopOnly": true
+}
