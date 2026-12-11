@@ -172,7 +172,11 @@
 .miao-comments-panel > header { display: flex; align-items: center; gap: 8px; padding: 0 11px; height: 36px; flex: 0 0 36px; border-bottom: 1px solid var(--miao-border); }
 .miao-comments-panel > header strong { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-comments-panel > header small { flex: none; color: var(--text-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
-.miao-comment-list { display: grid; align-content: start; gap: 8px; overflow: auto; min-height: 0; padding: 8px 8px 28px; }
+.miao-comment-list {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px;
+  overflow: auto; overflow-x: hidden; min-height: 0; padding: 8px 8px 28px;
+}
+.miao-comment-list > * { min-width: 0; }
 .miao-comment-filter { display: flex; gap: 2px; margin: 8px 8px 0; padding: 2px; border-radius: 8px; background: var(--miao-hover); }
 .miao-docked-view .miao-comment-filter button {
   flex: 1; height: 25px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 11px;
@@ -198,7 +202,7 @@
 .miao-anchor-status { font-size: 9.5px; white-space: nowrap; color: var(--text-muted); }
 .miao-anchor-status.orphaned, .miao-anchor-status.ambiguous { color: var(--color-orange, var(--text-muted)); }
 .miao-comment-card blockquote { margin: 7px; border-inline-start: 1.5px solid var(--miao-border); color: var(--text-muted); padding-inline-start: 7px; max-height: 62px; overflow: auto; white-space: pre-wrap; }
-.miao-comment-messages { display: grid; gap: 7px; padding: 7px; min-width: 0; overflow-wrap: anywhere; }
+.miao-comment-messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 7px; min-width: 0; overflow-wrap: anywhere; }
 .miao-comment-message { min-width: 0; }
 .miao-comment-message + .miao-comment-message { border-top: 1px solid var(--miao-border); padding-top: 6px; }
 .miao-comment-footer { padding: 0 6px 6px; }
