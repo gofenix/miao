@@ -2,8 +2,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { LiveChatTimeline } from "../src/runtime/liveChatTimeline";
 import { runTurn, type TurnExecutor, type TurnRequest } from "../src/runtime/runTurn";
 import { VaultChat } from "../src/core/vaultChatRunner";
-import { Comments, mentionsPi, type CommentRepository, type DocExecutor } from "../src/core/comments";
+import { canUndoEdit, Comments, mentionsPi, type CommentRepository, type DocExecutor } from "../src/core/comments";
 import { makeAnchor } from "../src/core/anchorEngine";
+import { noteTitle, titleRenamePath } from "../src/core/noteTitle";
 import { message, type ChatSession, type CommentThread } from "../src/core/types";
 const request = (sessionId?: string): TurnRequest => ({ prompt: "current question", signal: new AbortController().signal, images: [], instructions: "", sessionId });
 afterEach(() => { vi.useRealTimers(); });
@@ -102,7 +103,9 @@ function mockComments() {
     current = next;
   });
   const cleanup = vi.fn(async () => {});
-  const comments = new Comments(repo, { read: async () => current, update }, run, cleanup, vi.fn());
+  const comments = new Comments(repo, {
+    read: async () => current, update, readTitle: async path => noteTitle(path), renameTitle: async (path, before, after) => titleRenamePath(path, before, after)
+  }, run, cleanup, vi.fn());
   const draft = () => comments.startDraft(makeAnchor(current, { from: 5, to: 8 })!);
   return { comments, draft, run, answer, update, cleanup, current: () => current, writes: () => writes,
     edit: (value: string) => { current = value; }, saved: () => stored };
@@ -211,4 +214,113 @@ it("removes the thread, selection, persisted attachments, and prevents a late Pi
   expect(comments.active.has(id)).toBe(false);
   expect(saved()).toEqual([]);
   expect(current()).toBe(initial);
+});
+
+function mockTitleComments(withBody = false, vaultEvent = true) {
+  const original = "folder/Old title.md", renamed = "folder/New title.md";
+  const files = new Map([[original, initial]]);
+  const sidecars = new Map<string, CommentThread[]>();
+  const moveSidecar = vi.fn(async (from: string, to: string) => {
+    sidecars.set(to, sidecars.get(from)!);
+    sidecars.delete(from);
+  });
+  const update = vi.fn(async (path: string, transform: (text: string) => string) => {
+    files.set(path, transform(files.get(path)!));
+  });
+  const rename = vi.fn(async (path: string, before: string, after: string) => {
+    const next = titleRenamePath(path, before, after);
+    if (files.has(next)) throw new Error("同名笔记已存在");
+    files.set(next, files.get(path)!);
+    files.delete(path);
+    if (vaultEvent) await comments.rename(path, next);
+    return next;
+  });
+  const run = vi.fn<DocExecutor>(async ({ base }) => ({
+    status: "done", text: "done", segments: [], proposedTitle: "New title", proposed: withBody ? base.replace("old", "new") : undefined
+  }));
+  const comments = new Comments({
+    get: async path => ({ id: "note", threads: sidecars.get(path) ?? [] }),
+    save: async (path, threads) => { sidecars.set(path, structuredClone(threads)); },
+    rename: moveSidecar, delete: async () => []
+  }, { read: async path => files.get(path)!, readTitle: async path => noteTitle(path), update, renameTitle: rename }, run, vi.fn(), vi.fn());
+  const send = async () => {
+    await comments.open(original);
+    comments.startDraft(makeAnchor("Old title", { from: 0, to: 3 }, "title")!);
+    await comments.send("@Pi 改标题", []);
+    const thread = comments.threads[0]!;
+    const reply = thread.messages[1]!;
+    return { thread, reply, undo: () => comments.resolveEdit(thread.id, reply.id, "undo") };
+  };
+  return { comments, original, renamed, files, sidecars, update, rename, moveSidecar, send, run };
+}
+
+it.each([true, false])("renames a title in place, migrates comments once, and undoes without writing body (vault event: %s)", async vaultEvent => {
+  const { comments, original, renamed, files, sidecars, update, rename, moveSidecar, send, run } = mockTitleComments(false, vaultEvent);
+  const { thread, reply, undo } = await send();
+  expect(run.mock.calls[0]?.[0]).toMatchObject({ note: { path: original, title: "Old title" }, thread: { anchor: { target: "title", quote: "Old", suffix: " title" } } });
+  expect(files).toEqual(new Map([[renamed, initial]]));
+  expect(comments.path).toBe(renamed);
+  expect(comments.selected).toBe(thread.id);
+  expect(moveSidecar).toHaveBeenCalledExactlyOnceWith(original, renamed);
+  expect(sidecars.get(renamed)?.[0]).toMatchObject({ id: thread.id, anchor: { target: "title", quote: "Old", updatedQuote: "New", status: "updatedByAgent" } });
+  expect(sidecars.has(original)).toBe(false);
+  expect(reply.editRecord).toMatchObject({
+    status: "applied", title: { before: "Old title", after: "New title" }, diffLines: [], addedLines: 0, removedLines: 0
+  });
+  expect(canUndoEdit(reply.editRecord!)).toBe(true);
+  await undo();
+  expect(files).toEqual(new Map([[original, initial]]));
+  expect(comments.path).toBe(original);
+  expect(comments.selected).toBe(thread.id);
+  expect(rename.mock.calls).toEqual([[original, "Old title", "New title"], [renamed, "New title", "Old title"]]);
+  expect(update).not.toHaveBeenCalled();
+  expect(sidecars.get(original)?.[0]?.anchor).toMatchObject({ target: "title", quote: "Old", status: "anchored" });
+  expect(sidecars.get(original)?.[0]?.messages[1]?.editRecord?.reverted).toBe(true);
+});
+
+it("applies body and title together and undoes both while retaining unrelated later text", async () => {
+  const { original, renamed, files, update, send } = mockTitleComments(true);
+  const { undo } = await send();
+  expect(files.get(renamed)).toBe("head\nnew\ntail\n");
+  files.set(renamed, "HEAD\nnew\ntail\n");
+  await undo();
+  expect(files.get(original)).toBe("HEAD\nold\ntail\n");
+  expect(update.mock.calls.map(([path]) => path)).toEqual([renamed, original]);
+});
+
+it("does not partially apply or undo a body edit when its title destination is taken", async () => {
+  const blocked = mockTitleComments(true);
+  blocked.files.set(blocked.renamed, "another note");
+  const conflict = await blocked.send();
+  expect(conflict.reply.editRecord?.status).toBe("conflict");
+  expect(blocked.files.get(blocked.original)).toBe(initial);
+  expect(blocked.files.get(blocked.renamed)).toBe("another note");
+  expect(blocked.update).not.toHaveBeenCalled();
+
+  const applied = mockTitleComments(true);
+  const { reply, undo } = await applied.send();
+  applied.files.set(applied.original, "another note");
+  await expect(undo()).rejects.toThrow("同名");
+  expect(applied.files.get(applied.renamed)).toBe("head\nnew\ntail\n");
+  expect(applied.files.get(applied.original)).toBe("another note");
+  expect(reply.editRecord?.reverted).toBe(false);
+});
+
+it("does not rename on a known body conflict and compensates a conflict first seen at write time", async () => {
+  const before = mockTitleComments(true);
+  before.run.mockImplementationOnce(async ({ base }) => {
+    before.files.set(before.original, "head\nmanual\ntail\n");
+    return { status: "done", text: "", segments: [], proposed: base.replace("old", "new"), proposedTitle: "New title" };
+  });
+  expect((await before.send()).reply.editRecord?.status).toBe("conflict");
+  expect(before.rename).not.toHaveBeenCalled();
+
+  const during = mockTitleComments(true);
+  during.update.mockImplementationOnce(async (path, transform) => {
+    during.files.set(path, "head\nmanual\ntail\n");
+    transform(during.files.get(path)!);
+  });
+  expect((await during.send()).reply.editRecord?.status).toBe("conflict");
+  expect(during.files).toEqual(new Map([[during.original, "head\nmanual\ntail\n"]]));
+  expect(during.moveSidecar.mock.calls).toEqual([[during.original, during.renamed], [during.renamed, during.original]]);
 });

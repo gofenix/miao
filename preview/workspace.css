@@ -34,8 +34,10 @@ button { cursor: pointer; }
 .preview-breadcrumb { padding: 8px 13px; border-bottom: 1px solid var(--background-modifier-border); color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
 .preview-editor { min-height: 0; flex: 1; overflow: hidden; }
 .preview-editor .cm-editor { height: 100%; }
-.preview-editor .cm-content { padding: 28px clamp(12px, 5vw, 68px) 90px; font: 14px/1.85 var(--font-monospace); }
-.preview-editor .cm-scroller { line-height: 1.85; }
+.preview-editor .cm-content { grid-area: 2 / 2; padding: 14px clamp(12px, 5vw, 68px) 90px; font: 14px/1.85 var(--font-monospace); }
+.preview-editor .cm-scroller { display: grid; grid-template: auto 1fr / auto minmax(0, 1fr); line-height: 1.85; }
+.preview-editor .cm-gutters { grid-area: 2 / 1; }
+.preview-editor .inline-title { grid-area: 1 / 2; margin: 24px clamp(12px, 5vw, 68px) 0; font: 700 27px/1.45 var(--font-interface); white-space: pre-wrap; }
 .preview-editor .cm-editor.cm-focused { outline: none; }
 .preview-editor .cm-gutters { background: var(--background-primary); color: var(--text-faint); border: 0; }
 .preview-editor .cm-selectionBackground, .preview-editor .cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: color-mix(in srgb, var(--interactive-accent) 25%, transparent); }

@@ -2,7 +2,8 @@ import type { LineChange } from "./lineDiff";
 import type { AgentKind, RuntimeChoice } from "../runtime/runtimeSelection";
 export type Range = { from: number; to: number };
 export type AnchorStatus = "anchored" | "updatedByAgent" | "ambiguous" | "orphaned";
-export type TextAnchor = { quote: string; prefix: string; suffix: string; offsetHint: number; status: AnchorStatus; updatedQuote?: string };
+export type AnchorTarget = "body" | "title";
+export type TextAnchor = { quote: string; prefix: string; suffix: string; offsetHint: number; status: AnchorStatus; updatedQuote?: string; target?: AnchorTarget };
 export type Shape = "minimized" | "collapsed" | "expanded" | "docked";
 export type Attachment = { path: string; name: string };
 export type ToolStep = { id: string; name: string; input: string; target?: string; output?: string; failed?: boolean; durationMs?: number };
@@ -10,8 +11,10 @@ export type LiveChatSegment =
   | { type: "text" | "thinking"; text: string }
   | { type: "tools"; steps: ToolStep[] };
 export type FileChange = { kind: "create" | "modify" | "delete" | "rename"; path: string; oldPath?: string };
+export type TitleChange = { before: string; after: string };
 export type CommentEditRecord = {
   base: string; proposed?: string; appliedText?: string; beforeApply?: string; anchorBefore?: TextAnchor;
+  title?: TitleChange;
   autoMerged: boolean; addedLines: number; removedLines: number; diffLines: LineChange[];
   reverted: boolean; status: "applied" | "conflict" | "kept";
 };

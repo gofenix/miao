@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { resolveAnchor } from "../core/anchorEngine";
-import type { Comments } from "../core/comments";
+import { canUndoEdit, type Comments } from "../core/comments";
+import { noteTitle } from "../core/noteTitle";
 import type { Attachment, CommentEditRecord, CommentThread } from "../core/types";
 import { AGENT_LABELS, mentionedAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { Composer } from "./composer";
@@ -22,17 +23,19 @@ function EditCard({ edit, resolve, busy }: {
     try { await resolve(action); } finally { setPending(false); }
   };
   const status = edit.reverted ? "已撤销" : edit.status === "conflict" ? "有冲突" : edit.status === "kept" ? "已保留当前" : edit.autoMerged ? "已自动合并" : "已应用";
+  const body = edit.addedLines > 0 || edit.removedLines > 0;
+  const title = edit.title && <span>标题：{edit.title.before} → {edit.title.after}</span>;
   return <div class={"miao-edit-card " + edit.status}>
-    <details class="miao-edit-diff">
-      <summary aria-label={"查看 Diff · " + status}><span class="miao-plus">+{edit.addedLines}</span> <span class="miao-minus">−{edit.removedLines}</span> · {status}</summary>
+    {body || !title ? <details class="miao-edit-diff">
+      <summary aria-label={"查看 Diff · " + status}>{title && <>{title} · </>}<span class="miao-plus">+{edit.addedLines}</span> <span class="miao-minus">−{edit.removedLines}</span> · {status}</summary>
       <div class="miao-diff-lines">{edit.diffLines.flatMap((group, index) => group.lines.map((line, i) => <div class={group.kind} key={index + "-" + i}>
         <span>{group.kind === "add" ? "+" : group.kind === "remove" ? "−" : " "}</span><code>{line.replace(/\r?\n$/, "") || " "}</code>
       </div>))}</div>
-    </details>
-    {edit.status === "applied" && !edit.reverted && (edit.beforeApply ?? edit.base) !== edit.appliedText &&
+    </details> : <div class="miao-edit-title">{title} · {status}</div>}
+    {canUndoEdit(edit) &&
       <button class="miao-text-button miao-edit-undo" type="button" disabled={busy || pending} onClick={() => void run("undo")}>撤销</button>}
     {edit.status === "conflict" && <div class="miao-conflict-actions">
-      <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("overwrite")}>采用 AI 版本</button>
+      {body && <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("overwrite")}>采用 AI 版本</button>}
       <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("keep")}>保留当前</button>
       <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("retry")}>重试</button>
     </div>}
@@ -60,7 +63,8 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
   const { comments, actions } = ui;
   const selected = comments.selected === thread.id;
   const busy = comments.active.has(thread.id);
-  const resolution = useMemo(() => resolveAnchor(thread.anchor, source), [thread.anchor, source]);
+  const anchorSource = thread.anchor.target === "title" ? noteTitle(comments.path ?? "") : source;
+  const resolution = useMemo(() => resolveAnchor(thread.anchor, anchorSource), [thread.anchor, anchorSource]);
   const quote = resolution.status === "updatedByAgent" ? thread.anchor.updatedQuote : thread.anchor.quote;
   const visible = compact && !selected ? thread.messages.slice(-1) : thread.messages;
   const select = () => { if (!selected) onActivate?.(); comments.select(selected ? undefined : thread.id); };

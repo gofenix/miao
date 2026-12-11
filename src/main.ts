@@ -10,7 +10,7 @@ import { ChatStore } from "./core/chatStore";
 import { CommentStore } from "./core/commentStore";
 import { VaultChat } from "./core/vaultChatRunner";
 import { docAgentRunner } from "./core/docAgentRunner";
-import { updateMarkdownNote } from "./editor/noteWrite";
+import { renameMarkdownTitle, updateMarkdownNote } from "./editor/noteWrite";
 import type { VaultUndoAccess } from "./core/vaultUndo";
 import { makeAnchor } from "./core/anchorEngine";
 import { errorText, type FileChange, type NoteContext, type Shape } from "./core/types";
@@ -54,6 +54,7 @@ export default class MiaoObsidian extends Plugin {
   private lastFloating: Exclude<Shape, "docked"> = "expanded";
   private float?: HTMLElement;
   private lastFile?: TFile;
+  private readonly titleMoves = new Map<TFile, { from: string; migration?: Promise<void> }>();
   private piState: PiState = "checking";
   private detail?: string;
   private disposed = false;
@@ -102,7 +103,9 @@ export default class MiaoObsidian extends Plugin {
       this.actions.remove, this.report, this.vaultUndoAccess());
     this.comments = new Comments(new CommentStore(this.storage), {
       read: path => this.readNote(path),
-      update: (path, transform) => this.updateNote(path, transform)
+      update: (path, transform) => this.updateNote(path, transform),
+      readTitle: async path => this.markdownFile(path).basename,
+      renameTitle: (path, before, after) => this.renameTitle(path, before, after)
     }, docAgentRunner((cwd, request, observer) => this.execute(cwd, request, observer), path => this.attachmentPath(path)),
     this.actions.remove, this.report);
     this.register(this.comments.subscribe(() => {
@@ -144,10 +147,9 @@ export default class MiaoObsidian extends Plugin {
     this.registerEvent(vault.on("modify", file => { this.track(file, "modify"); if (file.path === this.comments.path) this.comments.contentsEdited(); }));
     this.registerEvent(vault.on("rename", (file, oldPath) => {
       this.track(file, "rename", oldPath);
-      for (const draft of this.commentDrafts.values()) {
-        if (draft.path === oldPath || draft.path?.startsWith(oldPath + "/")) draft.path = file.path + draft.path.slice(oldPath.length);
-      }
-      void this.comments.rename(oldPath, file.path).catch(this.report);
+      const move = file instanceof TFile ? this.titleMoves.get(file) : undefined;
+      if (move?.from === oldPath) move.migration ??= this.moveComments(oldPath, file.path);
+      else void this.moveComments(oldPath, file.path);
     }));
     this.registerEvent(vault.on("delete", file => {
       this.track(file, "delete");
@@ -224,8 +226,44 @@ export default class MiaoObsidian extends Plugin {
   }
   private syncFile(file: TFile | null): void {
     this.lastFile = file?.extension === "md" ? file : undefined;
+    const move = file && this.titleMoves.get(file);
+    // file-open may arrive before vault.rename. The existing state must be
+    // moved first, rather than opening a fresh state at the destination.
+    if (move && !move.migration && this.comments.path === move.from) return;
     void this.comments.open(this.lastFile?.path).catch(this.report);
     this.refresh();
+  }
+  private moveComments(from: string, to: string): Promise<void> {
+    for (const draft of this.commentDrafts.values()) {
+      if (draft.path === from || draft.path?.startsWith(from + "/")) draft.path = to + draft.path.slice(from.length);
+    }
+    return this.comments.rename(from, to).catch(this.report);
+  }
+  private markdownFile(path: string): TFile {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile) || file.extension.toLowerCase() !== "md") throw new Error("笔记不再存在。");
+    return file;
+  }
+  private async renameTitle(path: string, before: string, after: string): Promise<string> {
+    const file = this.markdownFile(path);
+    const move: { from: string; migration?: Promise<void> } = { from: path };
+    this.titleMoves.set(file, move);
+    try {
+      const next = await renameMarkdownTitle(file, path, before, after, async destination => {
+        const target = normalizePath(destination);
+        const indexed = this.app.vault.getAbstractFileByPath(target);
+        if (indexed && indexed !== file) return true;
+        if (!await this.adapter.exists(target)) return false;
+        // On a case-insensitive volume, the new spelling can refer to the
+        // original file. Never treat another existing entry as that alias.
+        if (target.toLowerCase() !== path.toLowerCase()) return true;
+        const [source, existing] = await Promise.all([realpath(this.adapter.getFullPath(path)), realpath(this.adapter.getFullPath(target))]);
+        return source !== existing;
+      }, (file, target) => this.app.fileManager.renameFile(file, normalizePath(target)));
+      await (move.migration ??= this.moveComments(path, next));
+      if (this.lastFile === file) this.refresh();
+      return next;
+    } finally { this.titleMoves.delete(file); }
   }
   private findEditor(path: string): Editor | undefined {
     const workspace = this.app.workspace;
