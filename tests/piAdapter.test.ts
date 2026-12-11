@@ -11,6 +11,7 @@ it("builds the Pi argument vector without shell interpolation", () => {
     "--append-system-prompt", " system ", "@/img one.png", "@/img two.jpg", "--", "-a $(ignored)"
   ]);
   expect(piArguments({ ...request, model: " ", instructions: "  " })).toEqual(["-p", "--mode", "json", "--", "ok"]);
+  expect(piArguments({ ...request, prompt: "@Pi 请帮我改写这段" })).toEqual(["-p", "--mode", "json", "--", " @Pi 请帮我改写这段"]);
 });
 describe.skipIf(process.platform === "win32")("PiAdapter real child lifecycle", () => {
   it("waits for process close after tool and final rounds", async () => {

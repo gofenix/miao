@@ -11,7 +11,9 @@ export function piArguments(request: RuntimeRequest): string[] {
   if (request.thinking?.trim()) args.push("--thinking", request.thinking.trim());
   if (request.instructions?.trim()) args.push("--append-system-prompt", request.instructions);
   for (const image of request.images ?? []) args.push("@" + image);
-  return [...args, "--", request.prompt];
+  // Pi parses any positional argument starting with "@" as a file attachment, even after "--".
+  const prompt = request.prompt.startsWith("@") ? " " + request.prompt : request.prompt;
+  return [...args, "--", prompt];
 }
 export class PiAdapter implements RuntimeConnection {
   readonly kind = "pi" as const;
