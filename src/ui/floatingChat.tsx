@@ -4,7 +4,7 @@ import { ChatView, type ChatProps } from "./chat";
 import { fitFloatingGeometry, fitFloatingShape, resizeFloatingGeometry, type FloatingGeometry } from "./floatingGeometry";
 export type { FloatingGeometry } from "./floatingGeometry";
 
-export function FloatingChat({ geometry, ...props }: ChatProps & { geometry: FloatingGeometry }) {
+export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps & { geometry: FloatingGeometry; onGeometryChange?: () => void }) {
   const frame = useRef<HTMLDivElement>(null);
   const expanded = props.shape === "expanded";
 
@@ -22,8 +22,9 @@ export function FloatingChat({ geometry, ...props }: ChatProps & { geometry: Flo
   useLayoutEffect(() => {
     const el = frame.current;
     if (!el?.parentElement) return;
-    const observer = new ResizeObserver(fit);
+    const observer = new ResizeObserver(() => { fit(); onGeometryChange?.(); });
     observer.observe(el.parentElement);
+    observer.observe(el);
     fit();
     return () => observer.disconnect();
   }, [props.shape, geometry]);
@@ -52,6 +53,7 @@ export function FloatingChat({ geometry, ...props }: ChatProps & { geometry: Flo
       el?.classList.remove("is-dragging");
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("lostpointercapture", done);
+      onGeometryChange?.();
     }
     handle.addEventListener("pointermove", move);
     handle.addEventListener("lostpointercapture", done);

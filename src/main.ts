@@ -4,6 +4,8 @@ import {
   Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile, normalizePath, type Editor, type TAbstractFile
 } from "obsidian";
 import { commentEditorExtension } from "./editor/floatingCommentLayer";
+import type { CommentBridge } from "./editor/commentRail";
+import { ReadingCommentLayer } from "./editor/readingCommentLayer";
 import { Comments } from "./core/comments";
 import { PluginStorage, Serial } from "./core/storage";
 import { ChatStore } from "./core/chatStore";
@@ -53,6 +55,7 @@ export default class MiaoObsidian extends Plugin {
   private shape: Shape = "expanded";
   private lastFloating: Exclude<Shape, "docked"> = "expanded";
   private float?: HTMLElement;
+  private reading?: ReadingCommentLayer;
   private lastFile?: TFile;
   private readonly titleMoves = new Map<TFile, { from: string; migration?: Promise<void> }>();
   private piState: PiState = "checking";
@@ -112,18 +115,14 @@ export default class MiaoObsidian extends Plugin {
       const key = this.comments.draft?.key;
       if (this.selectionDraftKey && this.selectionDraftKey !== key) this.dropCommentDraft(this.selectionDraftKey);
       this.selectionDraftKey = key;
+      this.syncReading();
     }));
     this.registerView(CHAT_VIEW, leaf => new VaultChatView(leaf, this.chatProps, () => {
       if (!this.disposed && this.shape === "docked") { this.shape = "minimized"; this.refresh(); }
     }));
     this.registerView(COMMENT_VIEW, leaf => new CommentSidebarView(leaf, this.commentProps));
-    this.registerEditorExtension(commentEditorExtension({
-      ui: this.commentProps,
-      path: view => view.state.field(editorInfoField, false)?.file?.path,
-      wideThreshold: () => this.preferences.floatingThreshold,
-      showSidebar: () => this.showComments(),
-      avoidChat: () => this.avoidFloatingChat()
-    }));
+    this.registerEditorExtension(commentEditorExtension({ ...this.commentBridge,
+      path: view => view.state.field(editorInfoField, false)?.file?.path }));
     this.addSettingTab(new MiaoSettingsTab(this.app, this, this.preferences, this.settingsChanged, () => this.detect(true)));
     this.addRibbonIcon("messages-square", "Vault Agent", () => this.toggleChat());
     this.addCommand({ id: "toggle-vault-chat", name: "打开或最小化 Vault Agent", callback: () => this.toggleChat() });
@@ -139,7 +138,9 @@ export default class MiaoObsidian extends Plugin {
     this.registerEvent(workspace.on("file-open", file => this.syncFile(file ?? workspace.getActiveFile())));
     this.registerEvent(workspace.on("active-leaf-change", leaf => {
       if (leaf?.view instanceof MarkdownView && leaf.view.file) this.syncFile(leaf.view.file);
+      else this.syncReading();
     }));
+    this.registerEvent(workspace.on("layout-change", this.syncReading));
     this.registerEvent(workspace.on("editor-change", (_editor, info) => {
       if (info.file?.path === this.comments.path) this.comments.contentsEdited();
     }));
@@ -173,6 +174,8 @@ export default class MiaoObsidian extends Plugin {
   }
   override onunload(): void {
     this.disposed = true;
+    this.reading?.destroy();
+    this.reading = undefined;
     this.chat?.dispose();
     this.comments?.dispose();
     for (const runtime of Object.values(this.runtimes)) runtime.adapter.stopAll();
@@ -233,6 +236,19 @@ export default class MiaoObsidian extends Plugin {
     void this.comments.open(this.lastFile?.path).catch(this.report);
     this.refresh();
   }
+  private syncReading = (): void => {
+    if (this.disposed) return;
+    const workspace = this.app.workspace;
+    // Keep the note's layer mounted while its comment sidebar has focus.
+    const view = workspace.getActiveViewOfType(MarkdownView) ?? this.reading?.view;
+    const preview = view?.getMode() === "preview" && view.file?.path === this.comments.path
+      ? view.contentEl.querySelector<HTMLElement>(".markdown-preview-view") : undefined;
+    if (!preview?.isConnected || view !== this.reading?.view || preview !== this.reading?.preview) {
+      this.reading?.destroy();
+      this.reading = preview?.isConnected && view ? new ReadingCommentLayer(view, preview, this.commentBridge) : undefined;
+    }
+    this.reading?.schedule();
+  };
   private moveComments(from: string, to: string): Promise<void> {
     for (const draft of this.commentDrafts.values()) {
       if (draft.path === from || draft.path?.startsWith(from + "/")) draft.path = to + draft.path.slice(from.length);
@@ -393,7 +409,7 @@ export default class MiaoObsidian extends Plugin {
   });
   private refresh(): void {
     if (this.disposed || !this.chat) return;
-    if (this.float) mountFloatingChat(this.float, this.chatProps(), this.geometry);
+    if (this.float) mountFloatingChat(this.float, this.chatProps(), this.geometry, () => this.comments.contentsEdited());
     for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW)) {
       if (leaf.view instanceof VaultChatView) leaf.view.refresh();
     }
@@ -440,8 +456,24 @@ export default class MiaoObsidian extends Plugin {
     })().catch(this.report).finally(() => { this.sidebarRequest = undefined; });
   }
   private avoidFloatingChat(): void {
-    if (this.shape === "expanded") void this.setShape("collapsed").catch(this.report);
+    if (this.shape === "expanded" || this.shape === "collapsed") void this.setShape("minimized").catch(this.report);
   }
+  private readonly commentBridge: CommentBridge = {
+    ui: () => this.commentProps(),
+    wideThreshold: () => this.preferences.floatingThreshold,
+    showSidebar: () => this.showComments(),
+    avoidChat: () => this.avoidFloatingChat(),
+    bottomReserve: bounds => {
+      if (this.shape === "docked") return 0;
+      const float = this.float?.querySelector<HTMLElement>(".miao-float");
+      if (!float?.getClientRects().length || float.ownerDocument.defaultView?.getComputedStyle(float).visibility === "hidden") return 0;
+      const rect = float.getBoundingClientRect();
+      if (rect.width && rect.height && rect.bottom > bounds.top && rect.right > bounds.right - 310 && rect.left < bounds.right) {
+        return Math.max(0, Math.ceil(bounds.bottom - rect.top) + 10);
+      }
+      return 0;
+    }
+  };
   private commentOnSelection(editor: Editor, view?: MarkdownView): void {
     const anchor = makeAnchor(editor.getValue(), { from: editor.posToOffset(editor.getCursor("from")), to: editor.posToOffset(editor.getCursor("to")) });
     if (!anchor) { new Notice("请先选中一段笔记正文。"); return; }

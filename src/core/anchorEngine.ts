@@ -9,6 +9,100 @@ export function makeAnchor(text: string, { from, to }: Range, target?: AnchorTar
   return { ...(target ? { target } : {}), quote: text.slice(from, to), prefix: Array.from(text.slice(Math.max(0, from - CONTEXT * 2), from)).slice(-CONTEXT).join(""),
     suffix: Array.from(text.slice(to, to + CONTEXT * 2)).slice(0, CONTEXT).join(""), offsetHint: from, status: "anchored" };
 }
+
+type PlainProjection = { text: string; offsets: number[]; ends: number[] };
+
+function project(visit: (emit: (value: string, offset: number) => void) => void): PlainProjection {
+  const chars: string[] = [], offsets: number[] = [], ends: number[] = [];
+  visit((value, offset) => {
+    for (let i = 0; i < value.length; i++) {
+      const char = value[i]!, at = offset + i;
+      if (/\s/.test(char)) {
+        if (!chars.length) continue;
+        if (chars.at(-1) === " ") { ends[ends.length - 1] = at + 1; continue; }
+        chars.push(" ");
+      } else chars.push(char);
+      offsets.push(at); ends.push(at + 1);
+    }
+  });
+  if (chars.at(-1) === " ") { chars.pop(); offsets.pop(); ends.pop(); }
+  return { text: chars.join(""), offsets, ends };
+}
+
+export function projectPlainText(text: string): PlainProjection {
+  return project(emit => emit(text, 0));
+}
+
+// A searchable projection, not a Markdown renderer. It preserves positions in
+// the actual note and skips syntax that does not contribute visible text.
+export function projectMarkdown(markdown: string): PlainProjection {
+  return project(emit => {
+    const inline = (value: string, offset: number) => {
+      const token = /\\([\p{P}\p{S}])|(!?)\[\[([^\]\n]+)\]\]|(!?)\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)|(`+)([^`]+)\6|(\*{1,3}|_{1,3}|~~|==)(?=\S)(.+?)(?<=\S)\8/gdu;
+      let end = 0;
+      for (const match of value.matchAll(token)) {
+        const start = match.index;
+        emit(value.slice(end, start), offset + end);
+        const groups = match.indices!;
+        if (match[1]) emit(match[1], offset + groups[1]![0]);
+        else if (match[3] && !match[2]) {
+          const pipe = match[3].lastIndexOf("|") + 1;
+          emit(match[3].slice(pipe), offset + groups[3]![0] + pipe);
+        } else if (match[5] && !match[4]) inline(match[5], offset + groups[5]![0]);
+        else if (match[7]) emit(match[7], offset + groups[7]![0]);
+        else if (match[9]) inline(match[9], offset + groups[9]![0]);
+        end = start + match[0].length;
+      }
+      emit(value.slice(end), offset + end);
+    };
+    const frontmatter = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(markdown)?.[0].length ?? 0;
+    let offset = frontmatter, fence: string | undefined;
+    for (const line of markdown.slice(frontmatter).split(/(?<=\n)/)) {
+      const fenceMarker = /^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1];
+      if (fenceMarker && (!fence || (fenceMarker[0] === fence[0] && fenceMarker.length >= fence.length && /^[ \t]*(?:`+|~+)\s*$/.test(line)))) {
+        fence = fence ? undefined : fenceMarker;
+        emit(" ", offset);
+      } else if (fence) emit(line, offset);
+      else {
+        const marker = /^(?:[ \t]*>[ \t]?)*(?:[ \t]*(?:#{1,6}[ \t]+|(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?))?/.exec(line)![0];
+        const body = line.slice(marker.length).replace(/[ \t]+#{1,6}(?=[ \t]*(?:\r?\n)?$)/, "");
+        if (/^[ \t]*(?:={2,}|-{3,}|\*{3,}|_{3,})[ \t]*(?:\r?\n)?$/.test(body)) emit(" ", offset);
+        else inline(body, offset + marker.length);
+      }
+      offset += line.length;
+    }
+  });
+}
+
+// Prefer matching context over position. The optional hint disambiguates
+// repeated visible matches whose nearby text is identical.
+export function findPlainRange(text: string, quote: string, prefix: string, suffix: string, hint?: number): Range | undefined {
+  if (!quote) return;
+  let best: { from: number; score: number; distance: number } | undefined, tied = false;
+  for (let from = text.indexOf(quote); from >= 0; from = text.indexOf(quote, from + 1)) {
+    const to = from + quote.length;
+    let score = 0;
+    for (let i = 1; i <= prefix.length && text[from - i] === prefix[prefix.length - i]; i++) score++;
+    for (let i = 0; i < suffix.length && text[to + i] === suffix[i]; i++) score++;
+    const distance = hint == null ? 0 : Math.abs(from - hint);
+    if (!best || score > best.score || (score === best.score && distance < best.distance)) {
+      best = { from, score, distance }; tied = false;
+    } else if (score === best.score && distance === best.distance) tied = true;
+  }
+  if (best && !tied) return { from: best.from, to: best.from + quote.length };
+}
+
+export function makeAnchorFromPlainSelection(markdown: string, quote: string, prefix: string, suffix: string,
+  relativePosition?: number, projection = projectMarkdown(markdown)): TextAnchor | undefined {
+  const plain = projectPlainText(quote).text;
+  const left = prefix.replace(/\s+/g, " ").slice(-CONTEXT), right = suffix.replace(/\s+/g, " ").slice(0, CONTEXT);
+  const range = findPlainRange(projection.text, plain, left, right,
+    relativePosition == null ? undefined : relativePosition * projection.text.length);
+  if (range) return makeAnchor(markdown, { from: projection.offsets[range.from]!, to: projection.ends[range.to - 1]! });
+  // Literal selections still work for syntax that the projection does not model.
+  const exact = findPlainRange(markdown, quote, prefix.slice(-CONTEXT), suffix.slice(0, CONTEXT));
+  return exact && makeAnchor(markdown, exact);
+}
 export function resolveAnchor(anchor: TextAnchor, text: string): ResolvedAnchor {
   const preferred = anchor.updatedQuote ? [anchor.updatedQuote, anchor.quote] : [anchor.quote];
   for (const quote of preferred) {

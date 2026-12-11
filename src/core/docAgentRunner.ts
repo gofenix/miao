@@ -12,7 +12,8 @@ const instructions = [
   "If asked to edit the body, edit target.md and keep unrelated content unchanged. Body Markdown headings belong in target.md.",
   "title.txt is the top note title (filename without .md), one plain-text line with no # prefix.",
   "When editing an anchor with target \"title\" or asked to change the top note title, edit title.txt. Do not fake the title with a # heading in target.md.",
-  "When not asked to edit, leave both files untouched. Do not edit the vault or any other files. Successful edits are applied automatically if there are no conflicts."
+  "When not asked to edit, leave both files untouched. Do not edit the vault or any other files. Successful edits are applied automatically if there are no conflicts.",
+  "Never mention internal scratch filenames (before.md, target.md, title.txt, context.json) or the scratch directory in your user-facing reply. Refer naturally to the note’s body and title in the user’s language."
 ].join(" ");
 export function docAgentRunner(
   execute: (cwd: string, request: TurnRequest, observer: RuntimeObserver) => Promise<void>,

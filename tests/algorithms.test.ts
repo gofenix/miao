@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { anchorAfterAgentEdit, makeAnchor, resolveAnchor } from "../src/core/anchorEngine";
+import { anchorAfterAgentEdit, makeAnchor, makeAnchorFromPlainSelection, resolveAnchor } from "../src/core/anchorEngine";
 import { diffStats, editsWithOffsets, hunks, lineDiff, lines, minimalEdit } from "../src/core/lineDiff";
 import { threeWayMerge } from "../src/core/threeWayMerge";
-import { layoutCards } from "../src/editor/layout";
+import { cardHeightLimit, layoutBadges, layoutCards } from "../src/editor/layout";
 describe("AnchorEngine", () => {
   it("stores 64 code points of context and UTF-16 offset with emoji", () => {
     const prefix = "🙂".repeat(70), suffix = "尾".repeat(80);
@@ -17,6 +17,18 @@ describe("AnchorEngine", () => {
     const text = "坏 谢谢 坏\n左 谢谢 右";
     expect(resolveAnchor(anchor, text)).toEqual({ status: "anchored", range: { from: 9, to: 11 } });
     expect(resolveAnchor(anchor, "前文变化 谢谢 新尾")).toMatchObject({ status: "anchored" });
+  });
+  it("maps a rendered selection across formatting, links, emoji and a soft line break to its raw offsets", () => {
+    const text = "# 计划\n\n前文 **马上**\n查 [文档](vault/notes.md) 和 `编号🙂` 后文";
+    const anchor = makeAnchorFromPlainSelection(text, "马上 查 文档 和 编号🙂", "计划 前文 ", " 后文");
+    expect(anchor).toMatchObject({ quote: "马上**\n查 [文档](vault/notes.md) 和 `编号🙂", offsetHint: text.indexOf("马上") });
+    expect(resolveAnchor(anchor!, text).range).toEqual({ from: text.indexOf("马上"), to: text.indexOf("` 后文") });
+  });
+  it("uses rendered context to distinguish duplicates without matching hidden frontmatter or link destinations", () => {
+    const text = "---\ntitle: 隐藏词\n---\n\n- 甲 **同一句** 结束\n- 乙 [[ref|同一句]] 收尾\n[资料](隐藏词)";
+    expect(makeAnchorFromPlainSelection(text, "同一句", "乙 ", " 收尾")?.offsetHint).toBe(text.lastIndexOf("同一句"));
+    expect(makeAnchorFromPlainSelection(text, "隐藏词", "资料", "")).toBeUndefined();
+    expect(makeAnchorFromPlainSelection("左 重复 右\n左 重复 右", "重复", "左 ", " 右")).toBeUndefined();
   });
   it("distinguishes an equal-distance ambiguity from absence", () => {
     const anchor = { quote: "x", prefix: "z", suffix: "z", offsetHint: 2, status: "anchored" as const };
@@ -83,5 +95,22 @@ describe("non-overlapping floating card layout", () => {
   it("skips cards that cannot fit and clamps at viewport edges", () => {
     expect(layoutCards([{ id: "anchor", anchor: 120, height: 49, selected: true }, { id: "overflow", anchor: 40, height: 60 },
       { id: "too tall", anchor: 10, height: 200 }], 0, 100)).toEqual([{ id: "anchor", anchor: 120, height: 49, top: 51, selected: true }]);
+  });
+  it("caps unselected cards and makes deferred cards reachable and selectable", () => {
+    const targets = [40, 41, 42, 43].map((anchor, id) => ({ id: String(id), anchor }));
+    const place = (selected: string) => layoutCards(targets.map(target => ({ ...target, selected: target.id === selected,
+      height: Math.min(260, cardHeightLimit(target.id === selected, 8, 390)) })), 8, 390);
+    expect(cardHeightLimit(false, 8, 490)).toBe(220);
+    expect(cardHeightLimit(true, 8, 490)).toBe(460);
+    expect(cardHeightLimit(true, 8, 120)).toBe(112);
+    expect(cardHeightLimit(false, 50, 0)).toBe(0);
+    const initial = place("0");
+    expect(initial.map(card => card.id)).toEqual(["0"]);
+    const { badges, scroll } = layoutBadges(targets.filter(target => !initial.some(card => card.id === target.id)), 8, 390);
+    expect(scroll).toBe(false);
+    expect(badges.map(({ top }) => top)).toEqual([41, 67, 93]);
+    expect(place(badges[2]!.id).map(card => card.id)).toEqual(["3"]);
+    expect(layoutBadges([{ anchor: 1000 }], 8, 100).badges[0]?.top).toBe(77);
+    expect(layoutBadges(targets, 8, 70)).toMatchObject({ scroll: true, badges: { length: 4 } });
   });
 });

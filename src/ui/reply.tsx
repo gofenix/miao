@@ -54,30 +54,45 @@ export function Elapsed({ at }: { at?: number }) {
   }, [at]);
   return <span class="miao-elapsed">{Math.max(0, Math.floor((now - (at ?? now)) / 1000))}s</span>;
 }
-export function ReplyBody({ message, source, actions, openFile, undo, undoDisabled }: {
-  message: Message; source: string; actions: UIActions; openFile?: (path: string) => void; undo?: () => void; undoDisabled?: boolean;
+function ToolTrack({ steps }: { steps: ToolStep[] }) {
+  return <div class="miao-tool-track">{steps.map((step, i) => <div class="miao-tool-step" key={step.id + i}>
+    <span>{toolName(step)}</span><small>{step.failed ? "失败" : step.output !== undefined ? step.durationMs != null ? (step.durationMs / 1000).toFixed(1) + "s" : "完成" : "运行中"}</small>
+    {step.input && <pre>{step.input}</pre>}{step.output && <pre>{step.output}</pre>}
+  </div>)}</div>;
+}
+export function ReplyBody({ message, source, actions, openFile, undo, undoDisabled, compactTrace = false }: {
+  message: Message; source: string; actions: UIActions; openFile?: (path: string) => void; undo?: () => void; undoDisabled?: boolean; compactTrace?: boolean;
 }) {
-  const tools = message.segments?.reduce((n, segment) => n + (segment.type === "tools" ? segment.steps.length : 0), 0) ?? 0;
+  const segments = message.segments ?? [];
+  const tools = segments.reduce((n, segment) => n + (segment.type === "tools" ? segment.steps.length : 0), 0);
+  const trace = compactTrace ? segments.filter(segment => segment.type !== "text") : [];
+  const hasTrace = !!trace.length;
   const reversible = message.fileUndo ?? [];
   const body = (text: string) => message.role === "assistant"
     ? <MarkdownBlock text={text} source={message.sourcePath ?? source} actions={actions} />
     : <div class="miao-prose">{text}</div>;
   return <>
-    {message.segments?.length ? message.segments.map((segment, index) => {
+    {hasTrace && <details class="miao-trace-summary">
+      <summary>{!message.status ? <><i class="miao-pulse" /> 正在思考… · {tools} 步 <Elapsed at={message.at} /></> : <>
+        {message.status === "stopped" ? "已停止" : message.status === "error" ? "运行失败" :
+          message.durationMs == null ? "已完成" : "已思考 " + Math.floor(message.durationMs / 1000) + "s"} · 执行 {tools} 步
+      </>}</summary>
+      {trace.map((segment, index) => segment.type === "tools" ? <ToolTrack steps={segment.steps} key={index} /> :
+        <div key={index} class="miao-tool-track miao-prose">{segment.text}</div>)}
+    </details>}
+    {segments.length ? segments.map((segment, index) => {
+      if (compactTrace && segment.type !== "text") return null;
       if (segment.type === "tools") return <details class="miao-tools" key={index}>
-        <summary>执行 {segment.steps.length} 步 · {toolName(segment.steps[0]!)}</summary>
-        <div class="miao-tool-track">{segment.steps.map((step, i) => <div class="miao-tool-step" key={step.id + i}>
-          <span>{toolName(step)}</span><small>{step.failed ? "失败" : step.output !== undefined ? step.durationMs != null ? (step.durationMs / 1000).toFixed(1) + "s" : "完成" : "运行中"}</small>
-          {step.input && <pre>{step.input}</pre>}{step.output && <pre>{step.output}</pre>}
-        </div>)}</div>
+        <summary>执行 {segment.steps.length} 步{segment.steps[0] && " · " + toolName(segment.steps[0])}</summary>
+        <ToolTrack steps={segment.steps} />
       </details>;
       if (segment.type === "thinking") return <details key={index} class="miao-thinking"><summary>思考过程</summary><div class="miao-tool-track miao-prose">{segment.text}</div></details>;
       return <div class="miao-reply-segment" key={index}>{body(segment.text)}</div>;
     }) : message.text ? body(message.text) : null}
     {!!message.attachments?.length && <div class="miao-files">{message.attachments.map(file => <span key={file.path}><Icon name="clip" size={13} />{file.name}</span>)}</div>}
-    {message.role === "assistant" && !message.status && <div class="miao-run-status" role="status"><i class="miao-pulse" /> 正在思考… <Elapsed at={message.at} /></div>}
-    {message.status === "done" && message.durationMs != null && <div class="miao-run-status">已思考 {Math.floor(message.durationMs / 1000)}s{tools ? " · " + tools + " 步" : ""}</div>}
-    {message.status === "stopped" && <div class="miao-run-status">已停止</div>}
+    {!hasTrace && message.role === "assistant" && !message.status && <div class="miao-run-status" role="status"><i class="miao-pulse" /> 正在思考… <Elapsed at={message.at} /></div>}
+    {!hasTrace && message.status === "done" && message.durationMs != null && <div class="miao-run-status">已思考 {Math.floor(message.durationMs / 1000)}s{tools ? " · " + tools + " 步" : ""}</div>}
+    {!hasTrace && message.status === "stopped" && <div class="miao-run-status">已停止</div>}
     {message.error && <div class="miao-error" role="status">{message.error}</div>}
     {!!message.changes?.length && <div class="miao-change-list">
       <div class="miao-change-head"><strong>运行期间的文件变更 · {message.changes.length}</strong>

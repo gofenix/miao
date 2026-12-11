@@ -30,6 +30,7 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
   const floating = shape !== "docked";
   const items = chat.queue.filter(item => item.chatId === session?.id);
   const note = currentNote(), agent = AGENT_LABELS[runtime.value.agent];
+  const filename = note?.path.split("/").at(-1);
   const activeReply = active && session?.id === active.chatId ? session.messages.at(-1) : undefined;
   const scrollEnd = () => { if (nearBottom.current && log.current) log.current.scrollTop = log.current.scrollHeight; };
   useLayoutEffect(() => {
@@ -65,6 +66,7 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
       </Popover>}
       <div class="miao-header-spacer" />
       {collapsed && busy && <span class="miao-run-status"><i class="miao-pulse" /><Elapsed at={activeReply?.at ?? active.at} /></span>}
+      <IconButton icon="plus" title="新建对话" onClick={() => chat.newChat()} />
       {collapsed && <IconButton icon="expand" title="展开对话" onClick={() => setShape("expanded")} />}
       {floating && <IconButton icon="minimize" title={collapsed ? "最小化对话" : "折叠对话"} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}
       <IconButton icon={floating ? "panel" : "expand"} title={floating ? "停靠到右侧" : "切回悬浮窗"} onClick={() => setShape(floating ? "docked" : "expanded")} />
@@ -88,11 +90,12 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
     <footer class="miao-chat-footer">
       {!collapsed && !!items.length && <div class="miao-queue"><span>等待发送 · {items.length}</span>{items.map(item =>
         <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" title="取消这条排队消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
-      <Composer draft={draft} actions={actions} runtime={runtime} placeholder={busy ? agent + " 正在处理…" : "问问 " + agent + "…"}
+      <Composer draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "继续输入下一句（回车排队）…" : "问问 " + agent + "…"}
         stop={busy ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
-          title={(chat.attachNote ? "不附带 " : "附带 ") + note.path} aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
-          <Icon name="file" size={13} /><span>{note.path.split("/").at(-1)}</span>
+          title={chat.attachNote ? "已附带当前笔记 " + note.path + "（点击取消）" : "点击附带当前笔记 " + note.path}
+          aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
+          {chat.attachNote ? <><Icon name="file" size={13} /><span>{filename}</span></> : <><Icon name="plus" size={13} /><span>附带 {filename}</span></>}
         </button>}
         submit={(text, files) => { chat.send(text, files, currentNote(), runtime.value); if (collapsed) setShape("expanded"); }} />
     </footer>

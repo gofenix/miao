@@ -5,10 +5,10 @@ import { AGENT_LABELS, type AgentKind, type RuntimeSelection } from "../runtime/
 import { RuntimeSelector } from "./runtimeSelector";
 import { Draft, Icon, useObservable, type UIActions } from "./shared";
 
-export function Composer({ draft, actions, runtime, submit, placeholder, comment, leading, disabled = false, autofocus = false, stop, preserveHeightOnSubmit = false }: {
+export function Composer({ draft, actions, runtime, submit, placeholder, comment, leading, disabled = false, autofocus = false, stop, allowQueue = false, preserveHeightOnSubmit = false }: {
   draft: Draft; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
   placeholder: string; comment?: { toAgent: boolean; set: (value: boolean) => void }; leading?: ComponentChildren;
-  disabled?: boolean; autofocus?: boolean; stop?: () => void; preserveHeightOnSubmit?: boolean;
+  disabled?: boolean; autofocus?: boolean; stop?: () => void; allowQueue?: boolean; preserveHeightOnSubmit?: boolean;
 }) {
   useObservable(draft);
   useObservable(runtime);
@@ -27,9 +27,9 @@ export function Composer({ draft, actions, runtime, submit, placeholder, comment
     area.current.style.height = "auto";
     area.current.style.height = area.current.scrollHeight + "px";
   }, [draft.text]);
-  const enabled = !stop && !disabled && !draft.pending && !sending && (!!draft.text.trim() || !!draft.attachments.length);
+  const canSend = (!stop || allowQueue) && !disabled && !draft.pending && !sending && (!!draft.text.trim() || !!draft.attachments.length);
   async function send() {
-    if (!enabled) return;
+    if (!canSend) return;
     const text = draft.text, files = draft.attachments;
     // Clearing a multiline draft and expanding happen together. Keep the same
     // bottom-anchored input rect until the next draft starts.
@@ -87,9 +87,9 @@ export function Composer({ draft, actions, runtime, submit, placeholder, comment
         if (matches.length && ["ArrowUp", "ArrowDown"].includes(event.key)) {
           event.preventDefault(); setHighlighted((highlighted + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length); return;
         }
-        if (matches.length && event.key === "Escape") { event.stopPropagation(); setMenu(undefined); return; }
+        if (matches.length && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenu(undefined); return; }
         if (matches[highlighted] && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); insert(matches[highlighted]!); return; }
-        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); }
+        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (canSend) void send(); }
       }} />
     <div class="miao-composer-tools">
       <div class="miao-composer-leading">
@@ -104,11 +104,12 @@ export function Composer({ draft, actions, runtime, submit, placeholder, comment
       <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden ref={picker}
         onChange={event => { add(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
       {!comment && <RuntimeSelector runtime={runtime} />}
-      <button class="miao-send" type="button" title={stop ? "停止生成" : "发送"} aria-label={stop ? "停止生成" : "发送"}
-        disabled={!stop && !enabled} onClick={() => {
-          if (stop) stop();
-          else { area.current?.focus({ preventScroll: true }); void send(); }
-        }}><Icon name={stop ? "square" : "send"} size={15} /></button>
+      {stop && <button class={allowQueue ? "miao-stop" : "miao-send"} type="button" title="停止生成" aria-label="停止生成"
+        onClick={stop}><Icon name="square" size={15} /></button>}
+      {(!stop || canSend) && <button class="miao-send" type="button" title={stop ? "加入发送队列" : "发送"}
+        aria-label={stop ? "加入发送队列" : "发送"} disabled={!canSend} onClick={() => {
+          area.current?.focus({ preventScroll: true }); void send();
+        }}><Icon name="send" size={15} /></button>}
     </div>
     {!!matches.length && <div class="miao-mention" id={menuId} role="listbox" aria-label="提及 Harness">
       {matches.map((agent, index) => <button key={agent} type="button" role="option" aria-selected={index === highlighted}

@@ -35,6 +35,8 @@ it("prepares an isolated note snapshot and attachment copies, then removes the w
       expect((await readdir(cwd)).sort()).toEqual(["before.md", "context.json", "new.png", "old.png", "target.md", "title.txt"]);
       expect(request.images).toEqual([path.join(cwd, "new.png")]);
       expect(request.instructions).toContain("Do not fake the title with a # heading in target.md.");
+      expect(request.instructions).toContain("Never mention internal scratch filenames (before.md, target.md, title.txt, context.json) or the scratch directory in your user-facing reply.");
+      expect(request.instructions).toContain("Refer naturally to the note’s body and title in the user’s language.");
       await writeFile(path.join(cwd, "target.md"), base.replace("select me", "a better line"));
       observer.session("pi-session");
       observer.event({ type: "text", delta: "updated" });

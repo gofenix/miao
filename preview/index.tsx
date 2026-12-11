@@ -198,7 +198,12 @@ function Preview() {
     currentNote: () => ({ path: current.current, title: current.current.split("/").at(-1) ?? current.current, metadata: { tags: ["#交付"], links: ["行动项"] } }),
     openFile: file => openFile(file)
   };
-  const extension = useRef(commentEditorExtension({ ui: commentUI, path: () => current.current, wideThreshold: () => 960, showSidebar: showComments, avoidChat: () => setShape(shape => shape === "expanded" ? "collapsed" : shape) })).current;
+  const extension = useRef(commentEditorExtension({ ui: commentUI, path: () => current.current, wideThreshold: () => 960,
+    showSidebar: showComments, avoidChat: () => setShape(shape => shape === "expanded" || shape === "collapsed" ? "minimized" : shape),
+    bottomReserve: bounds => {
+      const rect = editorHost.current?.ownerDocument.querySelector(".miao-float")?.getBoundingClientRect();
+      return rect && rect.right > bounds.right - 310 && rect.left < bounds.right ? Math.max(0, Math.ceil(bounds.bottom - rect.top) + 10) : 0;
+    } })).current;
   function state(text: string): EditorState {
     return EditorState.create({ doc: text, extensions: [
       lineNumbers(), markdown(), drawSelection(), history(), keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(defaultHighlightStyle),
