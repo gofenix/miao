@@ -10,8 +10,21 @@ import { Draft, EmptyState, Icon, IconButton, useObservable, type PiState, type 
 
 export type CommentUI = { comments: Comments; actions: UIActions; piState: PiState; runtime: RuntimeSelection;
   sendToAgent: boolean; setSendToAgent: (value: boolean) => void; remove: (id: string) => Promise<void>;
+  reveal: (id: string) => void;
   draftFor: (key: string, initial?: string) => Draft };
 const labels = { anchored: "", updatedByAgent: "已更新", ambiguous: "锚点不唯一", orphaned: "选区已找不到" };
+
+export function resolvedCommentThreads(threads: readonly CommentThread[]): CommentThread[] {
+  return threads.filter(thread => thread.resolvedAt != null).sort((a, b) => (b.resolvedAt ?? 0) - (a.resolvedAt ?? 0));
+}
+
+export async function reopenComment({ comments, reveal }: Pick<CommentUI, "comments" | "reveal">, id: string): Promise<void> {
+  const path = comments.path;
+  const thread = comments.threads.find(item => item.id === id);
+  if (thread?.resolvedAt == null) return;
+  await comments.setResolved(id, false);
+  if (path === comments.path && comments.selected === id) reveal(id);
+}
 
 function EditCard({ edit, resolve, busy }: {
   edit: CommentEditRecord; resolve: (action: "retry" | "overwrite" | "keep" | "undo") => Promise<void>; busy: boolean;
@@ -57,15 +70,18 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       stop={busy && id ? () => ui.comments.stop(id) : undefined} submit={(text, files) => submit(ui, text, files, id)} />
   </div>;
 }
-export function CommentCard({ ui, thread, source, compact = false, onActivate }: {
-  ui: CommentUI; thread: CommentThread; source: string; compact?: boolean; onActivate?: () => void;
+export function CommentCard({ ui, thread, source, compact = false, onActivate, navigation }: {
+  ui: CommentUI; thread: CommentThread; source: string | undefined; compact?: boolean; onActivate?: () => void;
+  navigation?: { previous?: string; next?: string; jump: (id: string) => void };
 }) {
   const { comments, actions } = ui;
-  const selected = comments.selected === thread.id;
+  const resolved = thread.resolvedAt != null;
+  const selected = !resolved && comments.selected === thread.id;
   const busy = comments.active.has(thread.id);
   const anchorSource = thread.anchor.target === "title" ? noteTitle(comments.path ?? "") : source;
-  const resolution = useMemo(() => resolveAnchor(thread.anchor, anchorSource), [thread.anchor, anchorSource]);
-  const quote = resolution.status === "updatedByAgent" ? thread.anchor.updatedQuote : thread.anchor.quote;
+  const resolution = useMemo(() => anchorSource == null ? undefined : resolveAnchor(thread.anchor, anchorSource), [thread.anchor, anchorSource]);
+  const status = resolution?.status;
+  const quote = status === "updatedByAgent" ? thread.anchor.updatedQuote : thread.anchor.quote;
   const visible = compact && !selected ? thread.messages.slice(-1) : thread.messages;
   const messages = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
@@ -93,20 +109,31 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
     return () => observer.disconnect();
   }, [compact, visible.length, visible.at(-1)?.id]);
   const select = () => { if (!selected) onActivate?.(); comments.select(selected ? undefined : thread.id); };
+  const remove = () => {
+    if (globalThis.confirm("删除这条评论及其记录？")) void ui.remove(thread.id).catch(actions.report);
+  };
+  const heading = <><strong>{quote}</strong>{status && labels[status] &&
+    <span class={"miao-anchor-status " + status}>{labels[status]}</span>}</>;
   return <article class={"miao-comment-card" + (selected ? " is-selected" : "")} onClick={event => {
     if (compact && !selected && !(event.target as HTMLElement).closest("button, summary, a, input, textarea, .miao-edit-card")) select();
   }}>
     <div class="miao-comment-head">
-      <button type="button" class="miao-comment-title" onClick={thread.resolvedAt ? undefined : select} title={quote}
-        aria-pressed={thread.resolvedAt ? undefined : selected} disabled={!!thread.resolvedAt}>
-        <Icon name="chat" size={14} /><strong>{quote}</strong>{labels[resolution.status] && <span class={"miao-anchor-status " + resolution.status}>{labels[resolution.status]}</span>}
-      </button>
-      {thread.resolvedAt ? <button type="button" class="miao-text-button" disabled={busy}
-        onClick={() => void comments.setResolved(thread.id, false).catch(actions.report)}>重新打开</button> :
-        <IconButton icon="check" label="标记为已解决" disabled={busy} onClick={() => void comments.setResolved(thread.id, true).catch(actions.report)} />}
-      <IconButton className="miao-remove-comment" icon="trash" label="删除评论" onClick={() => {
-        if (globalThis.confirm("删除这条评论及其记录？")) void ui.remove(thread.id).catch(actions.report);
-      }} />
+      {resolved ? <>
+        <span class="miao-comment-title">{heading}</span>
+        <button type="button" class="miao-text-button" disabled={busy}
+          onClick={() => void reopenComment(ui, thread.id).catch(actions.report)}>重新打开</button>
+        <button type="button" class="miao-text-button" onClick={remove}>删除</button>
+      </> : <>
+        <button type="button" class="miao-comment-title" onClick={select} title={quote} aria-pressed={selected}>{heading}</button>
+        {selected && navigation && <>
+          <IconButton icon="up" label="上一条评论" disabled={!navigation.previous}
+            onClick={() => navigation.previous && navigation.jump(navigation.previous)} />
+          <IconButton icon="down" label="下一条评论" disabled={!navigation.next}
+            onClick={() => navigation.next && navigation.jump(navigation.next)} />
+        </>}
+        <IconButton icon="check" label="标记为已解决" disabled={busy} onClick={() => void comments.setResolved(thread.id, true).catch(actions.report)} />
+        <IconButton className="miao-remove-comment" icon="trash" label="删除评论" onClick={remove} />
+      </>}
     </div>
     <div class="miao-comment-messages" ref={messages} onScroll={compact ? event => {
       const el = event.currentTarget;
@@ -119,7 +146,7 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate }:
           resolve={action => comments.resolveEdit(thread.id, item.id, action, source).catch(actions.report)} />}
       </div>)}
     </div>
-    {!thread.resolvedAt && (compact && !selected ? <div class="miao-comment-footer is-compact">
+    {!resolved && (compact && !selected ? <div class="miao-comment-footer is-compact">
       <button type="button" class="miao-comment-reply-trigger" onClick={() => {
         focusReply.current = true;
         onActivate?.();
@@ -145,42 +172,34 @@ export function DraftCard({ ui }: { ui: CommentUI }) {
 export function CommentsPanel({ ui }: { ui: CommentUI }) {
   const { comments, actions } = ui;
   useObservable(comments);
-  const [source, setSource] = useState("");
-  const [resolved, setResolved] = useState(false);
-  const selected = useRef<HTMLDivElement>(null);
-  const resolvedCount = comments.threads.filter(thread => thread.resolvedAt).length;
-  const threads = comments.threads.filter(thread => !!thread.resolvedAt === resolved);
+  const [note, setNote] = useState<{ path: string; source: string }>();
+  const threads = resolvedCommentThreads(comments.threads);
+  const path = comments.path;
   useEffect(() => {
     let current = true, sequence = 0;
     const read = () => {
       const token = ++sequence, path = comments.path;
-      if (!path) { setSource(""); return; }
+      if (!path || !comments.threads.some(thread => thread.resolvedAt != null)) return;
       void comments.read(path).then(text => {
-        if (current && token === sequence && path === comments.path) setSource(text);
+        if (current && token === sequence && path === comments.path) setNote(previous =>
+          previous?.path === path && previous.source === text ? previous : { path, source: text });
       }, failure => { if (current && token === sequence && path === comments.path) actions.report(failure); });
     };
     read();
     const off = comments.subscribe(read);
     return () => { current = false; off(); };
   }, [comments, actions]);
-  useLayoutEffect(() => { if (comments.selected || comments.draft) setResolved(false); }, [comments.selected, comments.draft?.key]);
-  useEffect(() => { selected.current?.scrollIntoView({ block: "nearest" }); }, [resolved, comments.selected, comments.draft?.key]);
+  const source = note?.path === path ? note?.source : undefined;
   return <section class="miao-comments-panel">
     <header>
-      <strong title={comments.path}>{comments.path?.split("/").at(-1) ?? "未打开笔记"}</strong>
-      {comments.path && <small>{comments.threads.length} 条</small>}
+      <strong title={path}>{path?.split("/").at(-1) ?? "未打开笔记"}</strong>
+      <small>已解决 {threads.length}</small>
     </header>
-    <div class="miao-comment-filter" role="group">
-      <button type="button" aria-pressed={!resolved} onClick={() => setResolved(false)}>进行中 <span>{comments.threads.length - resolvedCount}</span></button>
-      <button type="button" aria-pressed={resolved} onClick={() => setResolved(true)}>已解决 <span>{resolvedCount}</span></button>
-    </div>
     <div class="miao-comment-list">
-      {!resolved && comments.draft && <div ref={selected}><DraftCard ui={ui} /></div>}
-      {(resolved || !comments.draft) && !threads.length && <EmptyState><strong>{comments.path && !comments.ready ? "正在读取评论" : resolved ? "没有已解决的评论" : "没有进行中的评论"}</strong>
-        {!resolved && <span>选中文字就能添加评论。</span>}</EmptyState>}
-      {threads.map(thread => <div key={thread.id} ref={thread.id === comments.selected ? selected : undefined}>
-        <CommentCard ui={ui} thread={thread} source={source} />
-      </div>)}
+      {!threads.length && <EmptyState>{path && !comments.ready ? <strong>正在读取评论</strong> : <>
+        <strong>还没有已解决的历史评论</strong><span>在正文右侧评论卡点击 ✓ 解决后，记录会保存在这里。</span>
+      </>}</EmptyState>}
+      {threads.map(thread => <CommentCard key={thread.id} ui={ui} thread={thread} source={source} />)}
     </div>
   </section>;
 }

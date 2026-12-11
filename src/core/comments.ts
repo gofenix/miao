@@ -25,7 +25,7 @@ export interface NoteAccess {
   readTitle(path: string): Promise<string>;
   renameTitle(path: string, before: string, after: string): Promise<string>;
 }
-type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean };
+type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean; railOverride?: boolean };
 export const mentionsPi = (text: string): boolean => mentionedAgent(text, ["pi"]) === "pi";
 export function canUndoEdit(edit: CommentEditRecord): boolean {
   return edit.status === "applied" && !edit.reverted && (!!edit.title ||
@@ -64,7 +64,28 @@ export class Comments extends Observable {
     if (!preserveDraft) this.draft = undefined;
     this.publish();
   }
-  startDraft(anchor: TextAnchor): void { this.selected = undefined; this.draft = { anchor, key: uid() }; this.publish(); }
+  private get currentNote(): NoteState | undefined { return this.path ? this.states.get(this.path) : undefined; }
+  railExpanded(wide: boolean): boolean {
+    return !!(this.draft || this.threads.some(thread => thread.resolvedAt == null)) &&
+      (this.currentNote?.railOverride ?? wide);
+  }
+  setRailExpanded(expanded: boolean): void {
+    const note = this.currentNote;
+    if (!note || note.railOverride === expanded) return;
+    note.railOverride = expanded;
+    this.publish();
+  }
+  selectInRail(id: string): void {
+    if (this.currentNote) this.currentNote.railOverride = true;
+    if (this.selected !== id || this.draft) this.select(id);
+    else this.publish();
+  }
+  startDraft(anchor: TextAnchor): void {
+    if (this.currentNote) this.currentNote.railOverride = true;
+    this.selected = undefined;
+    this.draft = { anchor, key: uid() };
+    this.publish();
+  }
   stop(id: string): void { this.active.get(id)?.abort.abort(); }
   dispose(): void { this.closed = true; for (const entry of this.active.values()) entry.abort.abort(); }
   async send(text: string, attachments: Attachment[], id?: string, runtime?: RuntimeChoice): Promise<void> {
@@ -75,7 +96,7 @@ export class Comments extends Observable {
     if (!note?.loaded || note.deleted) throw new Error("评论仍在加载，请稍后发送。");
     if (id && (this.active.has(id) || this.edits.has(id))) throw new Error("Pi 正在回复这条评论。");
     let thread = id ? note.threads.find(item => item.id === id) : undefined;
-    if (thread?.resolvedAt) throw new Error("请先重新打开这条评论。");
+    if (thread?.resolvedAt != null) throw new Error("请先重新打开这条评论。");
     if (!thread) {
       if (!draft || id) throw new Error("原选区已关闭，请重新选择。");
       thread = { id: uid(), anchor: draft.anchor, messages: [] };
@@ -144,7 +165,7 @@ export class Comments extends Observable {
     if (!note || !thread || !this.live(note, thread)) return;
     if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行。");
     thread.resolvedAt = resolved ? Date.now() : undefined;
-    if (!resolved) this.select(id);
+    if (!resolved) this.selectInRail(id);
     else {
       if (this.selected === id) this.selected = undefined;
       this.publish();

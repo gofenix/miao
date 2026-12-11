@@ -11,7 +11,7 @@ import { makeAnchor, resolveAnchor } from "../src/core/anchorEngine";
 import { noteTitle, titleRenamePath } from "../src/core/noteTitle";
 import { errorText, message, uid, type ChatSession, type FileChange, type NoteComments, type Shape } from "../src/core/types";
 import { runTurn, type TurnExecutor } from "../src/runtime/runTurn";
-import { commentEditorExtension } from "../src/editor/floatingCommentLayer";
+import { commentEditorExtension, revealEditorComment } from "../src/editor/floatingCommentLayer";
 import { CommentsPanel, type CommentUI } from "../src/ui/comments";
 import { ChatView, type ChatProps } from "../src/ui/chat";
 import { FloatingChat, type FloatingGeometry } from "../src/ui/floatingChat";
@@ -181,6 +181,7 @@ function Preview() {
     comments, piState: "ready", actions, runtime, sendToAgent: sends.current,
     setSendToAgent: value => { sends.current = value; setSendToAgent(value); comments.contentsEdited(); },
     remove: async id => { await comments.remove(id); drafts.get(id)?.dispose(actions); drafts.delete(id); },
+    reveal: id => { if (editor.current) revealEditorComment(editor.current.dom, id); },
     draftFor: (key, initial) => {
       const draft = drafts.get(key) ?? new Draft(initial);
       drafts.set(key, draft);
@@ -198,7 +199,7 @@ function Preview() {
     currentNote: () => ({ path: current.current, title: current.current.split("/").at(-1) ?? current.current, metadata: { tags: ["#交付"], links: ["行动项"] } }),
     openFile: file => openFile(file)
   };
-  const extension = useRef(commentEditorExtension({ ui: commentUI, path: () => current.current, wideThreshold: () => 960,
+  const extension = useRef(commentEditorExtension({ ui: commentUI, path: () => current.current, wideThreshold: () => 860,
     showSidebar: showComments, avoidChat: () => setShape(shape => shape === "expanded" || shape === "collapsed" ? "minimized" : shape),
     bottomReserve: bounds => {
       const rect = editorHost.current?.ownerDocument.querySelector(".miao-float")?.getBoundingClientRect();
@@ -207,7 +208,7 @@ function Preview() {
   function state(text: string): EditorState {
     return EditorState.create({ doc: text, extensions: [
       lineNumbers(), markdown(), drawSelection(), history(), keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(defaultHighlightStyle),
-      EditorView.lineWrapping, extension, EditorView.contentAttributes.of({ "aria-label": "Markdown 笔记编辑器" }),
+      EditorView.lineWrapping, extension,
       EditorView.updateListener.of(update => {
         if (update.docChanged) {
           notes.set(current.current, update.state.doc.toString());
@@ -251,7 +252,7 @@ function Preview() {
         chat.send("把验收行动项补到行动项笔记。", [], chatProps.currentNote(), runtime.value);
       }}><Icon name="send" size={13} />模拟 Vault 对话</button>
       <button class="preview-control" type="button" aria-pressed={sidebarOpen && sidebar === "comments"}
-        onClick={() => { if (sidebarOpen && sidebar === "comments") setSidebarOpen(false); else showComments(); }}>笔记评论</button>
+        onClick={() => { if (sidebarOpen && sidebar === "comments") setSidebarOpen(false); else showComments(); }}>历史评论</button>
       <button class="preview-control" type="button" aria-pressed={shape === "docked"} onClick={() => switchShape(shape === "docked" ? "expanded" : "docked")}>
         <Icon name="panel" size={13} />{shape === "docked" ? "切回悬浮窗" : "停靠 Vault Agent"}</button>
       <button class="preview-control" type="button" onClick={() => setDark(!dark)}>{dark ? "切换浅色" : "切换深色"}</button>

@@ -3,7 +3,8 @@ import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { makeAnchor, resolveAnchor } from "../core/anchorEngine";
 import type { CommentThread, Range, TextAnchor } from "../core/types";
-import { commentRail, type CommentBridge, type VisibleComment } from "./commentRail";
+import { commentRail, commentScrollBehavior, orderVisibleComments, type CommentBridge, type VisibleComment } from "./commentRail";
+import { documentCommentOrder, type CommentAnchorBox } from "./layout";
 import { SelectionToolbar, type ToolbarPosition } from "./selection";
 type DisplayAnchor = Range & { id: string; mode: "draft" | "open" | "selected" };
 const updateAnchors = StateEffect.define<DisplayAnchor[]>();
@@ -25,6 +26,8 @@ export type EditorBridge = CommentBridge & {
 export function commentEditorExtension(bridge: EditorBridge): Extension {
   return [marks, ViewPlugin.define(view => new FloatingCommentLayer(view, bridge))];
 }
+const layers = new WeakMap<HTMLElement, FloatingCommentLayer>();
+export function revealEditorComment(editor: HTMLElement, id: string): void { layers.get(editor)?.jump(id); }
 const titleModes = ["draft", "selected", "open"] as const;
 function nativeRange(win: Window, container?: HTMLElement): globalThis.Range | undefined {
   const selection = win.getSelection();
@@ -45,7 +48,7 @@ class FloatingCommentLayer {
   private title?: HTMLElement;
   private lastMarks = "";
   private destroyed = false;
-  private wide = false;
+  private wide?: boolean;
   private source?: string;
   private cachedThreads?: CommentThread[];
   private cachedAnchors = new Map<string, { anchor: CommentThread["anchor"]; range?: Range }>();
@@ -54,6 +57,7 @@ class FloatingCommentLayer {
     this.el = view.dom.ownerDocument.createElement("div");
     this.el.className = "miao-editor-layer";
     view.dom.append(this.el);
+    layers.set(view.dom, this);
     this.off = bridge.ui().comments.subscribe(this.schedule);
     this.observer = new ResizeObserver(this.schedule);
     this.observer.observe(view.dom);
@@ -81,6 +85,7 @@ class FloatingCommentLayer {
   }
   destroy(): void {
     this.destroyed = true;
+    layers.delete(this.view.dom);
     if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
     this.observer.disconnect();
     this.titleObserver.disconnect();
@@ -192,22 +197,43 @@ class FloatingCommentLayer {
   private clickTitle = (event: MouseEvent) => {
     if (event.button !== 0 || !this.active() || this.win.getSelection()?.isCollapsed === false) return;
     const { comments } = this.bridge.ui();
-    const threads = comments.threads.filter(thread => !thread.resolvedAt && thread.anchor.target === "title");
+    const threads = comments.threads.filter(thread => thread.resolvedAt == null && thread.anchor.target === "title");
     const thread = threads.find(thread => thread.id === comments.selected) ?? threads[0];
     if (thread) this.select(thread.id);
   };
   private select = (id: string) => {
-    this.bridge.ui().comments.select(id);
-    if (this.wide) this.bridge.avoidChat();
-    else this.bridge.showSidebar();
+    this.bridge.ui().comments.selectInRail(id);
+    this.bridge.avoidChat();
+  };
+  jump = (id: string) => {
+    const { comments } = this.bridge.ui(), { view } = this;
+    const thread = comments.threads.find(item => item.id === id && item.resolvedAt == null);
+    if (!thread || !this.active()) return;
+    this.select(id);
+    const behavior = commentScrollBehavior(this.win);
+    if (thread.anchor.target === "title") {
+      this.findTitle()?.scrollIntoView({ block: "center", behavior });
+      return;
+    }
+    const range = resolveAnchor(thread.anchor, view.state.doc.toString()).range;
+    if (!range) return;
+    view.requestMeasure({
+      read: () => {
+        const coords = view.coordsAtPos(range.from);
+        const line = view.lineBlockAt(range.from);
+        const center = coords ? (coords.top + coords.bottom) / 2 : view.documentTop + (line.top + line.bottom) / 2;
+        const scroller = view.scrollDOM;
+        return scroller.scrollTop + center - scroller.getBoundingClientRect().top - scroller.clientHeight / 2;
+      },
+      write: top => view.scrollDOM.scrollTo({ top, behavior })
+    });
   };
   private begin = (anchor: TextAnchor, key: string) => {
     if (!this.active()) return;
     if (anchor.target === "title") this.dismissedTitle = key;
     else this.dismissedSelection = key;
     this.bridge.ui().comments.startDraft(anchor);
-    if (this.view.dom.clientWidth >= this.bridge.wideThreshold()) this.bridge.avoidChat();
-    else this.bridge.showSidebar();
+    this.bridge.avoidChat();
     this.schedule();
   };
   private schedule = () => {
@@ -224,20 +250,23 @@ class FloatingCommentLayer {
     const scroller = view.scrollDOM.getBoundingClientRect();
     const text = active ? view.state.doc.toString() : "";
     const allThreads = active ? comments.threads : undefined;
-    const threads = allThreads?.filter(thread => !thread.resolvedAt) ?? [];
+    const threads = allThreads?.filter(thread => thread.resolvedAt == null) ?? [];
     const draft = active ? comments.draft : undefined;
     const titles = threads.filter(thread => thread.anchor.target === "title");
     const titleDraft = draft?.anchor.target === "title";
     this.titleMode(titleDraft ? "draft" : titles.some(thread => thread.id === comments.selected) ? "selected" : titles.length ? "open" : undefined);
-    const wide = active && !!(threads.length || draft) && bounds.width >= this.bridge.wideThreshold();
-    this.wide = wide;
-    view.dom.classList.toggle("miao-editor-wide", wide);
+    const wide = view.dom.clientWidth >= this.bridge.wideThreshold();
+    const expanded = active && comments.railExpanded(wide);
+    view.dom.classList.toggle("miao-editor-wide", wide && expanded);
+    if (wide !== this.wide) { this.wide = wide; this.bridge.onWidthChange?.(); }
     if (text !== this.source || this.cachedThreads !== allThreads) {
       this.source = text;
       this.cachedThreads = allThreads;
       this.cachedAnchors.clear();
     }
     const visible: VisibleComment[] = [];
+    const anchors: CommentAnchorBox[] = [];
+    const order: { id: string; offset: number; title?: boolean }[] = [];
     const decorations: DisplayAnchor[] = [];
     const titleRect = (titles.length || titleDraft) ? this.title?.getBoundingClientRect() : undefined;
     const titleViewport = this.title && view.scrollDOM.contains(this.title) ? scroller : bounds;
@@ -246,17 +275,28 @@ class FloatingCommentLayer {
     const reserve = this.bridge.bottomReserve(bounds);
     const max = Math.min(bounds.height - 4 - reserve, scroller.bottom - bounds.top - 4);
     const add = (range: Range | undefined, id: string, mode: DisplayAnchor["mode"], thread?: CommentThread) => {
-      if (!range) return;
+      const selected = mode !== "open";
+      if (!range) { visible.push({ id, thread, selected, anchor: min, unanchored: true }); return; }
       decorations.push({ ...range, id, mode });
-      const line = view.state.doc.lineAt(range.from);
-      if (!view.visibleRanges.some(span => line.to >= span.from && line.from <= span.to)) return;
-      const coords = view.coordsAtPos(range.from) ?? view.coordsAtPos(range.to);
-      if (!coords || coords.bottom < scroller.top || coords.top >= scroller.bottom) return;
-      visible.push({ id, thread, selected: mode !== "open", anchor: coords.top - bounds.top });
+      let coords = view.coordsAtPos(range.from);
+      if (!coords) {
+        const line = view.lineBlockAt(range.from);
+        coords = { top: view.documentTop + line.top, bottom: view.documentTop + line.bottom, left: 0, right: 0 };
+      }
+      if (thread) anchors.push({ id, top: coords.top, bottom: coords.bottom });
+      if (coords.bottom > scroller.top && coords.top < scroller.bottom) {
+        visible.push({ id, thread, selected, anchor: coords.top - bounds.top });
+      }
+    };
+    const addTitle = (id: string, selected: boolean, thread?: CommentThread) => {
+      if (titleRect?.height && thread) anchors.push({ id, top: titleRect.top, bottom: titleRect.bottom });
+      if (titleVisible) visible.push({ id, thread, selected, anchor: titleRect.top - bounds.top });
+      else if (!titleRect?.height) visible.push({ id, thread, selected, anchor: min, unanchored: true });
     };
     for (const thread of threads) {
       if (thread.anchor.target === "title") {
-        if (titleVisible) visible.push({ id: thread.id, thread, selected: thread.id === comments.selected, anchor: titleRect.top - bounds.top });
+        order.push({ id: thread.id, offset: thread.anchor.offsetHint, title: true });
+        addTitle(thread.id, thread.id === comments.selected, thread);
         continue;
       }
       let cached = this.cachedAnchors.get(thread.id);
@@ -264,11 +304,15 @@ class FloatingCommentLayer {
         cached = { anchor: thread.anchor, range: resolveAnchor(thread.anchor, text).range };
         this.cachedAnchors.set(thread.id, cached);
       }
+      order.push({ id: thread.id, offset: cached.range?.from ?? thread.anchor.offsetHint });
       add(cached.range, thread.id, thread.id === comments.selected ? "selected" : "open", thread);
     }
-    if (titleDraft) {
-      if (titleVisible) visible.push({ id: "draft", selected: true, anchor: titleRect.top - bounds.top });
-    } else if (draft) add(resolveAnchor(draft.anchor, text).range, "draft", "draft");
+    if (draft) {
+      const range = titleDraft ? undefined : resolveAnchor(draft.anchor, text).range;
+      order.push({ id: "draft", offset: range?.from ?? draft.anchor.offsetHint, title: titleDraft });
+      if (titleDraft) addTitle("draft", true);
+      else add(range, "draft", "draft");
+    }
     const serialized = JSON.stringify(decorations);
     if (serialized !== this.lastMarks) {
       this.lastMarks = serialized;
@@ -303,7 +347,12 @@ class FloatingCommentLayer {
           left: Math.max(6, Math.min(bounds.width - 80, rect.left - bounds.left)) };
       }
     }
-    const nodes = commentRail(this.el, this.bridge, text, visible, wide, min, max, this.select);
+    const ordered = documentCommentOrder(order);
+    const nodes = commentRail(this.el, this.bridge, text, {
+      visible: orderVisibleComments(visible, ordered), order: ordered.filter(id => id !== "draft"),
+      resolvedCount: (allThreads?.length ?? 0) - threads.length, anchors,
+      viewport: scroller, wide, expanded, hasDraft: !!draft, min, max, select: this.select, jump: this.jump
+    });
     if (toolbar) {
       const { anchor, key } = toolbar;
       nodes.push(<SelectionToolbar key="toolbar" placement={toolbar} onSelect={() => this.begin(anchor, key)} />);
