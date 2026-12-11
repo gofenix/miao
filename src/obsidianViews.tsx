@@ -21,7 +21,7 @@ export class VaultChatView extends ItemView {
 export class CommentSidebarView extends ItemView {
   constructor(leaf: WorkspaceLeaf, private readonly props: () => CommentUI) { super(leaf); }
   override getViewType(): string { return COMMENT_VIEW; }
-  override getDisplayText(): string { return "笔记评论"; }
+  override getDisplayText(): string { return "历史评论"; }
   override getIcon(): string { return "message-square"; }
   override async onOpen(): Promise<void> { this.contentEl.classList.add("miao-docked-view"); this.refresh(); }
   override async onClose(): Promise<void> { unmount(this.contentEl); }

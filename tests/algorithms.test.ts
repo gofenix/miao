@@ -85,6 +85,40 @@ describe("ThreeWayMerge", () => {
   });
 });
 describe("non-overlapping floating card layout", () => {
+  it("keeps the first anchor above a later selected card when they collide", () => {
+    const placed = layoutCards([
+      { id: "第二处正文锚点", anchor: 140, selected: true, height: 150 },
+      { id: "第一处正文锚点", anchor: 80, height: 150 }
+    ], 42, 600);
+
+    expect(placed.map(card => card.id)).toEqual(["第一处正文锚点", "第二处正文锚点"]);
+    const [first, second] = placed;
+    expect(first!.top + 150 + 8).toBeLessThanOrEqual(second!.top);
+    expect(second!.top).toBe(200);
+  });
+
+  it("keeps the nearest cards around the selected card in document order when space runs out", () => {
+    const placed = layoutCards([
+      { id: "first", anchor: 30, height: 40 },
+      { id: "before", anchor: 100, height: 45 },
+      { id: "selected", anchor: 100, height: 55, selected: true },
+      { id: "after", anchor: 100, height: 50 },
+      { id: "last", anchor: 140, height: 35 }
+    ], 20, 186);
+
+    expect(placed.map(card => [card.id, card.top])).toEqual([["before", 20], ["selected", 73], ["after", 136]]);
+  });
+
+  it("packs unselected cards backward from the viewport end without reordering tied anchors", () => {
+    const placed = layoutCards([
+      { id: "later", anchor: 240, height: 70 },
+      { id: "first", anchor: 180, height: 35 },
+      { id: "second", anchor: 180, height: 45 }
+    ], 42, 220);
+
+    expect(placed.map(card => [card.id, card.top])).toEqual([["first", 54], ["second", 97], ["later", 150]]);
+  });
+
   it("reserves anchor proximity for the selected card", () => {
     const placed = layoutCards([{ id: "low", anchor: 95, height: 32 }, { id: "high", anchor: 90, height: 70, selected: true },
       { id: "middle", anchor: 82, height: 38 }], 0, 245, 8);

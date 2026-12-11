@@ -183,26 +183,22 @@
   overflow: auto; overflow-x: hidden; min-height: 0; padding: 8px 8px 28px;
 }
 .miao-comment-list > * { min-width: 0; }
-.miao-comment-filter { display: flex; gap: 2px; margin: 8px 8px 0; padding: 2px; border-radius: 8px; background: var(--miao-hover); }
-.miao-docked-view .miao-comment-filter button {
-  flex: 1; height: 25px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 11px;
-}
-.miao-docked-view .miao-comment-filter button:hover { color: var(--text-normal); }
-.miao-docked-view .miao-comment-filter button[aria-pressed="true"] { background: var(--miao-panel); color: var(--text-normal); }
-.miao-comment-filter span { margin-inline-start: 3px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .miao-comment-card { background: var(--miao-panel); border: 1px solid var(--miao-border); border-radius: 10px; min-width: 0; }
 .miao-comment-card.is-selected { border-color: color-mix(in srgb, var(--miao-accent) 72%, var(--miao-border)); }
 .miao-comment-head, .miao-draft-title { display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 7px; min-height: 30px; border-bottom: 1px solid var(--miao-border); color: var(--text-muted); }
 .miao-comment-card.is-selected > :is(.miao-comment-head, .miao-draft-title) {
   background: var(--miao-tint); border-radius: 9px 9px 0 0; color: var(--text-normal);
 }
-.miao-comment-head button.miao-comment-title {
+.miao-comment-head .miao-comment-title {
   display: flex; flex: 1; align-items: center; gap: 5px; padding: 1px 0; border: 0; min-width: 0; height: 25px;
   color: inherit; background: transparent; font-size: 12px;
 }
-.miao-comment-head button.miao-comment-title:disabled { opacity: 1; cursor: default; }
-.miao-comment-title svg, .miao-draft-title svg { flex: none; }
+.miao-comment-head span.miao-comment-title { height: auto; min-height: 25px; padding-block: 3px; }
+.miao-comment-head span.miao-comment-title strong { white-space: normal; overflow-wrap: anywhere; }
+.miao-draft-title svg { flex: none; }
 .miao-comment-title strong, .miao-draft-title strong { flex: 1; min-width: 0; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
+.miao-comment-title strong { border-inline-start: 2px solid var(--miao-border); padding-inline-start: 5px; }
+.miao-comment-card.is-selected .miao-comment-title strong { border-inline-start-color: var(--miao-accent); }
 .miao-remove-comment { opacity: .42; transition: opacity 120ms ease; }
 .miao-comment-card:hover .miao-remove-comment, .miao-remove-comment:focus-visible { opacity: 1; }
 .miao-anchor-status { font-size: 9.5px; white-space: nowrap; color: var(--text-muted); }
@@ -256,15 +252,38 @@
   :is(.miao-anchor-open, .miao-anchor-selected, .miao-anchor-draft, .miao-title-anchor-open, .miao-title-anchor-selected, .miao-title-anchor-draft) { transition: none; }
 }
 .cm-editor:has(> .miao-editor-layer) { position: relative; }
-.cm-editor.miao-editor-wide > .cm-scroller { padding-inline-end: min(30%, 300px); }
+.cm-editor.miao-editor-wide > .cm-scroller { padding-inline-end: 304px; }
 .markdown-preview-view:has(> .miao-reading-layer) { position: relative; }
-.markdown-preview-view.miao-reading-wide { padding-inline-end: calc(var(--file-margins-inline, 0px) + min(30%, 300px)); }
+.markdown-preview-view.miao-reading-wide { padding-inline-end: calc(var(--file-margins-inline, 0px) + 304px); }
 .markdown-preview-view mark.miao-reading-mark { color: inherit; padding: 0; }
 .markdown-preview-view mark.miao-reading-mark:not(.miao-anchor-open, .miao-anchor-selected, .miao-anchor-draft) { background: transparent; }
 .miao-editor-layer { position: absolute; inset: 0; z-index: 7; pointer-events: none; overflow: clip; }
 .miao-reading-layer { right: auto; bottom: auto; }
+.miao-comment-rail {
+  position: absolute; inset-inline-end: 0; bottom: 0; width: min(296px, calc(100% - 20px));
+  border-inline-start: 1px solid var(--miao-border); background: var(--miao-panel);
+}
+.miao-comment-rail.is-overlay {
+  pointer-events: auto; border-start-start-radius: 8px; box-shadow: -6px 2px 22px var(--miao-shadow);
+}
+.miao-rail-header {
+  height: 34px; display: flex; align-items: center; gap: 5px; padding-inline: 10px 7px;
+  border-bottom: 1px solid var(--miao-border); pointer-events: auto;
+}
+.miao-rail-header > strong { flex: 1; font-size: 12px; font-weight: 600; }
+.miao-rail-header button.miao-icon-button { font-size: 15px; }
+.miao-editor-layer button.miao-rail-toggle, .miao-editor-layer button.miao-rail-jump {
+  position: absolute; display: grid; place-items: center; pointer-events: auto;
+  color: var(--text-normal); background: var(--miao-panel); border: 1px solid var(--miao-border);
+  border-radius: 999px; box-shadow: 0 2px 8px var(--miao-shadow);
+}
+.miao-editor-layer button.miao-rail-toggle { inset-inline-end: 6px; width: 30px; height: 30px; padding: 0; }
+.miao-editor-layer button.miao-rail-jump {
+  left: 50%; transform: translate(-50%, -100%); height: 28px; padding: 0 10px; font-size: 12px; white-space: nowrap;
+}
+.miao-editor-layer button:is(.miao-rail-toggle, .miao-rail-jump):hover { color: var(--miao-accent); background: var(--miao-tint); }
 .miao-floating-comment {
-  position: absolute; width: min(277px, calc(30% - 33px)); right: 33px; pointer-events: auto;
+  position: absolute; inset-inline: 8px; pointer-events: auto;
   display: flex; flex-direction: column; overflow: hidden;
   border-radius: 10px; box-shadow: 0 2px 8px var(--miao-shadow);
 }
@@ -274,6 +293,7 @@
 .miao-floating-comment > .miao-comment-card {
   display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; overflow: hidden;
 }
+.miao-floating-comment > .miao-comment-card.is-selected { border-top: 3px solid var(--miao-accent); }
 .miao-floating-comment > .miao-comment-card > :is(.miao-comment-head, .miao-draft-title, blockquote, .miao-comment-footer) { flex: none; }
 .miao-floating-comment > .miao-comment-card > .miao-comment-messages {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; align-content: start; overscroll-behavior-y: contain;
@@ -288,17 +308,31 @@
 }
 .miao-floating-comment button.miao-comment-reply-trigger:hover { background: var(--miao-hover); }
 .miao-editor-layer button.miao-line-badge {
-  position: absolute; right: 7px; width: 23px; height: 23px; display: grid; place-items: center; padding: 0; border-radius: 7px;
+  position: absolute; inset-inline-end: 8px; min-width: 23px; height: 23px; display: grid; place-items: center;
+  padding: 0 4px; border-radius: 8px;
   pointer-events: auto; background: var(--miao-panel); color: var(--text-muted); border: 1px solid var(--miao-border);
 }
+.miao-editor-layer button.miao-line-badge.is-numbered {
+  --miao-badge-color: color-mix(in srgb, #f2b541 30%, var(--miao-panel));
+  --miao-badge-border: color-mix(in srgb, #b76f18 62%, var(--miao-panel));
+  background: var(--miao-badge-color); color: var(--text-normal); border-color: var(--miao-badge-border);
+  font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums;
+}
+.miao-line-badge.is-numbered::after {
+  content: ""; position: absolute; width: 5px; height: 5px; bottom: -3px; inset-inline-start: 5px;
+  background: var(--miao-badge-color); border: solid var(--miao-badge-border); border-width: 0 1px 1px 0;
+  transform: rotate(45deg); pointer-events: none;
+}
 .miao-editor-layer button.miao-line-badge.is-selected {
-  background: var(--miao-accent); color: var(--text-on-accent, white); border-color: var(--miao-accent);
+  --miao-badge-color: color-mix(in srgb, #f2b541 55%, var(--miao-panel));
+  --miao-badge-border: color-mix(in srgb, #b76f18 85%, var(--miao-panel));
 }
 .miao-badge-strip {
-  position: absolute; right: 3px; width: 29px; overflow-y: auto; scrollbar-width: thin;
+  position: absolute; inset-inline-end: 3px; width: 32px; overflow-y: auto; scrollbar-width: thin;
   display: flex; flex-direction: column; align-items: center; gap: 3px; pointer-events: auto;
 }
-.miao-editor-layer .miao-badge-strip button.miao-line-badge { position: static; flex: 0 0 23px; }
+.miao-editor-layer :is(button.miao-line-badge, .miao-badge-strip).is-overflow { inset-inline-end: min(298px, calc(100% - 27px)); }
+.miao-editor-layer .miao-badge-strip button.miao-line-badge { position: relative; inset-inline-end: auto; flex: 0 0 23px; }
 .miao-selection-toolbar { position: absolute; pointer-events: auto; }
 .miao-selection-toolbar button {
   display: inline-flex; height: 28px; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid var(--miao-border); border-radius: 999px;
