@@ -215,18 +215,37 @@ class FloatingCommentLayer {
       this.findTitle()?.scrollIntoView({ block: "center", behavior });
       return;
     }
-    const range = resolveAnchor(thread.anchor, view.state.doc.toString()).range;
+    const { doc } = view.state;
+    const range = resolveAnchor(thread.anchor, doc.toString()).range;
     if (!range) return;
-    view.requestMeasure({
-      read: () => {
-        const coords = view.coordsAtPos(range.from);
-        const line = view.lineBlockAt(range.from);
-        const center = coords ? (coords.top + coords.bottom) / 2 : view.documentTop + (line.top + line.bottom) / 2;
-        const scroller = view.scrollDOM;
-        return scroller.scrollTop + center - scroller.getBoundingClientRect().top - scroller.clientHeight / 2;
-      },
-      write: top => view.scrollDOM.scrollTo({ top, behavior })
-    });
+    const rendered = view.coordsAtPos(range.from) != null;
+    const current = () => !this.destroyed && this.active() && comments.selected === id && view.state.doc === doc;
+    const measure = (remaining: number) => {
+      if (!current()) return;
+      view.requestMeasure({
+        read: () => {
+          if (!current()) return;
+          const coords = view.coordsAtPos(range.from);
+          if (!coords) return;
+          const scroller = view.scrollDOM;
+          const center = (coords.top + coords.bottom) / 2;
+          return scroller.scrollTop + center - scroller.getBoundingClientRect().top - scroller.clientHeight / 2;
+        },
+        write: top => {
+          if (!current()) return;
+          if (top != null) {
+            view.scrollDOM.scrollTo({ top, behavior: rendered ? behavior : "instant" });
+            this.schedule();
+          } else if (remaining > 1) this.win.requestAnimationFrame(() => measure(remaining - 1));
+        }
+      });
+    };
+    if (rendered) measure(1);
+    else {
+      // Let CM6 mount and scroll to the target before correcting its measured position.
+      view.dispatch({ effects: EditorView.scrollIntoView(range.from, { y: "center" }) });
+      this.win.requestAnimationFrame(() => measure(3));
+    }
   };
   private begin = (anchor: TextAnchor, key: string) => {
     if (!this.active()) return;
