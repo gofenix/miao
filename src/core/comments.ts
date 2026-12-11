@@ -50,7 +50,11 @@ export class Comments extends Observable {
     this.publish();
   }
   contentsEdited(): void { this.publish(); }
-  select(id?: string): void { this.selected = id; this.draft = undefined; this.publish(); }
+  select(id?: string, { preserveDraft = false } = {}): void {
+    this.selected = id;
+    if (!preserveDraft) this.draft = undefined;
+    this.publish();
+  }
   startDraft(anchor: TextAnchor): void { this.selected = undefined; this.draft = { anchor, key: uid() }; this.publish(); }
   stop(id: string): void { this.active.get(id)?.abort.abort(); }
   dispose(): void { this.closed = true; for (const entry of this.active.values()) entry.abort.abort(); }

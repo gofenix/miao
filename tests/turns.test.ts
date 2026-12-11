@@ -107,6 +107,17 @@ function mockComments() {
   return { comments, draft, run, answer, update, cleanup, current: () => current, writes: () => writes,
     edit: (value: string) => { current = value; }, saved: () => stored };
 }
+it("preserves a draft when clearing editor activation and still lets the draft be closed explicitly", async () => {
+  const { comments, draft } = mockComments();
+  await comments.open("note.md");
+  draft();
+  const pending = comments.draft;
+  expect(pending).toBeDefined();
+  comments.select(undefined, { preserveDraft: true });
+  expect(comments.draft).toBe(pending);
+  comments.select(undefined);
+  expect(comments.draft).toBeUndefined();
+});
 it("recognizes real mentions and keeps unaddressed personal comments local", async () => {
   expect([mentionsPi("@Pi go"), mentionsPi("请 @pi 看看"), mentionsPi("(@PI)")]).toEqual([true, true, true]);
   expect([mentionsPi("x@pi"), mentionsPi("@Pine"), mentionsPi("@@Pi")]).toEqual([false, false, false]);

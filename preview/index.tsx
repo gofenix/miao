@@ -200,7 +200,9 @@ function Preview() {
     if (!editorHost.current) return;
     const view = new EditorView({ state: state(notes.get(home)!), parent: editorHost.current });
     editor.current = view;
-    void comments.open(home).catch(actions.report);
+    void comments.open(home).then(() => {
+      if (comments.path === home && comments.threads[0]) comments.select(comments.threads[0].id);
+    }).catch(actions.report);
     void chat.init().catch(actions.report);
     void runtime.load();
     return () => { view.destroy(); comments.dispose(); chat.dispose(); };
