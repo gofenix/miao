@@ -84,72 +84,120 @@ it("queues rather than steering, supports single-item cancel, and ties changes t
   expect(chat.session?.messages[1]?.changes).toEqual([{ kind: "create", path: "new.md" }]);
   expect(chat.session?.messages.filter(item => item.role === "user").map(item => item.text)).toEqual(["first", "next"]);
 });
+const initial = "head\nold\ntail\n";
 function mockComments() {
-  let current = "head\nold\ntail\n";
+  let current = initial;
   let stored: CommentThread[] = [];
+  let writes = 0;
   const repo: CommentRepository = {
     get: async () => ({ id: "note", threads: stored }),
     save: async (_path, threads) => { stored = structuredClone(threads); },
     rename: async () => {}, delete: async () => []
   };
-  const run = vi.fn<DocExecutor>(async ({ base }) => ({ status: "done", text: "done", segments: [], sessionId: "pi", proposed: base.replace("old", "new") }));
-  const replace = vi.fn((_path, expected: string, edit: { from: number; to: number; text: string }) => {
-    if (expected !== current) return false;
-    current = current.slice(0, edit.from) + edit.text + current.slice(edit.to);
-    return true;
+  const answer = (base: string) => ({ status: "done" as const, text: "done", segments: [], sessionId: "pi", proposed: base.replace("old", "new") });
+  const run = vi.fn<DocExecutor>(async ({ base }) => answer(base));
+  const update = vi.fn(async (_path: string, edit: (value: string) => string) => {
+    const next = edit(current);
+    if (next !== current) writes++;
+    current = next;
   });
-  const comments = new Comments(repo, { read: async () => current, replace }, run, async () => {}, vi.fn());
-  return { comments, run, replace, current: () => current, edit: (value: string) => { current = value; }, saved: () => stored };
+  const cleanup = vi.fn(async () => {});
+  const comments = new Comments(repo, { read: async () => current, update }, run, cleanup, vi.fn());
+  const draft = () => comments.startDraft(makeAnchor(current, { from: 5, to: 8 })!);
+  return { comments, draft, run, answer, update, cleanup, current: () => current, writes: () => writes,
+    edit: (value: string) => { current = value; }, saved: () => stored };
 }
-it("recognizes @Pi as a true mention and leaves plain comments local", async () => {
+it("recognizes real mentions and keeps unaddressed personal comments local", async () => {
   expect([mentionsPi("@Pi go"), mentionsPi("请 @pi 看看"), mentionsPi("(@PI)")]).toEqual([true, true, true]);
   expect([mentionsPi("x@pi"), mentionsPi("@Pine"), mentionsPi("@@Pi")]).toEqual([false, false, false]);
-  const { comments, current, run, saved } = mockComments();
+  const { comments, draft, run, saved } = mockComments();
   await comments.open("note.md");
-  comments.startDraft(makeAnchor(current(), { from: 5, to: 8 })!, false);
+  draft();
   await comments.send("comment only", []);
   expect(run).not.toHaveBeenCalled();
   expect(saved()[0]?.messages[0]?.text).toBe("comment only");
+  await comments.send("请改写", [], comments.selected, { agent: "pi", model: "model-a", thinking: "high" });
+  expect(run.mock.calls[0]?.[0].request.runtime).toEqual({ agent: "pi", model: "model-a", thinking: "high" });
 });
-it("merges against the latest buffer, preserves unrelated edits, and saves the updated anchor", async () => {
-  const { comments, current, replace, edit, saved } = mockComments();
+it("applies without a decision, auto-merges the latest text and safely undoes only the agent's edit", async () => {
+  const { comments, draft, run, answer, current, edit, saved, writes } = mockComments();
   await comments.open("note.md");
-  comments.startDraft(makeAnchor(current(), { from: 5, to: 8 })!, true);
+  draft();
+  run.mockImplementationOnce(async ({ base }) => { edit("HEAD\nold\ntail\n"); return answer(base); });
   await comments.send("@Pi rewrite", []);
-  const thread = comments.threads[0]!;
-  expect(thread.proposal).toEqual({ base: "head\nold\ntail\n", proposed: "head\nnew\ntail\n" });
-  edit("HEAD\nold\ntail\n");
-  await comments.disposition(thread.id, "apply");
+  const thread = comments.threads[0]!, reply = thread.messages.at(-1)!;
   expect(current()).toBe("HEAD\nnew\ntail\n");
-  expect(replace).toHaveBeenCalledWith("note.md", "HEAD\nold\ntail\n", { from: 5, to: 8, text: "new" });
+  expect(writes()).toBe(1);
   expect(saved()[0]?.anchor).toMatchObject({ updatedQuote: "new", status: "updatedByAgent" });
-  expect(saved()[0]?.proposal).toBeUndefined();
+  expect(saved()[0]?.messages[1]?.editRecord).toMatchObject({
+    base: initial, beforeApply: "HEAD\nold\ntail\n", appliedText: current(), status: "applied", reverted: false, autoMerged: true,
+    addedLines: 1, removedLines: 1, diffLines: expect.arrayContaining([{ kind: "remove", lines: ["old\n"] }, { kind: "add", lines: ["new\n"] }])
+  });
+  edit("HEAD\nnew\nTAIL\n");
+  await comments.resolveEdit(thread.id, reply.id, "undo");
+  expect(current()).toBe("HEAD\nold\nTAIL\n");
+  expect(saved()[0]?.messages[1]?.editRecord?.reverted).toBe(true);
+  expect(saved()[0]?.anchor.status).toBe("anchored");
 });
-it("refuses silent conflict or stale overwrite, and allows keeping current", async () => {
-  const { comments, current, replace, edit } = mockComments();
+it("applies to the originating note after the user switches to a different note", async () => {
+  const { comments, draft, run, answer, update, current } = mockComments();
   await comments.open("note.md");
-  comments.startDraft(makeAnchor(current(), { from: 5, to: 8 })!, true);
+  draft();
+  run.mockImplementationOnce(async ({ base }) => { await comments.open("another.md"); return answer(base); });
   await comments.send("@Pi rewrite", []);
-  const id = comments.threads[0]!.id;
-  const before = current();
-  edit("head\nmanual\ntail\n");
-  await expect(comments.disposition(id, "apply")).rejects.toThrow("冲突");
-  await expect(comments.disposition(id, "overwrite", before)).rejects.toThrow("有更新");
-  expect(replace).not.toHaveBeenCalled();
-  await comments.disposition(id, "keep");
+  expect(update).toHaveBeenCalledWith("note.md", expect.any(Function));
+  expect(current()).toBe("head\nnew\ntail\n");
+});
+it("does not write into concurrent conflicts, rejects stale overwrite, and supports retry", async () => {
+  const { comments, draft, run, answer, current, edit, writes, saved } = mockComments();
+  await comments.open("note.md");
+  draft();
+  run.mockImplementationOnce(async ({ base }) => { edit("head\nmanual\ntail\n"); return answer(base); });
+  await comments.send("@Pi rewrite", []);
+  const thread = comments.threads[0]!, reply = thread.messages.at(-1)!;
+  expect(reply.editRecord).toMatchObject({ status: "conflict", proposed: "head\nnew\ntail\n" });
+  await expect(comments.resolveEdit(thread.id, reply.id, "retry")).rejects.toThrow("冲突");
+  await expect(comments.resolveEdit(thread.id, reply.id, "overwrite", initial)).rejects.toThrow("有更新");
+  expect(writes()).toBe(0);
   expect(current()).toContain("manual");
-  expect(comments.threads[0]?.proposal).toBeUndefined();
+  edit(initial);
+  await comments.resolveEdit(thread.id, reply.id, "retry");
+  expect(saved()[0]?.messages[1]?.editRecord?.status).toBe("applied");
+  expect(current()).toBe("head\nnew\ntail\n");
+  edit("head\nmanual again\ntail\n");
+  await expect(comments.resolveEdit(thread.id, reply.id, "undo")).rejects.toThrow("未撤销");
+  expect(current()).toContain("manual again");
 });
-
-
-it("does not apply a proposal replaced after the Diff opened", async () => {
-  const { comments, current, replace } = mockComments();
+it.each(["overwrite", "keep"] as const)("handles an explicit conflict decision: %s", async action => {
+  const { comments, draft, run, answer, current, edit, writes, saved } = mockComments();
   await comments.open("note.md");
-  comments.startDraft(makeAnchor(current(), { from: 5, to: 8 })!, true);
+  draft();
+  run.mockImplementationOnce(async ({ base }) => { edit("head\nmanual\ntail\n"); return answer(base); });
   await comments.send("@Pi rewrite", []);
-  const thread = comments.threads[0]!;
-  const reviewed = thread.proposal;
-  thread.proposal = { base: current(), proposed: current().replace("old", "different") };
-  await expect(comments.disposition(thread.id, "apply", current(), reviewed)).rejects.toThrow("提案已被替换");
-  expect(replace).not.toHaveBeenCalled();
+  const thread = comments.threads[0]!, reply = thread.messages.at(-1)!;
+  await comments.resolveEdit(thread.id, reply.id, action, current());
+  expect(current()).toContain(action === "keep" ? "manual" : "new");
+  expect(writes()).toBe(action === "keep" ? 0 : 1);
+  expect(saved()[0]?.messages[1]?.editRecord?.status).toBe(action === "keep" ? "kept" : "applied");
+});
+it("removes the thread, selection, persisted attachments, and prevents a late Pi completion from writing", async () => {
+  const { comments, draft, run, answer, current, cleanup, saved } = mockComments();
+  await comments.open("note.md");
+  draft();
+  let release!: () => void;
+  run.mockImplementationOnce(async ({ base }) => { await new Promise<void>(resolve => { release = resolve; }); return answer(base); });
+  const sending = comments.send("@Pi rewrite", [{ path: "attachments/a.png", name: "a" }]);
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  const id = comments.selected!;
+  const signal = run.mock.calls[0]![0].request.signal;
+  await comments.remove(id);
+  expect(signal.aborted).toBe(true);
+  expect(comments.selected).toBeUndefined();
+  expect(comments.threads).toEqual([]);
+  expect(cleanup).toHaveBeenCalledWith("attachments/a.png");
+  release();
+  await sending;
+  expect(comments.active.has(id)).toBe(false);
+  expect(saved()).toEqual([]);
+  expect(current()).toBe(initial);
 });

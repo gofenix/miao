@@ -1,19 +1,31 @@
-import { useEffect, useId, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Attachment } from "../core/types";
-import { Draft, Icon, PiBadge, useObservable, type PiState, type UIActions } from "./shared";
-export function Composer({ draft, actions, submit, placeholder, piState, mention = false, disabled = false, autofocus = false, busy = false, retainFocus = false }: {
-  draft: Draft; actions: UIActions; submit: (text: string, files: Attachment[]) => void | Promise<void>;
-  placeholder: string; piState: PiState; mention?: boolean; disabled?: boolean; autofocus?: boolean; busy?: boolean; retainFocus?: boolean;
+import { AGENT_LABELS, type AgentKind, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { RuntimeSelector } from "./runtimeSelector";
+import { Draft, Icon, useObservable, type UIActions } from "./shared";
+
+export function Composer({ draft, actions, runtime, submit, placeholder, comment, leading, disabled = false, autofocus = false, stop, onFocus }: {
+  draft: Draft; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
+  placeholder: string; comment?: { toAgent: boolean; set: (value: boolean) => void }; leading?: ComponentChildren;
+  disabled?: boolean; autofocus?: boolean; stop?: () => void; onFocus?: () => void;
 }) {
   useObservable(draft);
+  useObservable(runtime);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const [menu, setMenu] = useState<number | undefined>();
-  const [ highlighted, setHighlighted ] = useState(true);
+  const [menu, setMenu] = useState<{ from: number; query: string }>();
+  const [highlighted, setHighlighted] = useState(0);
   const [sending, setSending] = useState(false);
   const menuId = useId();
+  const matches = menu ? runtime.agents.filter(agent => agent.startsWith(menu.query)) : [];
   useEffect(() => { if (autofocus) { area.current?.focus(); area.current?.setSelectionRange(draft.text.length, draft.text.length); } }, [autofocus, draft]);
-  const enabled = !disabled && !draft.pending && !sending && (!!draft.text.trim() || !!draft.attachments.length);
+  useLayoutEffect(() => {
+    if (!area.current) return;
+    area.current.style.height = "auto";
+    area.current.style.height = area.current.scrollHeight + "px";
+  }, [draft.text]);
+  const enabled = !stop && !disabled && !draft.pending && !sending && (!!draft.text.trim() || !!draft.attachments.length);
   async function send() {
     if (!enabled) return;
     const text = draft.text, files = draft.attachments;
@@ -22,69 +34,82 @@ export function Composer({ draft, actions, submit, placeholder, piState, mention
     setSending(true);
     try { await submit(text, files); }
     catch (failure) {
-      if (!draft.text && !draft.attachments.length) {
-        draft.attachments = files;
-        draft.set(text);
-      }
+      if (!draft.text && !draft.attachments.length) { draft.attachments = files; draft.set(text); }
       actions.report(failure);
     } finally { setSending(false); }
   }
   function detect(el: HTMLTextAreaElement) {
-    if (!mention) return;
+    if (!comment) return;
     const start = el.selectionStart;
-    const match = /(?:^|[^\p{L}\p{N}_@])(@(?:p|pi)?)$/iu.exec(el.value.slice(0, start));
-    setMenu(match?.[1] ? start - match[1].length : undefined);
-    setHighlighted(true);
+    const match = /(?:^|[^\p{L}\p{N}_@])(@([a-z]*))$/iu.exec(el.value.slice(0, start));
+    setMenu(match?.[1] ? { from: start - match[1].length, query: (match[2] ?? "").toLowerCase() } : undefined);
+    setHighlighted(0);
   }
-  function insert() {
+  function insert(agent: AgentKind) {
     const el = area.current;
-    if (!el || menu == null) return;
-    const from = menu;
-    draft.set(el.value.slice(0, from) + "@Pi " + el.value.slice(el.selectionEnd));
+    if (!el || !menu) return;
+    const token = "@" + AGENT_LABELS[agent] + " ", from = menu.from;
+    draft.set(el.value.slice(0, from) + token + el.value.slice(el.selectionEnd));
+    runtime.select({ agent });
+    comment?.set(true);
     setMenu(undefined);
     el.focus();
-    const win = el.ownerDocument.defaultView;
-    win?.requestAnimationFrame(() => el.setSelectionRange(from + 4, from + 4));
+    el.ownerDocument.defaultView?.requestAnimationFrame(() => el.setSelectionRange(from + token.length, from + token.length));
   }
   function add(files: File[]) {
     if (files.length) void draft.attach(files, actions);
   }
-  return <div class="miao-composer" onDragOver={event => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault(); }}
-    onDrop={event => {
-      const images = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith("image/"));
-      if (images.length) { event.preventDefault(); event.stopPropagation(); add(images); }
-    }}>
-    {!!draft.attachments.length && <div class="miao-files">{draft.attachments.map(file => <span key={file.path}><Icon name="clip" size={13} />{file.name}
-      <button type="button" aria-label={"移除 " + file.name} onClick={() => draft.remove(file, actions)}>×</button></span>)}</div>}
-    <div class="miao-composer-row">
-      <button type="button" class="miao-icon-button" title="添加图片" aria-label="添加图片" onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="clip" /></button>
+  return <div class={"miao-composer" + (comment ? " is-comment" : "")} onDragOver={event => {
+    if (!disabled && event.dataTransfer?.types.includes("Files")) event.preventDefault();
+  }} onDrop={event => {
+    const images = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith("image/"));
+    if (images.length) { event.preventDefault(); event.stopPropagation(); if (!disabled) add(images); }
+  }}>
+    {!!draft.attachments.length && <div class="miao-thumbnails">{draft.attachments.map(file => <div key={file.path} title={file.name}>
+      {actions.preview?.(file.path) ? <img src={actions.preview(file.path)} alt={file.name} /> : <Icon name="clip" />}
+      <button type="button" aria-label={"移除 " + file.name} onClick={() => draft.remove(file, actions)}>×</button>
+    </div>)}</div>}
+    <textarea aria-label={placeholder} ref={area} rows={1} placeholder={placeholder} value={draft.text}
+      disabled={disabled} readOnly={sending} aria-controls={matches.length ? menuId : undefined} aria-expanded={comment ? !!matches.length : undefined}
+      onFocus={onFocus} onInput={event => { draft.set(event.currentTarget.value); detect(event.currentTarget); }}
+      onBlur={() => setMenu(undefined)}
+      onPaste={event => {
+        const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
+        if (images.length) { event.preventDefault(); event.stopPropagation(); add(images); }
+      }}
+      onKeyDown={event => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (matches.length && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+          event.preventDefault(); setHighlighted((highlighted + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length); return;
+        }
+        if (matches.length && event.key === "Escape") { event.stopPropagation(); setMenu(undefined); return; }
+        if (matches[highlighted] && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); insert(matches[highlighted]!); return; }
+        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); }
+      }} />
+    <div class="miao-composer-tools">
+      <div class="miao-composer-leading">
+        {comment && <label class="miao-comment-target" title="勾选后发给 AI。正文中的 @ 提及也会发送。">
+          <input type="checkbox" aria-label="发给 AI" checked={comment.toAgent} onChange={event => comment.set(event.currentTarget.checked)} />
+        </label>}
+        {comment && <RuntimeSelector runtime={runtime} comment />}
+        <button class={comment ? "miao-icon-button" : "miao-pill"} type="button" title="添加图片" aria-label="添加图片"
+          onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="plus" size={14} />{!comment && <span>加图</span>}</button>
+        {leading}
+      </div>
       <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden ref={picker}
         onChange={event => { add(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
-      <textarea aria-label={placeholder} ref={area} rows={1} placeholder={placeholder} value={draft.text}
-        disabled={disabled || (sending && !retainFocus)} readOnly={sending && retainFocus}
-        aria-controls={menu != null ? menuId : undefined} aria-expanded={mention ? menu != null : undefined}
-        onInput={event => { draft.set(event.currentTarget.value); detect(event.currentTarget); }}
-        onBlur={() => setMenu(undefined)}
-        onPaste={event => {
-          const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
-          if (images.length) { event.preventDefault(); event.stopPropagation(); add(images); }
-        }}
-        onKeyDown={event => {
-          if (event.isComposing || event.keyCode === 229) return;
-          if (menu != null && ["ArrowUp", "ArrowDown"].includes(event.key)) { event.preventDefault(); setHighlighted(true); return; }
-          if (menu != null && event.key === "Escape") { event.stopPropagation(); setMenu(undefined); return; }
-          if (menu != null && highlighted && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); insert(); return; }
-          if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); }
-        }} />
-      <button class="miao-send" type="button" title={busy ? "排队发送" : "发送"} aria-label={busy ? "排队发送" : "发送"} disabled={!enabled} onClick={() => {
-        if (retainFocus) area.current?.focus({ preventScroll: true });
-        void send();
-      }}><Icon name="send" /></button>
+      {!comment && <RuntimeSelector runtime={runtime} />}
+      <button class="miao-send" type="button" title={stop ? "停止生成" : "发送"} aria-label={stop ? "停止生成" : "发送"}
+        disabled={!stop && !enabled} onClick={() => {
+          if (stop) stop();
+          else { area.current?.focus({ preventScroll: true }); void send(); }
+        }}><Icon name={stop ? "square" : "send"} size={15} /></button>
     </div>
-    {menu != null && <div class="miao-mention" id={menuId} role="listbox" aria-label="提及 Agent">
-      <button type="button" role="option" aria-selected={highlighted} onMouseDown={event => event.preventDefault()} onClick={insert}>
-        <Icon name="pi" /><span>@Pi</span><PiBadge state={piState} />
-      </button>
+    {!!matches.length && <div class="miao-mention" id={menuId} role="listbox" aria-label="提及 Harness">
+      {matches.map((agent, index) => <button key={agent} type="button" role="option" aria-selected={index === highlighted}
+        onMouseDown={event => event.preventDefault()} onClick={() => insert(agent)}>
+        <Icon name="spark" /><span>@{AGENT_LABELS[agent]}</span>
+      </button>)}
     </div>}
   </div>;
 }

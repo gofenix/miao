@@ -1,7 +1,8 @@
-export type AgentKind = "pi";
+import type { AgentKind } from "./runtimeSelection";
+export type { AgentKind } from "./runtimeSelection";
 export type RuntimeEvent =
   | { type: "text" | "thinking"; delta: string }
-  | { type: "tool-start"; id: string; name: string; summary: string }
+  | { type: "tool-start"; id: string; name: string; summary: string; target?: string; mutation?: { content: string } | { edits: { oldText: string; newText: string }[] } }
   | { type: "tool-end"; id: string; summary: string; failed: boolean; durationMs?: number }
   | { type: "completed" }
   | { type: "error"; message: string };

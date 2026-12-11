@@ -1,5 +1,6 @@
 import path from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
+import { PiRuntimeCatalog } from "../src/runtime/runtimeCatalog";
 import { PiAdapter } from "../src/runtime/piAdapter";
 import { RuntimeDiscovery } from "../src/runtime/runtimeDiscovery";
 import { runTurn } from "../src/runtime/runTurn";
@@ -7,6 +8,7 @@ import { errorText, message } from "../src/core/types";
 import type { RuntimeEvent, RuntimeObserver } from "../src/runtime/types";
 export async function smoke(): Promise<void> {
   const cli = new RuntimeDiscovery();
+  const catalog = new PiRuntimeCatalog();
   const cwd = path.resolve(".smoke/vault");
   const nextCwd = path.resolve(".smoke/other-vault");
   const sessionDir = path.resolve(".smoke/pi-sessions");
@@ -17,6 +19,9 @@ export async function smoke(): Promise<void> {
   try {
     const found = await cli.detect(process.argv[2] ?? "/opt/homebrew/bin/pi");
     console.log("Pi " + found.version + " · " + found.binary);
+    const models = await catalog.load(found.binary, { env: found.env, refresh: true });
+    if (!models.models.length) throw new Error("Real pi --list-models returned no parsed models.");
+    console.log("Pi catalog: " + models.models.length + " models · " + models.models.filter(model => model.efforts.length).length + " with thinking");
     const pi = new PiAdapter(45_000);
     let answer = "", sessionId: string | undefined;
     function countEvent(event: RuntimeEvent) { count[event.type] = (count[event.type] ?? 0) + 1; }
@@ -50,5 +55,5 @@ export async function smoke(): Promise<void> {
   } catch (error) {
     console.error("Smoke failed · " + errorText(error) + " · decoded events " + JSON.stringify(count));
     process.exitCode = 1;
-  }
+  } finally { catalog.dispose(); cli.dispose(); }
 }

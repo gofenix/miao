@@ -1,0 +1,91 @@
+import os from "node:os";
+import { OwnedProcess } from "./ownedProcess";
+import { EMPTY_PI_CATALOG, PI_EFFORTS, type RuntimeCatalogSnapshot, type RuntimeModel } from "./runtimeSelection";
+export type { AgentKind, RuntimeCatalogSnapshot, RuntimeModel } from "./runtimeSelection";
+
+export function parsePiModelList(text: string): RuntimeModel[] {
+  const lines = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split(/\r?\n/);
+  for (const [i, header] of lines.entries()) {
+    const columns = [...header.toLowerCase().matchAll(/\S+/g)];
+    const column = (key: string) => columns.find(item => item[0] === key)?.index ?? -1;
+    const provider = column("provider"), model = column("model"), context = column("context"), thinking = column("thinking");
+    if (provider < 0 || !(provider < model && model < context && context < thinking)) continue;
+    const contextEnd = columns.find(item => item.index > context)?.index;
+    const next = columns.find(item => item.index > thinking)?.index;
+    const rows = lines.slice(i + 1).flatMap(line => {
+      const p = line.slice(provider, model).trim(), id = line.slice(model, context).trim();
+      const ctx = line.slice(context, contextEnd).trim();
+      const capability = line.slice(thinking, next).trim().toLowerCase();
+      return p && id && ctx && capability ? [{ provider: p, id, thinking: capability.startsWith("yes") }] : [];
+    });
+    const providers = new Map<string, Set<string>>();
+    for (const row of rows) {
+      if (!providers.has(row.id)) providers.set(row.id, new Set());
+      providers.get(row.id)!.add(row.provider);
+    }
+    const seen = new Set<string>();
+    return rows.flatMap(row => {
+      const ambiguous = providers.get(row.id)!.size > 1;
+      const id = ambiguous ? row.provider + "/" + row.id : row.id;
+      if (seen.has(id)) return [];
+      seen.add(id);
+      return [{ id, name: ambiguous ? row.id + " · " + row.provider : row.id, provider: row.provider, efforts: row.thinking ? [...PI_EFFORTS] : [] }];
+    });
+  }
+  return [];
+}
+
+const TTL = 5 * 60_000;
+const MAX_OUTPUT = 4 * 1024 * 1024;
+export class PiRuntimeCatalog {
+  private readonly cache = new Map<string, { expires: number; result: Promise<RuntimeCatalogSnapshot> }>();
+  private readonly probes = new Map<string, () => void>();
+  private closed = false;
+  constructor(private readonly now = Date.now) {}
+  load(binary: string, options: { env?: NodeJS.ProcessEnv; refresh?: boolean } = {}): Promise<RuntimeCatalogSnapshot> {
+    if (this.closed) return Promise.resolve(EMPTY_PI_CATALOG);
+    const cached = this.cache.get(binary);
+    if (!options.refresh && cached && cached.expires > this.now()) return cached.result;
+    this.probes.get(binary)?.();
+    const result = this.capture(binary, options.env).then(text => {
+      const models = parsePiModelList(text);
+      // The listing does not identify the CLI default. A mixed catalog cannot confirm its capabilities.
+      return { models, defaultEfforts: models.every(model => model.efforts.length > 0) ? [...PI_EFFORTS] : [] };
+    }, () => EMPTY_PI_CATALOG);
+    this.cache.set(binary, { expires: this.now() + TTL, result });
+    return result;
+  }
+  dispose(): void {
+    this.closed = true;
+    for (const stop of this.probes.values()) stop();
+    this.cache.clear();
+  }
+  private capture(binary: string, env?: NodeJS.ProcessEnv): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const owned = new OwnedProcess(binary, ["--list-models"], os.homedir(), env);
+      const stdout: Buffer[] = [];
+      let size = 0, settled = false;
+      const finish = (value?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.probes.delete(binary);
+        if (value === undefined) { owned.stop(); reject(new Error("Pi 模型目录探测失败。")); }
+        else resolve(value);
+      };
+      const timer = setTimeout(() => finish(), 10_000);
+      this.probes.set(binary, finish);
+      const receive = (chunk: Buffer, keep: boolean) => {
+        if (settled) return;
+        size += chunk.byteLength;
+        if (size > MAX_OUTPUT) finish();
+        else if (keep) stdout.push(chunk);
+      };
+      owned.child.stdout?.on("data", (chunk: Buffer) => receive(chunk, true));
+      owned.child.stderr?.on("data", (chunk: Buffer) => receive(chunk, false));
+      owned.child.on("error", () => finish());
+      if (process.platform !== "win32") owned.child.on("exit", () => owned.stop());
+      owned.child.on("close", code => finish(code === 0 ? Buffer.concat(stdout).toString("utf8") : undefined));
+    });
+  }
+}

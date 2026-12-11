@@ -12,10 +12,19 @@ describe("PiProtocol", () => {
   });
   it("extracts tool fields, result text and duration", () => {
     expect(parsePiEvent({ type: "tool_execution_start", toolCallId: "a", toolName: "read", args: { path: "target.md" } }))
-      .toEqual([{ type: "tool-start", id: "a", name: "read", summary: '{"path":"target.md"}' }]);
+      .toEqual([{ type: "tool-start", id: "a", name: "read", target: "target.md", summary: '{"path":"target.md"}' }]);
     expect(parsePiEvent({ type: "tool_execution_end", toolCallId: "a", isError: true, durationMs: 200,
       result: { content: [{ type: "text", text: "not found" }, { type: "image", data: "not dumped" }] } }))
       .toEqual([{ type: "tool-end", id: "a", summary: "not found", failed: true, durationMs: 200 }]);
+  });
+  it("keeps complete write/edit payloads for verified undo, independently of the preview summary", () => {
+    const content = "line\n".repeat(250);
+    const write = parsePiEvent({ type: "tool_execution_start", toolCallId: "w", toolName: "write", args: { path: "note.md", content } })[0];
+    expect(write).toMatchObject({ type: "tool-start", target: "note.md", mutation: { content } });
+    if (write?.type === "tool-start") expect(write.summary.length).toBeLessThan(content.length);
+    const edits = [{ oldText: "foo", newText: "bar" }];
+    const edit = parsePiEvent({ type: "tool_execution_start", toolCallId: "e", toolName: "edit", args: { path: "note.md", edits } })[0];
+    expect(edit).toMatchObject({ target: "note.md", mutation: { edits } });
   });
   it("does not confuse a tool round with a completed answer", () => {
     expect(parsePiEvent({ type: "turn_end", message: { stopReason: "toolUse" } })).toEqual([]);

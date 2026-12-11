@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 const prompt = process.argv.at(-1);
 const show = value => console.log(JSON.stringify(value));
-if (prompt === "idle") {
+if (prompt === "--list-models" && process.env.MIAO_TEST_CATALOG === "overflow") {
+  process.stdout.write("provider  model  context  thinking\nalpha     test   128k     yes\n");
+  process.stderr.write(Buffer.alloc(4 * 1024 * 1024, 65));
+  setInterval(() => {}, 10000);
+} else if (prompt === "--list-models" && process.env.MIAO_TEST_CATALOG === "idle") {
+  setInterval(() => {}, 10000);
+} else if (prompt === "idle") {
   setInterval(() => {}, 10000);
 } else if (prompt === "exit") {
   console.error("missing model");

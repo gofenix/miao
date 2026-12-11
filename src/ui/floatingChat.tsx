@@ -1,22 +1,23 @@
 import type { JSX } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { ChatView, type ChatProps } from "./chat";
-import { fitFloatingGeometry, resizeFloatingGeometry, type FloatingGeometry } from "./floatingGeometry";
+import { fitFloatingGeometry, fitFloatingShape, resizeFloatingGeometry, type FloatingGeometry } from "./floatingGeometry";
 export type { FloatingGeometry } from "./floatingGeometry";
 
 export function FloatingChat({ geometry, ...props }: ChatProps & { geometry: FloatingGeometry }) {
   const frame = useRef<HTMLDivElement>(null);
   const expanded = props.shape === "expanded";
-  const minimized = props.shape === "minimized";
+
   function fit() {
     const el = frame.current, host = el?.parentElement;
     if (!el || !host) return;
     // Use the expanded bounds for every shape so clamping cannot move the anchor on a toggle.
-    const panel = fitFloatingGeometry({ width: host.clientWidth, height: host.clientHeight }, geometry);
+    if (props.shape === "docked") return;
+    const panel = fitFloatingShape({ width: host.clientWidth, height: host.clientHeight }, geometry, props.shape);
     el.style.right = panel.right + "px";
     el.style.bottom = panel.bottom + "px";
-    el.style.width = minimized ? "" : panel.width + "px";
-    el.style.height = expanded ? panel.height + "px" : "";
+    el.style.width = panel.width == null ? "" : panel.width + "px";
+    el.style.height = panel.height == null ? "" : panel.height + "px";
   }
   useLayoutEffect(() => {
     const el = frame.current;
@@ -28,7 +29,7 @@ export function FloatingChat({ geometry, ...props }: ChatProps & { geometry: Flo
   }, [props.shape, geometry]);
   function gesture(event: JSX.TargetedPointerEvent<HTMLElement>, resize = false) {
     const el = frame.current, host = el?.parentElement;
-    if (!el || !host || event.button !== 0 || (!resize && (event.target as HTMLElement).closest("button"))) return;
+    if (!el || !host || event.button !== 0 || (!resize && (event.target as HTMLElement).closest("button, input, .miao-menu-host"))) return;
     const size = () => ({ width: host.clientWidth, height: host.clientHeight });
     const initial = fitFloatingGeometry(size(), geometry);
     const initialX = event.clientX, initialY = event.clientY;
@@ -36,6 +37,7 @@ export function FloatingChat({ geometry, ...props }: ChatProps & { geometry: Flo
     const id = event.pointerId;
     event.preventDefault();
     handle.setPointerCapture(id);
+    el.classList.add("is-dragging");
     function move(next: PointerEvent) {
       if (next.pointerId !== id) return;
       const dx = next.clientX - initialX, dy = next.clientY - initialY;
@@ -47,6 +49,7 @@ export function FloatingChat({ geometry, ...props }: ChatProps & { geometry: Flo
       fit();
     }
     function done() {
+      el?.classList.remove("is-dragging");
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("lostpointercapture", done);
     }
@@ -55,7 +58,7 @@ export function FloatingChat({ geometry, ...props }: ChatProps & { geometry: Flo
   }
   if (props.shape === "docked") return null;
   return <div ref={frame} class={"miao-float miao-float-" + props.shape}>
-    <ChatView {...props} drag={expanded ? event => gesture(event) : undefined} />
+    <ChatView {...props} drag={event => gesture(event)} />
     {expanded && <div class="miao-resize" title="拖动调整大小" onPointerDown={event => gesture(event, true)} />}
   </div>;
 }
