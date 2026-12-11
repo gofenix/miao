@@ -21,8 +21,17 @@ export function parsePiEvent(input: unknown): PiEvent[] {
       if (event.type === "thinking_delta") return [{ type: "thinking", delta }];
       return [];
     }
-    case "tool_execution_start":
-      return [{ type: "tool-start", id: string(frame.toolCallId), name: string(frame.toolName, "Tool"), summary: summary(frame.args) }];
+    case "tool_execution_start": {
+      const args = object(frame.args), name = string(frame.toolName, "Tool");
+      const target = typeof args.path === "string" ? args.path : undefined;
+      const entries = Array.isArray(args.edits) ? args.edits.map(object) : [args];
+      const edits = entries.flatMap(entry =>
+        typeof entry.oldText === "string" && typeof entry.newText === "string" ? [{ oldText: entry.oldText, newText: entry.newText }] : []);
+      const mutation = name === "write" && typeof args.content === "string" ? { content: args.content }
+        : name === "edit" && edits.length > 0 && edits.length === entries.length ? { edits } : undefined;
+      return [{ type: "tool-start", id: string(frame.toolCallId), name, summary: summary(frame.args),
+        ...(target ? { target } : {}), ...(target && mutation ? { mutation } : {}) }];
+    }
     case "tool_execution_end":
       return [{ type: "tool-end", id: string(frame.toolCallId), summary: summary(frame.result),
         failed: frame.isError === true, durationMs: typeof frame.durationMs === "number" ? frame.durationMs : undefined }];

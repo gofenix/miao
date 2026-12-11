@@ -1,9 +1,10 @@
 import type { LiveChatSegment, Message } from "../core/types";
 import { errorText } from "../core/types";
 import { LiveChatTimeline } from "./liveChatTimeline";
+import type { RuntimeChoice } from "./runtimeSelection";
 import type { RuntimeObserver } from "./types";
 export type TurnRequest = {
-  prompt: string; sessionId?: string; signal: AbortSignal; images: string[]; instructions: string;
+  prompt: string; sessionId?: string; signal: AbortSignal; images: string[]; instructions: string; runtime?: RuntimeChoice;
 };
 export type TurnExecutor = (request: TurnRequest, observer: RuntimeObserver) => Promise<void>;
 export type TurnResult = {
@@ -16,7 +17,7 @@ export async function runTurn(execute: TurnExecutor, request: TurnRequest, histo
   let status: TurnResult["status"] = "done";
   let error: string | undefined;
   const attempt = async (fresh: boolean) => {
-    const transcript = history.map(item => (item.role === "user" ? "User" : "Pi") + ": " + item.text
+    const transcript = history.map(item => (item.role === "user" ? "User" : item.agent ?? "Pi") + ": " + item.text
       + (item.attachments?.length ? " [images: " + item.attachments.map(image => image.name).join(", ") + "]" : "")).join("\n\n");
     const prompt = fresh && transcript
       ? "Earlier conversation (context only):\n" + transcript + "\n\nCurrent request:\n" + request.prompt : request.prompt;

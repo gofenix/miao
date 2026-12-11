@@ -1,0 +1,76 @@
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
+import { PiRuntimeCatalog, parsePiModelList } from "../src/runtime/runtimeCatalog";
+import { EMPTY_PI_CATALOG, PI_EFFORTS, RuntimeSelection } from "../src/runtime/runtimeSelection";
+
+function row(provider: string, model: string, context: string, max: string, thinking: string, images: string) {
+  return "  " + provider.padEnd(17) + model.padEnd(25) + context.padEnd(9) + max.padEnd(6) + thinking.padEnd(12) + images;
+}
+describe("Pi model catalog", () => {
+  const listing = [
+    "startup notice",
+    row("PROVIDER", "MODEL", "CONTEXT", "MAX", "THINKING", "IMAGES"),
+    row("alpha", "shared model", "128k", "32k", "yes (1–5)", "no"),
+    row("alpha", "shared model", "128k", "32k", "yes (1–5)", "no"),
+    row("beta", "shared model", "256k", "32k", "no", "yes"),
+    row("alpha", "other/model", "64k", "4k", "YES", "no")
+  ].join("\r\n");
+  it("reads real fixed-column offsets, disambiguates providers and follows thinking instead of images", () => {
+    expect(parsePiModelList(listing)).toEqual([
+      { id: "alpha/shared model", name: "shared model · alpha", provider: "alpha", efforts: PI_EFFORTS },
+      { id: "beta/shared model", name: "shared model · beta", provider: "beta", efforts: [] },
+      { id: "other/model", name: "other/model", provider: "alpha", efforts: PI_EFFORTS }
+    ]);
+    expect(parsePiModelList("no authenticated models")).toEqual([]);
+  });
+
+  const binary = fileURLToPath(new URL("./fixtures/pi-stub.cjs", import.meta.url));
+  it("stops a probe that exceeds the combined 4 MiB stream limit", async () => {
+    const catalog = new PiRuntimeCatalog();
+    try {
+      const result = await catalog.load(binary, { env: { ...process.env, MIAO_TEST_CATALOG: "overflow" } });
+      expect(result).toEqual(EMPTY_PI_CATALOG);
+    } finally { catalog.dispose(); }
+  });
+  it("degrades after exactly ten seconds without a response", async () => {
+    vi.useFakeTimers();
+    const catalog = new PiRuntimeCatalog();
+    try {
+      const done = vi.fn();
+      const result = catalog.load(binary, { env: { ...process.env, MIAO_TEST_CATALOG: "idle" } }).then(done);
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      expect(done).toHaveBeenCalledWith(EMPTY_PI_CATALOG);
+    } finally { catalog.dispose(); vi.useRealTimers(); }
+  });
+  it("caches by binary for five minutes, forces refresh and gracefully degrades on probe failure", async () => {
+    let now = 0;
+    const catalog = new PiRuntimeCatalog(() => now);
+    try {
+      const first = catalog.load("/path/that/does/not/exist");
+      expect(catalog.load("/path/that/does/not/exist")).toBe(first);
+      const refresh = catalog.load("/path/that/does/not/exist", { refresh: true });
+      expect(refresh).not.toBe(first);
+      expect(await refresh).toEqual(EMPTY_PI_CATALOG);
+      expect(catalog.load("/another/binary")).not.toBe(refresh);
+      now = 300_000;
+      expect(catalog.load("/path/that/does/not/exist")).not.toBe(refresh);
+    } finally { catalog.dispose(); }
+  });
+});
+it("keeps only registered harnesses and clears effort for a non-thinking model", async () => {
+  const save = vi.fn();
+  const loader = vi.fn(async () => ({ models: [{ id: "plain", name: "plain", provider: "alpha", efforts: [] }], defaultEfforts: PI_EFFORTS }));
+  const runtime = new RuntimeSelection({ pi: loader }, { agent: "pi", model: "", thinking: "high" }, save);
+  await runtime.load();
+  expect(runtime.agents).toEqual(["pi"]);
+  runtime.select({ agent: "codex" });
+  expect(runtime.value.agent).toBe("pi");
+  runtime.select({ model: "plain" });
+  expect(runtime.efforts()).toEqual([]);
+  expect(save).toHaveBeenLastCalledWith({ agent: "pi", model: "plain", thinking: "" });
+  await runtime.load(true);
+  expect(loader).toHaveBeenLastCalledWith(true);
+});

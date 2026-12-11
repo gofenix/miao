@@ -1,9 +1,10 @@
 import { anchorAfterAgentEdit } from "./anchorEngine";
-import { minimalEdit } from "./lineDiff";
+import { lineDiff } from "./lineDiff";
 import { Observable } from "./observable";
 import { threeWayMerge } from "./threeWayMerge";
-import { errorText, message, uid, type Attachment, type CommentThread, type NoteComments, type NoteContext, type TextAnchor } from "./types";
+import { errorText, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
+import { mentionedAgent, type RuntimeChoice } from "../runtime/runtimeSelection";
 export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
   onLive: (result: Pick<TurnResult, "segments" | "text">) => void;
@@ -18,14 +19,23 @@ export interface CommentRepository {
 }
 export interface NoteAccess {
   read(path: string): Promise<string>;
-  replace(path: string, expected: string, edit: ReturnType<typeof minimalEdit>): boolean;
+  update(path: string, transform: (current: string) => string): Promise<void>;
 }
 type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean };
-export const mentionsPi = (text: string): boolean => /(?:^|[^\p{L}\p{N}_@])@pi(?![\p{L}\p{N}_])/iu.test(text);
+export const mentionsPi = (text: string): boolean => mentionedAgent(text, ["pi"]) === "pi";
+function record(base: string, proposed: string, status: CommentEditRecord["status"], before = base, after = proposed): CommentEditRecord {
+  const diffLines = lineDiff(before, after);
+  return { base, proposed, status, autoMerged: false, reverted: false,
+    addedLines: diffLines.reduce((n, item) => n + (item.kind === "add" ? item.lines.length : 0), 0),
+    removedLines: diffLines.reduce((n, item) => n + (item.kind === "remove" ? item.lines.length : 0), 0),
+    diffLines: diffLines.map(item => item.kind === "equal" && item.lines.length > 5
+      ? { ...item, lines: [...item.lines.slice(0, 2), "…\n", ...item.lines.slice(-2)] } : item) };
+}
 export class Comments extends Observable {
   path?: string;
   selected?: string;
-  draft?: { anchor: TextAnchor; ask: boolean; key: string };
+  draft?: { anchor: TextAnchor; key: string };
+  private readonly edits = new Set<string>();
   readonly active = new Map<string, { note: NoteState; abort: AbortController }>();
   private readonly states = new Map<string, NoteState>();
   private readonly pending = new Map<NoteState, Promise<void>>();
@@ -41,16 +51,16 @@ export class Comments extends Observable {
   }
   contentsEdited(): void { this.publish(); }
   select(id?: string): void { this.selected = id; this.draft = undefined; this.publish(); }
-  startDraft(anchor: TextAnchor, ask: boolean): void { this.selected = undefined; this.draft = { anchor, ask, key: uid() }; this.publish(); }
+  startDraft(anchor: TextAnchor): void { this.selected = undefined; this.draft = { anchor, key: uid() }; this.publish(); }
   stop(id: string): void { this.active.get(id)?.abort.abort(); }
   dispose(): void { this.closed = true; for (const entry of this.active.values()) entry.abort.abort(); }
-  async send(text: string, attachments: Attachment[], id?: string): Promise<void> {
+  async send(text: string, attachments: Attachment[], id?: string, runtime?: RuntimeChoice): Promise<void> {
     const path = this.path;
     if (!path || this.closed || (!text.trim() && !attachments.length)) return;
     const draft = this.draft;
     const note = this.states.get(path);
     if (!note?.loaded || note.deleted) throw new Error("评论仍在加载，请稍后发送。");
-    if (id && this.active.has(id)) throw new Error("Pi 正在回复这条评论。");
+    if (id && (this.active.has(id) || this.edits.has(id))) throw new Error("Pi 正在回复这条评论。");
     let thread = id ? note.threads.find(item => item.id === id) : undefined;
     if (!thread) {
       if (!draft || id) throw new Error("原选区已关闭，请重新选择。");
@@ -60,14 +70,14 @@ export class Comments extends Observable {
     }
     thread.messages.push(message("user", text, attachments));
     this.publish();
-    const invoked = mentionsPi(text);
-    if (!invoked) { await this.saveThread(note, thread).catch(this.report); return; }
+    runtime ??= mentionsPi(text) ? { agent: "pi", model: "", thinking: "" } : undefined;
+    if (!runtime) { await this.saveThread(note).catch(this.report); return; }
     const abort = new AbortController();
     this.active.set(thread.id, { note, abort });
     this.publish();
     try {
-      await this.saveThread(note, thread).catch(this.report);
-      if (!note.deleted && !this.closed) await this.run(note, thread, abort);
+      await this.saveThread(note).catch(this.report);
+      if (!note.deleted && !this.closed) await this.run(note, thread, abort, runtime);
     } finally { this.active.delete(thread.id); this.publish(); }
   }
   async rename(oldPath: string, newPath: string): Promise<void> {
@@ -100,64 +110,124 @@ export class Comments extends Observable {
     const deleting = this.store.delete(path);
     if (this.path && matches(this.path)) await this.open(undefined);
     const stored = await deleting;
-    await Promise.all([...new Set([...removed, ...stored])].map(this.cleanup));
+    await Promise.all([...new Set([...removed, ...stored])].map(path => this.cleanup(path)));
   }
-  async disposition(id: string, action: "apply" | "overwrite" | "keep", reviewedText?: string, reviewedProposal?: CommentThread["proposal"]): Promise<void> {
-    const path = this.path;
-    const note = path ? this.states.get(path) : undefined;
+  async remove(id: string): Promise<void> {
+    const note = this.path ? this.states.get(this.path) : undefined;
     const thread = note?.threads.find(item => item.id === id);
-    const proposal = thread?.proposal;
-    if (!note || !thread || !proposal || !path || note.deleted) return;
-    if (reviewedProposal && proposal !== reviewedProposal) throw new Error("提案已被替换，请重新打开 Diff。");
-    if (this.active.has(id)) throw new Error("请等 Pi 回复完成后再审阅。");
-    if (action !== "keep") {
-      const current = await this.notes.read(path);
-      if (thread.proposal !== proposal || note.deleted || note.path !== path) throw new Error("笔记或提案已改变，请重新审阅。");
-      if (action === "overwrite" && reviewedText !== current) throw new Error("正文在审阅期间有更新，请重新打开 Diff。");
-      const result = threeWayMerge(proposal.base, current, proposal.proposed);
-      if (action === "apply" && result.kind === "conflict") throw new Error("正文有冲突，请打开 Diff 审阅。");
-      const next = action === "overwrite" ? proposal.proposed : result.kind === "clean" ? result.text : current;
-      if (next !== current && !this.notes.replace(path, current, minimalEdit(current, next))) {
-        throw new Error("请在编辑模式打开对应笔记后应用，以保留撤销。");
-      }
-      thread.anchor = anchorAfterAgentEdit(thread.anchor, current, next);
-    }
-    thread.proposal = undefined;
+    if (!note || !thread || note.deleted) return;
+    this.stop(id);
+    note.threads = note.threads.filter(item => item !== thread);
+    if (this.selected === id) this.selected = undefined;
     this.publish();
-    await this.saveThread(note, thread);
+    await this.saveThread(note);
+    const files = new Set(thread.messages.flatMap(item => item.attachments?.map(file => file.path) ?? []));
+    await Promise.all([...files].map(path => this.cleanup(path)));
+  }
+  async resolveEdit(id: string, messageId: string, action: "retry" | "overwrite" | "keep" | "undo", reviewedText?: string): Promise<void> {
+    const note = this.path ? this.states.get(this.path) : undefined;
+    const thread = note?.threads.find(item => item.id === id);
+    const reply = thread?.messages.find(item => item.id === messageId);
+    const edit = reply?.editRecord;
+    if (!note || !thread || !reply || !edit || !this.live(note, thread)) return;
+    if (action === "undo" ? edit.status !== "applied" || edit.reverted || (edit.beforeApply ?? edit.base) === edit.appliedText : edit.status !== "conflict") return;
+    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行。");
+    this.edits.add(id);
+    try {
+      if (action === "keep") edit.status = "kept";
+      else if (action === "undo") {
+        const before = edit.beforeApply ?? edit.base, applied = edit.appliedText;
+        if (before == null || applied == null) return;
+        const path = note.path;
+        let restored: TextAnchor | undefined;
+        await this.notes.update(path, current => {
+          if (!this.live(note, thread) || note.path !== path) return current;
+          const inverse = threeWayMerge(applied, current, before);
+          if (inverse.kind === "conflict") throw new Error("这段正文后来又改过，未撤销。");
+          const original = edit.anchorBefore ?? thread.anchor;
+          // Keep the previous anchor identity, including earlier AI edits on this thread.
+          restored = original;
+          return inverse.text;
+        });
+        if (!restored || !this.live(note, thread)) return;
+        thread.anchor = restored;
+        edit.reverted = true;
+      } else {
+        if (edit.proposed == null) return;
+        const next = await this.apply(note, thread, edit.base, edit.proposed, undefined, action === "overwrite" ? reviewedText : undefined, action === "overwrite");
+        if (!next) return;
+        if (next.status === "conflict") throw new Error("正文仍有冲突，未覆盖当前内容。");
+        reply.editRecord = next;
+      }
+      this.publish();
+      await this.saveThread(note);
+    } finally { this.edits.delete(id); }
+  }
+  private live(note: NoteState, thread: CommentThread): boolean {
+    return !this.closed && !note.deleted && note.threads.includes(thread);
+  }
+  private async apply(note: NoteState, thread: CommentThread, base: string, proposed: string, signal?: AbortSignal,
+    reviewedText?: string, overwrite = false): Promise<CommentEditRecord | undefined> {
+    // The transform runs inside the editor or Vault.process, on the latest text at write time.
+    const path = note.path;
+    let decision: { current: string; next: string; merged: boolean } | undefined;
+    let conflict = false;
+    await this.notes.update(path, current => {
+      if (!this.live(note, thread) || signal?.aborted || note.path !== path) return current;
+      if (overwrite && reviewedText !== current) throw new Error("正文在查看之后有更新，请确认最新内容后再试。");
+      const result = threeWayMerge(base, current, proposed);
+      if (!overwrite && result.kind === "conflict") { conflict = true; return current; }
+      const next = overwrite ? proposed : result.kind === "clean" ? result.text : current;
+      decision = { current, next, merged: !overwrite && result.kind === "clean" && result.autoMerged };
+      return next;
+    });
+    if (!this.live(note, thread)) return;
+    if (conflict) return record(base, proposed, "conflict");
+    if (!decision) return;
+    const { current, next, merged } = decision;
+    const anchorBefore = thread.anchor;
+    thread.anchor = anchorAfterAgentEdit(anchorBefore, current, next);
+    return { ...record(base, proposed, "applied", current, next), proposed: undefined, beforeApply: current === base ? undefined : current, appliedText: next, autoMerged: merged, anchorBefore };
   }
   read(path: string): Promise<string> { return this.notes.read(path); }
-  private async run(note: NoteState, thread: CommentThread, abort: AbortController): Promise<void> {
+  private async run(note: NoteState, thread: CommentThread, abort: AbortController, runtime: RuntimeChoice): Promise<void> {
     const user = thread.messages.at(-1)!;
     const reply = message("assistant", "");
+    reply.agent = runtime.agent;
     thread.messages.push(reply);
     this.publish();
     try {
       const path = note.path;
       const base = await this.notes.read(path);
+      if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       const result = await this.execute({
         note: { path, title: path.split("/").at(-1)?.replace(/\.md$/i, "") ?? path }, base,
-        thread: { ...structuredClone(thread), messages: structuredClone(thread.messages.slice(0, -1)) },
-        request: { prompt: user.text || "请查看附件。", sessionId: thread.runtimeSession, signal: abort.signal,
+        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).map(item => ({
+          id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, attachments: item.attachments
+        })) },
+        request: { prompt: user.text || "请查看附件。", sessionId: (thread.runtimeAgent ?? "pi") === runtime.agent ? thread.runtimeSession : undefined, signal: abort.signal, runtime,
           images: user.attachments?.map(item => item.path) ?? [], instructions: "" },
-        onLive: update => { Object.assign(reply, update); this.publish(); }
+        onLive: update => { if (this.live(note, thread)) { Object.assign(reply, update); this.publish(); } }
       });
-      if (note.deleted) return;
+      if (!this.live(note, thread)) return;
       thread.runtimeSession = result.sessionId;
-      if (result.proposed != null && result.proposed !== base && result.status === "done") thread.proposal = { base, proposed: result.proposed };
-      Object.assign(reply, { text: result.text, status: result.status, segments: result.segments, error: result.error });
+      thread.runtimeAgent = runtime.agent;
+      Object.assign(reply, { text: result.text, status: abort.signal.aborted ? "stopped" : result.status, segments: result.segments, error: result.error, durationMs: Date.now() - reply.at });
+      if (result.proposed != null && result.proposed !== base && reply.status === "done") {
+        try { reply.editRecord = await this.apply(note, thread, base, result.proposed, abort.signal); }
+        catch (error) { reply.editRecord = record(base, result.proposed, "conflict"); reply.error = errorText(error); }
+      }
     } catch (failure) {
       reply.status = abort.signal.aborted ? "stopped" : "error";
       if (reply.status === "error") reply.error = errorText(failure);
     }
-    if (!note.deleted) await this.saveThread(note, thread);
+    if (this.live(note, thread)) await this.saveThread(note);
   }
-  private saveThread(note: NoteState, thread: CommentThread): Promise<void> {
+  private saveThread(note: NoteState): Promise<void> {
     if (note.deleted) return Promise.resolve();
-    return this.store.save(note.path, note.threads.map(item => {
-      if (item.id === thread.id && item.messages.at(-1)?.status) return item;
-      return { ...item, messages: item.messages.filter(entry => entry.role === "user" || entry.status) };
-    }));
+    return this.store.save(note.path, note.threads.map(item => ({
+      ...item, messages: item.messages.filter(entry => entry.role === "user" || entry.status)
+    })));
   }
   private async load(path: string): Promise<void> {
     let state = this.states.get(path);
@@ -168,7 +238,16 @@ export class Comments extends Observable {
     const snapshot = state;
     const loading = (async () => {
       const saved = await this.store.get(path);
-      if (!snapshot.deleted) { snapshot.threads = saved?.threads ?? []; snapshot.loaded = true; }
+      if (!snapshot.deleted) {
+        snapshot.threads = saved?.threads ?? [];
+        for (const thread of snapshot.threads) {
+          if (!thread.proposal) continue;
+          const reply = [...thread.messages].reverse().find(item => item.role === "assistant");
+          if (reply) reply.editRecord ??= record(thread.proposal.base, thread.proposal.proposed, "conflict");
+          delete thread.proposal;
+        }
+        snapshot.loaded = true;
+      }
     })().finally(() => this.pending.delete(snapshot));
     this.pending.set(snapshot, loading);
     return loading;

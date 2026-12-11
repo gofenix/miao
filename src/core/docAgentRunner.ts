@@ -9,7 +9,7 @@ const instructions = [
   "Work only in the current scratch directory. before.md is the immutable source; target.md is the editable copy.",
   "Read context.json for note information, the anchored range and comment discussion.",
   "If asked to edit, edit target.md only and keep all unrelated content unchanged. Otherwise leave it untouched.",
-  "Do not edit a vault or other files. The user will review target.md before any changes are applied."
+  "Do not edit a vault or other files. Successful edits to target.md are applied automatically if they do not conflict with concurrent edits."
 ].join(" ");
 export function docAgentRunner(
   execute: (cwd: string, request: TurnRequest, observer: RuntimeObserver) => Promise<void>,
