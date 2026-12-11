@@ -13,15 +13,15 @@
 .miao-float *, .miao-docked-view *, .miao-editor-layer *, .miao-diff-review * { box-sizing: border-box; }
 .miao-float { position: absolute; pointer-events: auto; }
 .miao-float-expanded {
-  right: 20px; bottom: 20px; width: 440px; height: 510px; max-width: calc(100% - 16px); max-height: calc(100% - 16px);
+  right: 20px; bottom: 36px; width: 440px; height: 510px; max-width: calc(100% - 16px); max-height: calc(100% - 44px);
   border: 1px solid var(--miao-border); border-radius: 15px; background: var(--miao-panel);
   box-shadow: 0 14px 48px var(--miao-shadow), 0 2px 6px var(--miao-shadow);
 }
 .miao-float-expanded .miao-chat { border-radius: inherit; }
 .miao-float-expanded .miao-chat-header { cursor: grab; touch-action: none; }
 .miao-float-expanded .miao-chat-header:active { cursor: grabbing; }
-.miao-float-minimized { right: 20px; bottom: 19px; }
-.miao-float-collapsed { left: 50%; transform: translateX(-50%); bottom: 16px; width: min(560px, calc(100% - 30px)); }
+.miao-float-minimized { right: 20px; bottom: 36px; }
+.miao-float-collapsed { left: 50%; transform: translateX(-50%); bottom: 36px; width: min(560px, calc(100% - 30px)); }
 .miao-float button, .miao-docked-view button, .miao-editor-layer button, .miao-diff-review button {
   font: inherit; cursor: pointer; box-shadow: none; margin: 0;
 }
@@ -51,6 +51,8 @@
 @media (prefers-reduced-motion: reduce) { .miao-pulse { animation: none; } }
 .miao-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--miao-panel); }
 .miao-docked-view { padding: 0 !important; height: 100%; }
+.miao-docked-view .miao-chat-footer { padding-bottom: 36px; }
+.miao-docked-view .miao-comment-list { padding-bottom: 36px; }
 .miao-chat-header, .miao-comments-panel > header, .miao-diff-review > header {
   display: flex; align-items: center; gap: 7px; padding: 11px 12px; border-bottom: 1px solid var(--miao-border);
 }
@@ -149,7 +151,8 @@
 .miao-anchor-status.updatedByAgent { color: var(--color-green, var(--miao-accent)); }
 .miao-anchor-status.orphaned, .miao-anchor-status.ambiguous { color: var(--color-orange, var(--text-muted)); }
 .miao-comment-card blockquote { margin: 10px; border-inline-start: 2px solid var(--miao-accent); color: var(--text-muted); padding-inline-start: 8px; max-height: 65px; overflow: auto; white-space: pre-wrap; }
-.miao-comment-messages { display: grid; gap: 7px; padding: 8px; max-height: 240px; overflow: auto; }
+.miao-comment-messages { display: grid; gap: 7px; padding: 8px; max-height: 280px; overflow: auto; }
+.miao-comments-panel .miao-comment-messages { max-height: 360px; }
 .miao-comment-message + .miao-comment-message { border-top: 1px solid var(--miao-border); padding-top: 6px; }
 .miao-comment-footer { padding: 0 7px 7px; }
 .miao-comment-footer > .miao-secondary { margin-block-end: 5px; }
@@ -172,6 +175,7 @@
 }
 .miao-anchor-selected, .miao-anchor-draft { background: color-mix(in srgb, var(--interactive-accent) 28%, transparent); }
 .miao-anchor-draft { outline: 1px dashed var(--interactive-accent); }
+.cm-editor:has(> .miao-editor-layer) { position: relative; }
 .cm-editor.miao-editor-wide > .cm-scroller { padding-inline-end: min(30%, 300px); }
 .miao-editor-layer { position: absolute; inset: 0; z-index: 7; pointer-events: none; overflow: clip; }
 .miao-floating-comment {
@@ -192,9 +196,8 @@
   background: transparent; color: var(--text-normal); white-space: nowrap; font-size: 11px;
 }
 .miao-selection-toolbar button:hover { background: var(--miao-tint); color: var(--miao-accent); }
-.miao-diff-modal { width: min(1000px, 92vw); }
-.miao-diff-modal .modal-content { padding: 0; }
-.miao-diff-modal > .modal-close-button { display: none; }
+.miao-diff-modal { width: min(1000px, 92vw); padding: 0; }
+.miao-diff-modal .modal-content { padding: 0; margin: 0; }
 .miao-diff-review { background: var(--miao-panel); border-radius: 12px; overflow: hidden; }
 .miao-diff-review header { padding: 13px; }
 .miao-diff-review > footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding: 10px 13px; border-top: 1px solid var(--miao-border); }

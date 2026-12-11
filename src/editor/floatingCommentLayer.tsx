@@ -37,7 +37,8 @@ class FloatingCommentLayer {
   private readonly observer: ResizeObserver;
   private readonly off: () => void;
   private frame?: number;
-  private toolbarRange?: Range;
+  private selecting = false;
+  private dismissedSelection?: string;
   private lastMarks = "";
   private destroyed = false;
   private wide = false;
@@ -53,13 +54,18 @@ class FloatingCommentLayer {
     this.observer = new ResizeObserver(this.schedule);
     this.observer.observe(view.dom);
     view.scrollDOM.addEventListener("scroll", this.schedule, { passive: true });
-    view.dom.addEventListener("mouseup", this.mouseUp);
+    view.contentDOM.addEventListener("mousedown", this.mouseDown);
+    this.win.addEventListener("mouseup", this.mouseUp);
     view.dom.addEventListener("click", this.clickMark);
     view.dom.addEventListener("keydown", this.escapeToolbar);
     this.schedule();
   }
   update(update: ViewUpdate): void {
-    if (update.docChanged || update.selectionSet) this.toolbarRange = undefined;
+    if (update.docChanged) this.dismissedSelection = undefined;
+    else if (update.selectionSet) {
+      const { from, to } = update.state.selection.main;
+      if (this.dismissedSelection !== from + ":" + to) this.dismissedSelection = undefined;
+    }
     if (update.docChanged || update.viewportChanged || update.geometryChanged || update.selectionSet || update.focusChanged) this.schedule();
   }
   destroy(): void {
@@ -68,7 +74,8 @@ class FloatingCommentLayer {
     this.observer.disconnect();
     this.off();
     this.view.scrollDOM.removeEventListener("scroll", this.schedule);
-    this.view.dom.removeEventListener("mouseup", this.mouseUp);
+    this.view.contentDOM.removeEventListener("mousedown", this.mouseDown);
+    this.win.removeEventListener("mouseup", this.mouseUp);
     this.view.dom.removeEventListener("click", this.clickMark);
     this.view.dom.removeEventListener("keydown", this.escapeToolbar);
     this.view.dom.classList.remove("miao-editor-wide");
@@ -80,12 +87,20 @@ class FloatingCommentLayer {
     return !!path && path === this.bridge.ui().comments.path;
   }
   private escapeToolbar = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && this.toolbarRange) { this.toolbarRange = undefined; this.schedule(); }
+    const { from, to } = this.view.state.selection.main;
+    if (event.key === "Escape" && from < to && this.dismissedSelection !== from + ":" + to) {
+      this.dismissedSelection = from + ":" + to;
+      this.schedule();
+    }
+  };
+  private mouseDown = (event: MouseEvent) => {
+    if (event.button !== 0 || !this.active()) return;
+    this.selecting = true;
+    this.schedule();
   };
   private mouseUp = (event: MouseEvent) => {
-    if (event.button !== 0 || !this.active() || !this.view.contentDOM.contains(event.target as Node)) return;
-    const { from, to } = this.view.state.selection.main;
-    this.toolbarRange = from < to ? { from, to } : undefined;
+    if (event.button !== 0 || !this.selecting) return;
+    this.selecting = false;
     this.schedule();
   };
   private clickMark = (event: MouseEvent) => {
@@ -102,7 +117,7 @@ class FloatingCommentLayer {
   private begin = (range: Range, ask: boolean) => {
     const anchor = makeAnchor(this.view.state.doc.toString(), range);
     if (anchor) this.bridge.ui().comments.startDraft(anchor, ask);
-    this.toolbarRange = undefined;
+    this.dismissedSelection = range.from + ":" + range.to;
     if (!this.wide) this.bridge.showSidebar();
     this.schedule();
   };
@@ -156,16 +171,18 @@ class FloatingCommentLayer {
       view.dispatch({ effects: updateAnchors.of(decorations) });
     }
     let toolbar: ToolbarPosition | undefined;
-    if (active && this.toolbarRange) {
-      const rect = view.coordsAtPos(this.toolbarRange.from);
+    const sel = view.state.selection.main;
+    const selKey = sel.from + ":" + sel.to;
+    if (active && view.hasFocus && !draft && !this.selecting && sel.from < sel.to && this.dismissedSelection !== selKey) {
+      const rect = view.coordsAtPos(sel.from);
       if (rect && rect.bottom > scroller.top && rect.top < scroller.bottom) {
-        toolbar = { range: this.toolbarRange, top: Math.max(min, rect.top - bounds.top - 38),
+        toolbar = { range: { from: sel.from, to: sel.to }, top: Math.max(min, rect.top - bounds.top - 38),
           left: Math.max(6, Math.min(bounds.width - 190, rect.left - bounds.left)) };
       }
     }
     const nodes: JSX.Element[] = [];
     if (wide) {
-      const heightLimit = Math.max(0, Math.min(360, max - min));
+      const heightLimit = Math.max(0, Math.min(420, max - min));
       const recorded = new Map([...this.el.querySelectorAll<HTMLElement>("[data-miao-placement]")].map(el => [el.dataset.miaoPlacement, el.offsetHeight]));
       const positions = layoutCards(visible.map(item => ({ ...item, height: Math.min(heightLimit, recorded.get(item.id) || 104) })), min, max);
       const map = new Map(positions.map(pos => [pos.id, pos.top]));

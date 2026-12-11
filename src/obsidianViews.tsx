@@ -34,7 +34,7 @@ export class DiffReviewModal extends Modal {
     private readonly action: (choice: "apply" | "overwrite" | "keep") => Promise<void>, private readonly report: (error: unknown) => void) { super(app); }
   override onOpen(): void {
     this.modalEl.classList.add("miao-diff-modal");
-    render(<DiffReview thread={this.thread} source={this.source} close={() => this.close()}
+    render(<DiffReview thread={this.thread} source={this.source} close={() => this.close()} showClose={false}
       action={choice => void this.action(choice).then(() => this.close(), this.report)}
       copy={value => void this.contentEl.ownerDocument.defaultView?.navigator.clipboard.writeText(value).catch(this.report)} />, this.contentEl);
   }
