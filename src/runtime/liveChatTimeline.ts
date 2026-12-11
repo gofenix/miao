@@ -13,7 +13,7 @@ export class LiveChatTimeline {
       if (tail?.type === event.type) tail.text += event.delta;
       else this.segments.push({ type: event.type, text: event.delta });
     } else if (event.type === "tool-start") {
-      const step = { id: event.id, name: event.name, input: event.summary };
+      const step = { id: event.id, name: event.name, input: event.summary, ...(event.target ? { target: event.target } : {}) };
       if (tail?.type === "tools") tail.steps.push(step);
       else this.segments.push({ type: "tools", steps: [step] });
       this.steps.set(event.id, step);

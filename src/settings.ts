@@ -1,17 +1,20 @@
 import { App, PluginSettingTab, Setting, type Plugin } from "obsidian";
 import type { FoundRuntime } from "./runtime/runtimeDiscovery";
+import type { AgentKind } from "./runtime/runtimeSelection";
 import { errorText } from "./core/types";
 export type Settings = {
-  piPath: string; model: string; thinking: string; restrictTools: boolean; defaultShape: "expanded" | "docked"; floatingThreshold: number;
+  piPath: string; agent: AgentKind; commentToAgent: boolean; model: string; thinking: string; restrictTools: boolean; defaultShape: "expanded" | "docked"; floatingThreshold: number;
 };
 export const DEFAULT_SETTINGS: Settings = {
-  piPath: "", model: "", thinking: "", restrictTools: false, defaultShape: "expanded", floatingThreshold: 960
+  piPath: "", agent: "pi", commentToAgent: true, model: "", thinking: "", restrictTools: false, defaultShape: "expanded", floatingThreshold: 960
 };
 export function normalizeSettings(data: unknown): Settings {
   if (!data || typeof data !== "object") return { ...DEFAULT_SETTINGS };
   const settings = data as Partial<Settings>;
   return {
     piPath: typeof settings.piPath === "string" ? settings.piPath : "",
+    agent: settings.agent === "claude" || settings.agent === "codex" ? settings.agent : "pi",
+    commentToAgent: settings.commentToAgent !== false,
     model: typeof settings.model === "string" ? settings.model : "",
     thinking: typeof settings.thinking === "string" ? settings.thinking : "",
     restrictTools: settings.restrictTools === true,
@@ -42,13 +45,6 @@ export class MiaoSettingsTab extends PluginSettingTab {
       } catch (failure) { status.setDesc(errorText(failure)); }
       finally { button.setDisabled(false); }
     }));
-    new Setting(containerEl).setName("模型").setDesc("留空使用 Pi 的模型配置。").addText(text =>
-      text.setPlaceholder("provider/model").setValue(current.model).onChange(value => { current.model = value.trim(); this.change(); }));
-    new Setting(containerEl).setName("Thinking Effort").setDesc("模型需要支持所选档位。").addDropdown(dropdown => {
-      dropdown.addOption("", "Pi 默认");
-      for (const effort of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) dropdown.addOption(effort, effort);
-      dropdown.setValue(current.thinking).onChange(value => { current.thinking = value; this.change(); });
-    });
     new Setting(containerEl).setName("限制 Pi 工具").setDesc("仅保留 read / edit / write / grep / find / ls，禁用 MCP。这不是操作系统沙箱。")
       .addToggle(toggle => toggle.setValue(current.restrictTools).onChange(value => { current.restrictTools = value; this.change(); }));
     new Setting(containerEl).setName("默认对话形态").setDesc("下次打开 Obsidian 时使用。").addDropdown(dropdown =>

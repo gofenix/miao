@@ -26,6 +26,7 @@ export type EditorBridge = {
   path: (view: EditorView) => string | undefined;
   wideThreshold: () => number;
   showSidebar: () => void;
+  avoidChat: () => void;
 };
 export function commentEditorExtension(bridge: EditorBridge): Extension {
   return [marks, ViewPlugin.define(view => new FloatingCommentLayer(view, bridge))];
@@ -112,13 +113,15 @@ class FloatingCommentLayer {
   };
   private select = (id: string) => {
     this.bridge.ui().comments.select(id);
-    if (!this.wide) this.bridge.showSidebar();
+    if (this.wide) this.bridge.avoidChat();
+    else this.bridge.showSidebar();
   };
-  private begin = (range: Range, ask: boolean) => {
+  private begin = (range: Range) => {
     const anchor = makeAnchor(this.view.state.doc.toString(), range);
-    if (anchor) this.bridge.ui().comments.startDraft(anchor, ask);
+    if (anchor) this.bridge.ui().comments.startDraft(anchor);
     this.dismissedSelection = range.from + ":" + range.to;
-    if (!this.wide) this.bridge.showSidebar();
+    if (this.view.dom.clientWidth >= this.bridge.wideThreshold()) this.bridge.avoidChat();
+    else this.bridge.showSidebar();
     this.schedule();
   };
   private schedule = () => {
@@ -176,8 +179,12 @@ class FloatingCommentLayer {
     if (active && view.hasFocus && !draft && !this.selecting && sel.from < sel.to && this.dismissedSelection !== selKey) {
       const rect = view.coordsAtPos(sel.from);
       if (rect && rect.bottom > scroller.top && rect.top < scroller.bottom) {
-        toolbar = { range: { from: sel.from, to: sel.to }, top: Math.max(min, rect.top - bounds.top - 38),
-          left: Math.max(6, Math.min(bounds.width - 190, rect.left - bounds.left)) };
+        const above = rect.top - bounds.top - 34;
+        const end = view.coordsAtPos(sel.to) ?? rect;
+        const below = end.bottom - bounds.top + 4;
+        const top = above >= min ? above : below + 28 <= max ? below : min;
+        toolbar = { range: { from: sel.from, to: sel.to }, top,
+          left: Math.max(6, Math.min(bounds.width - 80, rect.left - bounds.left)) };
       }
     }
     const nodes: JSX.Element[] = [];
@@ -191,7 +198,7 @@ class FloatingCommentLayer {
         const top = map.get(item.id);
         nodes.push(<div class="miao-floating-comment" data-miao-placement={item.id} key={item.id} aria-hidden={top == null}
           inert={top == null} style={{ top: top ?? -500, maxHeight: heightLimit, visibility: top == null ? "hidden" : "visible" }}>
-          {item.thread ? <CommentCard ui={ui} thread={item.thread} source={text} compact /> : <DraftCard ui={ui} />}
+          {item.thread ? <CommentCard ui={ui} thread={item.thread} source={text} compact onActivate={this.bridge.avoidChat} /> : <DraftCard ui={ui} />}
         </div>);
       }
     } else {

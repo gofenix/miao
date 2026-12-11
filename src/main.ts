@@ -1,5 +1,7 @@
+import path from "node:path";
+import { realpath } from "node:fs/promises";
 import {
-  editorInfoField, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile, normalizePath, type Editor, type TAbstractFile
+  Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile, normalizePath, type Editor, type TAbstractFile
 } from "obsidian";
 import { commentEditorExtension } from "./editor/floatingCommentLayer";
 import { Comments } from "./core/comments";
@@ -8,14 +10,18 @@ import { ChatStore } from "./core/chatStore";
 import { CommentStore } from "./core/commentStore";
 import { VaultChat } from "./core/vaultChatRunner";
 import { docAgentRunner } from "./core/docAgentRunner";
+import { updateMarkdownNote } from "./editor/noteWrite";
+import type { VaultUndoAccess } from "./core/vaultUndo";
 import { makeAnchor } from "./core/anchorEngine";
 import { errorText, type FileChange, type NoteContext, type Shape } from "./core/types";
 import { PiAdapter } from "./runtime/piAdapter";
+import { PiRuntimeCatalog } from "./runtime/runtimeCatalog";
+import { RuntimeSelection, type AgentKind } from "./runtime/runtimeSelection";
 import { RuntimeDiscovery, type FoundRuntime } from "./runtime/runtimeDiscovery";
 import type { TurnRequest } from "./runtime/runTurn";
-import type { RuntimeObserver } from "./runtime/types";
+import type { RuntimeConnection, RuntimeObserver } from "./runtime/types";
 import { MiaoSettingsTab, normalizeSettings } from "./settings";
-import { COMMENT_VIEW, CHAT_VIEW, CommentSidebarView, DiffReviewModal, VaultChatView, mountFloatingChat, unmount } from "./obsidianViews";
+import { COMMENT_VIEW, CHAT_VIEW, CommentSidebarView, VaultChatView, mountFloatingChat, unmount } from "./obsidianViews";
 import { Draft, type PiState, type UIActions } from "./ui/shared";
 import type { ChatProps } from "./ui/chat";
 import type { CommentUI } from "./ui/comments";
@@ -24,7 +30,18 @@ export default class MiaoObsidian extends Plugin {
   private preferences = normalizeSettings(undefined);
   private readonly saves = new Serial();
   private readonly discovery = new RuntimeDiscovery();
-  private readonly runtime = new PiAdapter();
+  private readonly piCatalog = new PiRuntimeCatalog();
+  private readonly runtimes: Partial<Record<AgentKind, { adapter: RuntimeConnection; find: () => Promise<FoundRuntime>; catalog: (refresh: boolean) => ReturnType<PiRuntimeCatalog["load"]> }>> = {
+    pi: {
+      adapter: new PiAdapter(),
+      find: () => this.discovery.detect(this.preferences.piPath),
+      catalog: async refresh => {
+        const found = await this.discovery.detect(this.preferences.piPath);
+        return this.piCatalog.load(found.binary, { env: found.env, refresh });
+      }
+    }
+  };
+  private runtimeSelection!: RuntimeSelection;
   private storage!: PluginStorage;
   private adapter!: FileSystemAdapter;
   private chat!: VaultChat;
@@ -44,11 +61,30 @@ export default class MiaoObsidian extends Plugin {
   private detectedPath?: string;
   private dockRequest?: Promise<void>;
   private sidebarRequest?: Promise<void>;
-  private readonly modals = new Set<DiffReviewModal>();
   private readonly report = (error: unknown) => { if (!this.disposed) new Notice("MiaoObsidian · " + errorText(error), 7500); };
   private readonly actions: UIActions = {
     attach: file => this.storage.attach(file),
     remove: path => this.storage.removeAttachment(path),
+    preview: relative => this.adapter.getResourcePath(this.storage.path(relative)),
+    markdown: (text, el, sourcePath) => {
+      const component = new Component();
+      component.load();
+      let mounted = true;
+      void MarkdownRenderer.render(this.app, text, el, sourcePath, component).catch(() => {
+        if (mounted) el.textContent = text;
+      });
+      const open = (event: MouseEvent) => {
+        const target = (event.target as Element).closest?.("a.internal-link");
+        const href = target?.getAttribute("data-href");
+        if (!href) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void this.app.workspace.openLinkText(href, sourcePath, event.metaKey || event.ctrlKey).catch(this.report);
+      };
+      el.addEventListener("click", open);
+      return () => { mounted = false; el.removeEventListener("click", open); component.unload(); };
+    },
+    openLink: (link, source) => void this.app.workspace.openLinkText(link, source).catch(this.report),
     report: this.report
   };
   override async onload(): Promise<void> {
@@ -57,19 +93,16 @@ export default class MiaoObsidian extends Plugin {
     this.adapter = adapter;
     this.preferences = normalizeSettings(await this.loadData());
     this.shape = this.preferences.defaultShape;
+    this.runtimeSelection = new RuntimeSelection(Object.fromEntries(
+      Object.entries(this.runtimes).map(([kind, runtime]) => [kind, runtime.catalog])
+    ), this.preferences, choice => { Object.assign(this.preferences, choice); this.settingsChanged(); });
     this.storage = new PluginStorage(adapter, normalizePath(this.app.vault.configDir + "/plugins/" + this.manifest.id));
     await this.storage.init();
     this.chat = new VaultChat(new ChatStore(this.storage), (request, observer) => this.execute(this.adapter.getBasePath(), request, observer),
-      this.actions.remove, this.report);
+      this.actions.remove, this.report, this.vaultUndoAccess());
     this.comments = new Comments(new CommentStore(this.storage), {
       read: path => this.readNote(path),
-      replace: (path, expected, edit) => {
-        const editor = this.findEditor(path);
-        if (!editor || editor.getValue() !== expected) return false;
-        editor.replaceRange(edit.text, editor.offsetToPos(edit.from), editor.offsetToPos(edit.to), "miao-apply-proposal");
-        this.comments.contentsEdited();
-        return true;
-      }
+      update: (path, transform) => this.updateNote(path, transform)
     }, docAgentRunner((cwd, request, observer) => this.execute(cwd, request, observer), path => this.attachmentPath(path)),
     this.actions.remove, this.report);
     this.register(this.comments.subscribe(() => {
@@ -85,7 +118,8 @@ export default class MiaoObsidian extends Plugin {
       ui: this.commentProps,
       path: view => view.state.field(editorInfoField, false)?.file?.path,
       wideThreshold: () => this.preferences.floatingThreshold,
-      showSidebar: () => this.showComments()
+      showSidebar: () => this.showComments(),
+      avoidChat: () => this.avoidFloatingChat()
     }));
     this.addSettingTab(new MiaoSettingsTab(this.app, this, this.preferences, this.settingsChanged, () => this.detect(true)));
     this.addRibbonIcon("messages-square", "Vault Agent", () => this.toggleChat());
@@ -97,8 +131,7 @@ export default class MiaoObsidian extends Plugin {
       this.chat.newChat(); void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);
     } });
     this.addCommand({ id: "show-note-comments", name: "打开当前笔记评论", callback: () => this.showComments() });
-    this.addCommand({ id: "comment-on-selection", name: "评论当前选区", editorCallback: editor => this.commentOnSelection(editor, false) });
-    this.addCommand({ id: "ask-pi-on-selection", name: "问 Pi · 当前选区", editorCallback: editor => this.commentOnSelection(editor, true) });
+    this.addCommand({ id: "comment-on-selection", name: "评论当前选区", editorCallback: (editor, view) => this.commentOnSelection(editor, view instanceof MarkdownView ? view : undefined) });
     const workspace = this.app.workspace, vault = this.app.vault;
     this.registerEvent(workspace.on("file-open", file => this.syncFile(file ?? workspace.getActiveFile())));
     this.registerEvent(workspace.on("active-leaf-change", leaf => {
@@ -134,14 +167,15 @@ export default class MiaoObsidian extends Plugin {
     });
     void this.chat.init().catch(this.report);
     void this.detect().catch(() => {});
+    void this.runtimeSelection.load();
   }
   override onunload(): void {
     this.disposed = true;
     this.chat?.dispose();
     this.comments?.dispose();
-    this.runtime.stopAll();
+    for (const runtime of Object.values(this.runtimes)) runtime.adapter.stopAll();
+    this.piCatalog.dispose();
     this.discovery.dispose();
-    for (const modal of this.modals) modal.close();
     if (this.float) { unmount(this.float); this.float.remove(); }
     for (const type of [CHAT_VIEW, COMMENT_VIEW]) this.app.workspace.detachLeavesOfType(type);
     this.dockerDraft.dispose(this.actions);
@@ -150,8 +184,11 @@ export default class MiaoObsidian extends Plugin {
   private settingsChanged = () => {
     const data = { ...this.preferences };
     void this.saves.run(() => this.saveData(data)).catch(this.report);
-    if (this.detectedPath !== this.preferences.piPath) void this.detect().catch(() => {});
-    this.comments.contentsEdited();
+    if (this.detectedPath !== this.preferences.piPath) {
+      void this.detect().catch(() => {});
+      void this.runtimeSelection.load(true, "pi");
+    }
+    this.refresh();
   };
   private async detect(refresh = false): Promise<FoundRuntime> {
     const token = ++this.detection;
@@ -168,10 +205,13 @@ export default class MiaoObsidian extends Plugin {
   }
   private async execute(cwd: string, request: TurnRequest, observer: RuntimeObserver): Promise<void> {
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
-    const found = await this.discovery.detect(this.preferences.piPath);
+    const selection = request.runtime ?? this.runtimeSelection.value;
+    const runtime = this.runtimes[selection.agent];
+    if (!runtime) throw new Error("所选 Harness 尚未注册。");
+    const found = await runtime.find();
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const images = request.images.map(image => image.startsWith("attachments/") ? this.attachmentPath(image) : image);
-    await this.runtime.run({ ...request, ...found, cwd, images, model: this.preferences.model, thinking: this.preferences.thinking,
+    await runtime.adapter.run({ ...request, ...found, cwd, images, model: selection.model, thinking: selection.thinking,
       restrictTools: this.preferences.restrictTools, sessionDir: this.adapter.getFullPath(this.storage.path("pi-sessions")) }, observer);
   }
   private attachmentPath(relative: string): string {
@@ -201,7 +241,83 @@ export default class MiaoObsidian extends Plugin {
     if (editor) return editor.getValue();
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) throw new Error("笔记不再存在。");
-    return this.app.vault.cachedRead(file);
+    return this.app.vault.read(file);
+  }
+  private async updateNote(path: string, transform: (text: string) => string): Promise<void> {
+    await updateMarkdownNote(() => this.findEditor(path), fn => {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) throw new Error("笔记不再存在。");
+      return this.app.vault.process(file, current => {
+        if (file.path !== path) throw new Error("笔记已移动，请重试。");
+        return fn(current);
+      });
+    }, transform);
+    this.comments.contentsEdited();
+  }
+  private vaultUndoAccess(): VaultUndoAccess {
+    const root = this.adapter.getBasePath();
+    const canonicalRoot = realpath(root);
+    const safe = async (relative: string) => {
+      const root = await canonicalRoot;
+      const joined = path.resolve(root, relative);
+      if (!path.relative(root, joined) || path.relative(root, joined).startsWith(".." + path.sep) || relative.split("/").some(part => part.startsWith(".")) ||
+        (await realpath(joined)) !== joined) throw new Error("不可撤销链接文件。");
+    };
+    return {
+      update: async (name, transform) => {
+        await safe(name);
+        const disk = await this.adapter.read(name);
+        await this.updateNote(name, current => {
+          if (this.findEditor(name) && current !== disk) throw new Error("编辑器和磁盘版本尚未同步，请保存或刷新后重试。");
+          return transform(current);
+        });
+      },
+      resolveTarget: value => {
+        const name = path.relative(root, path.resolve(root, value.replace(/^@/, ""))).split(path.sep).join("/");
+        return /\.md$/i.test(name) && !name.split("/").some(part => part.startsWith(".")) &&
+          !name.startsWith(this.app.vault.configDir + "/") && !path.isAbsolute(name) ? name : undefined;
+      },
+      snapshot: async () => {
+        const files = this.app.vault.getMarkdownFiles();
+        const baseline = new Map<string, string | undefined>(files.map(file => [file.path, undefined]));
+        let budget = 32 * 1024 * 1024;
+        const eligible = files.filter(file => {
+          if (file.stat.size > 512 * 1024 || file.stat.size > budget) return false;
+          budget -= file.stat.size;
+          return true;
+        });
+        for (let index = 0; index < eligible.length; index += 24) {
+          await Promise.all(eligible.slice(index, index + 24).map(async file => {
+            const name = file.path;
+            try {
+              await safe(name);
+              const disk = await this.app.vault.read(file);
+              if ((!this.findEditor(name) || this.findEditor(name)?.getValue() === disk) && file.path === name) baseline.set(name, disk);
+            } catch { /* Unreadable files have no safe rollback baseline. */ }
+          }));
+        }
+        return baseline;
+      },
+      disk: async name => {
+        if (!await this.adapter.exists(name)) return null;
+        await safe(name);
+        return this.adapter.read(name);
+      },
+      removeCreated: async (name, expected) => {
+        const file = this.app.vault.getAbstractFileByPath(name);
+        if (!(file instanceof TFile)) {
+          if (await this.adapter.exists(name)) throw new Error("笔记仍在索引中，请重试。");
+          return;
+        }
+        await safe(name);
+        if (await this.app.vault.read(file) !== expected || (this.findEditor(name)?.getValue() ?? expected) !== expected || file.path !== name) {
+          throw new Error("新建笔记后来又改过，未移入回收站。");
+        }
+        if (typeof this.app.fileManager.trashFile === "function") {
+          if (!await this.app.fileManager.trashFile(file)) throw new Error("未移入回收站。");
+        } else await this.app.vault.trash(file, false);
+      }
+    };
   }
   private noteContext = (): NoteContext | undefined => {
     const note = this.lastFile;
@@ -220,33 +336,22 @@ export default class MiaoObsidian extends Plugin {
   private chatProps = (): ChatProps => ({
     chat: this.chat, shape: this.shape, setShape: shape => void this.setShape(shape).catch(this.report),
     draft: this.dockerDraft, currentNote: this.noteContext, actions: this.actions,
-    openFile: path => void this.app.workspace.openLinkText(path, this.lastFile?.path ?? "").catch(this.report),
-    piState: this.piState, detail: this.detail
+    openFile: path => void this.app.workspace.openLinkText(path, "", false).catch(this.report),
+    piState: this.piState, detail: this.detail, runtime: this.runtimeSelection
   });
   private dropCommentDraft(key: string): void {
     this.commentDrafts.get(key)?.draft.dispose(this.actions);
     this.commentDrafts.delete(key);
   }
   private commentProps = (): CommentUI => ({
-    comments: this.comments, piState: this.piState, actions: this.actions,
+    comments: this.comments, piState: this.piState, actions: this.actions, runtime: this.runtimeSelection,
+    sendToAgent: this.preferences.commentToAgent, setSendToAgent: value => { this.preferences.commentToAgent = value; this.settingsChanged(); },
+    remove: async id => { await this.comments.remove(id); this.dropCommentDraft(id); },
     draftFor: (key, initial) => {
       let entry = this.commentDrafts.get(key);
       if (!entry) { entry = { draft: new Draft(initial), path: this.comments.path }; this.commentDrafts.set(key, entry); }
       return entry.draft;
     },
-    review: (thread, source) => {
-      const proposal = thread.proposal;
-      if (!proposal) return;
-      const expectedPath = this.comments.path;
-      const modal = new DiffReviewModal(this.app, { ...thread }, source, choice => {
-        if (expectedPath !== this.comments.path) return Promise.reject(new Error("已切换笔记，请重新打开 Diff。"));
-        return this.comments.disposition(thread.id, choice, source, proposal);
-      }, this.report);
-      this.modals.add(modal);
-      const originalClose = modal.onClose.bind(modal);
-      modal.onClose = () => { this.modals.delete(modal); originalClose(); };
-      modal.open();
-    }
   });
   private refresh(): void {
     if (this.disposed || !this.chat) return;
@@ -296,10 +401,15 @@ export default class MiaoObsidian extends Plugin {
       if (this.disposed) leaf.detach(); else await workspace.revealLeaf(leaf);
     })().catch(this.report).finally(() => { this.sidebarRequest = undefined; });
   }
-  private commentOnSelection(editor: Editor, ask: boolean): void {
+  private avoidFloatingChat(): void {
+    if (this.shape === "expanded") void this.setShape("collapsed").catch(this.report);
+  }
+  private commentOnSelection(editor: Editor, view?: MarkdownView): void {
     const anchor = makeAnchor(editor.getValue(), { from: editor.posToOffset(editor.getCursor("from")), to: editor.posToOffset(editor.getCursor("to")) });
     if (!anchor) { new Notice("请先选中一段笔记正文。"); return; }
-    this.comments.startDraft(anchor, ask);
-    this.showComments();
+    this.comments.startDraft(anchor);
+    const width = view?.contentEl.querySelector<HTMLElement>(".cm-editor")?.clientWidth ?? 0;
+    if (width >= this.preferences.floatingThreshold) this.avoidFloatingChat();
+    else this.showComments();
   }
 }

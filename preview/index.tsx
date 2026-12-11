@@ -5,16 +5,18 @@ import { EditorView, drawSelection, keymap, lineNumbers } from "@codemirror/view
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
-import { Comments, type DocExecutor } from "../src/core/comments";
+import { Comments, type NoteAccess, type DocExecutor } from "../src/core/comments";
 import { VaultChat } from "../src/core/vaultChatRunner";
 import { makeAnchor, resolveAnchor } from "../src/core/anchorEngine";
-import { errorText, message, uid, type ChatSession, type CommentThread, type FileChange, type NoteComments, type Shape } from "../src/core/types";
+import { errorText, message, uid, type ChatSession, type FileChange, type NoteComments, type Shape } from "../src/core/types";
 import { runTurn, type TurnExecutor } from "../src/runtime/runTurn";
 import { commentEditorExtension } from "../src/editor/floatingCommentLayer";
 import { CommentsPanel, type CommentUI } from "../src/ui/comments";
 import { ChatView, type ChatProps } from "../src/ui/chat";
 import { FloatingChat, type FloatingGeometry } from "../src/ui/floatingChat";
-import { DiffReview } from "../src/ui/diffReview";
+import { RuntimeSelection, PI_EFFORTS } from "../src/runtime/runtimeSelection";
+import { minimalEdit } from "../src/core/lineDiff";
+import type { VaultUndoAccess } from "../src/core/vaultUndo";
 import { Draft, Icon, type UIActions } from "../src/ui/shared";
 const home = "工作笔记/交付手册.md";
 const actionNote = "工作笔记/行动项.md";
@@ -48,42 +50,66 @@ function pause(signal: AbortSignal, ms = 410): Promise<void> {
     if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
   });
 }
-function mock(onChange?: (file: FileChange) => void): TurnExecutor {
+function mock(onChange?: (file: FileChange, content: string) => void): TurnExecutor {
   return async ({ signal, sessionId }, observer) => {
     observer.session(sessionId ?? "preview-" + uid());
     await pause(signal, 210);
-    observer.event({ type: "text", delta: onChange ? "我先看一下交付手册。" : "我先检查选区和上下文。" });
-    observer.event({ type: "tool-start", id: "read", name: "read", summary: onChange ? home : "context.json" });
+    observer.event({ type: "thinking", delta: "先对照手册里的验收规则。" });
+    observer.event({ type: "text", delta: onChange ? "我先看一下 **交付手册**。" : "我先核对选区和上下文。" });
+    observer.event({ type: "tool-start", id: "read", name: "read", summary: onChange ? home : "context.json", target: onChange ? home : "context.json" });
     await pause(signal);
     observer.event({ type: "tool-end", id: "read", summary: "已读取", failed: false, durationMs: 410 });
-    observer.event({ type: "tool-start", id: "edit", name: "edit", summary: onChange ? actionNote : "target.md" });
+    const line = "- 附上当前版本的实测证据\n";
+    const before = notes.get(actionNote) ?? "";
+    const after = before.includes(line) ? before : before + line;
+    observer.event({ type: "tool-start", id: "edit", name: onChange ? "write" : "edit", summary: onChange ? actionNote : "target.md",
+      target: onChange ? actionNote : "target.md", ...(onChange ? { mutation: { content: after } } : {}) });
     await pause(signal);
-    observer.event({ type: "tool-end", id: "edit", summary: "1 处变更", failed: false, durationMs: 410 });
-    onChange?.({ path: actionNote, kind: "modify" });
+    if (before !== after) onChange?.({ path: actionNote, kind: "modify" }, after);
+    observer.event({ type: "tool-end", id: "edit", summary: before === after && onChange ? "无需变更" : "1 处变更", failed: false, durationMs: 410 });
     observer.event({ type: "text", delta: onChange ? "已在「行动项」里补充一条验收任务。" : "我写了一版更具体的表述。" });
     await pause(signal, 200);
-    observer.event({ type: "text", delta: onChange ? "点下方文件就能跳转。" : "你可以先看 Diff，再决定是否应用。" });
+    observer.event({ type: "text", delta: onChange ? "\n\n点 [[行动项]] 可跳转，也可以撤销这轮写入。" : "\n\n没冲突就会原地写回，改动可以在这条评论里撤销。" });
     observer.event({ type: "completed" });
   };
 }
 const drafts = new Map<string, Draft>();
 const chatDraft = new Draft();
 const geometry: FloatingGeometry = {};
+const models = [
+  ...["deepseek-v4.1-flash", "deepseek-v4.1-pro", "qwen3-coder", "ark-code-latest", "kimi-k2.6", "glm-5.4"].map(id => ({ id, name: id, provider: "ark", efforts: PI_EFFORTS })),
+  ...["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"].map(id => ({ id, name: id, provider: "openai", efforts: PI_EFFORTS })),
+  ...["gemini-3.5-flash", "gemini-3.5-pro"].map(id => ({ id, name: id, provider: "google", efforts: PI_EFFORTS })),
+  { id: "fast-text", name: "fast-text", provider: "local", efforts: [] }
+];
+const runtime = new RuntimeSelection({ pi: async refresh => {
+  if (refresh) await pause(new AbortController().signal, 280);
+  return { models, defaultEfforts: PI_EFFORTS };
+}}, { agent: "pi", model: "", thinking: "" }, () => {});
+const attachmentUrls = new Map<string, string>();
 function Preview() {
   const [path, setPath] = useState(home);
   const [shape, setShape] = useState<Shape>("collapsed");
   const [sidebar, setSidebar] = useState<"comments" | "chat">("comments");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dark, setDark] = useState(false);
-  const [review, setReview] = useState<{ thread: CommentThread; source: string; path: string }>();
+  const [sendToAgent, setSendToAgent] = useState(true);
+  const sends = useRef(sendToAgent);
+  sends.current = sendToAgent;
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<number>();
   const editorHost = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>();
   const current = useRef(home);
   const actions = useRef<UIActions>({
-    attach: async file => ({ path: "attachments/" + uid(), name: file.name || "粘贴图片.png" }),
-    remove: async () => {},
+    attach: async file => {
+      const path = "attachments/" + uid();
+      attachmentUrls.set(path, URL.createObjectURL(file));
+      return { path, name: file.name || "粘贴图片.png" };
+    },
+    preview: path => attachmentUrls.get(path),
+    remove: async path => { const url = attachmentUrls.get(path); if (url) URL.revokeObjectURL(url); attachmentUrls.delete(path); },
+    openLink: link => { const path = [...notes.keys()].find(name => name === link || name.split("/").at(-1)?.replace(/\.md$/, "") === link); if (path) openFile(path); },
     report: error => {
       setNotice(errorText(error)); window.clearTimeout(noticeTimer.current);
       noticeTimer.current = window.setTimeout(() => setNotice(""), 3800);
@@ -97,36 +123,42 @@ function Preview() {
     const rewritten = text.replace(/[。.!?？!！\s]+$/, "") + "，并附上可复查的版本号和验证证据。";
     return { ...result, proposed: base.slice(0, range.from) + rewritten + base.slice(range.to) };
   };
+  const noteAccess: VaultUndoAccess & NoteAccess = {
+    read: async path => current.current === path && editor.current ? editor.current.state.doc.toString() : notes.get(path) ?? "",
+    update: async (path, transform) => {
+      const before = notes.get(path) ?? "", after = transform(before);
+      if (after === before) return;
+      if (current.current === path && editor.current) {
+        const edit = minimalEdit(before, after);
+        editor.current.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.text }, userEvent: "input" });
+      } else notes.set(path, after);
+    },
+    snapshot: async () => new Map(notes),
+    disk: async path => notes.get(path) ?? null,
+    resolveTarget: path => path,
+    removeCreated: async (path, expected) => { if (notes.get(path) !== expected) throw new Error("正文已改变"); notes.delete(path); }
+  };
   const [comments] = useState(() => new Comments({
     get: async path => structuredClone(sidecars.get(path)),
     save: async (path, threads) => { sidecars.set(path, structuredClone({ id: sidecars.get(path)?.id ?? uid(), threads })); },
     rename: async () => {}, delete: async () => []
-  }, {
-    read: async path => current.current === path && editor.current ? editor.current.state.doc.toString() : notes.get(path) ?? "",
-    replace: (path, expected, edit) => {
-      if (current.current !== path || !editor.current || editor.current.state.doc.toString() !== expected) return false;
-      editor.current.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.text }, userEvent: "input" });
-      return true;
-    }
-  }, executor, actions.remove, actions.report));
+  }, noteAccess, executor, actions.remove, actions.report));
   const [chat] = useState(() => {
     const instance = new VaultChat({
       list: async () => [...chats.values()].map(({ id, title, updatedAt }) => ({ id, title, updatedAt })),
       get: async id => structuredClone(chats.get(id)),
       save: async session => { chats.set(session.id, structuredClone(session)); },
       delete: async id => { chats.delete(id); return []; }
-    }, mock(change => {
-      const line = "- 附上当前版本的实测证据\n";
-      if (!notes.get(actionNote)?.includes(line)) {
-        if (current.current === actionNote && editor.current) editor.current.dispatch({ changes: { from: editor.current.state.doc.length, insert: line } });
-        else notes.set(actionNote, (notes.get(actionNote) ?? "") + line);
-      }
+    }, mock((change, content) => {
+      void noteAccess.update(change.path, () => content);
       instance.fileChanged(change);
-    }), actions.remove, actions.report);
+    }), actions.remove, actions.report, noteAccess);
     return instance;
   });
   const commentUI = (): CommentUI => ({
-    comments, piState: "ready", actions, review: (thread, source) => setReview({ thread: { ...thread }, source, path: current.current }),
+    comments, piState: "ready", actions, runtime, sendToAgent: sends.current,
+    setSendToAgent: value => { sends.current = value; setSendToAgent(value); comments.contentsEdited(); },
+    remove: async id => { await comments.remove(id); drafts.get(id)?.dispose(actions); drafts.delete(id); },
     draftFor: (key, initial) => {
       const draft = drafts.get(key) ?? new Draft(initial);
       drafts.set(key, draft);
@@ -140,11 +172,11 @@ function Preview() {
     else if (sidebar === "chat") { setSidebar("comments"); setSidebarOpen(false); }
   };
   const chatProps: ChatProps = {
-    chat, shape, setShape: switchShape, draft: chatDraft, actions, piState: "ready",
+    chat, shape, setShape: switchShape, draft: chatDraft, actions, piState: "ready", runtime,
     currentNote: () => ({ path: current.current, title: current.current.split("/").at(-1) ?? current.current, metadata: { tags: ["#交付"], links: ["行动项"] } }),
     openFile: file => openFile(file)
   };
-  const extension = useRef(commentEditorExtension({ ui: commentUI, path: () => current.current, wideThreshold: () => 960, showSidebar: showComments })).current;
+  const extension = useRef(commentEditorExtension({ ui: commentUI, path: () => current.current, wideThreshold: () => 960, showSidebar: showComments, avoidChat: () => setShape(shape => shape === "expanded" ? "collapsed" : shape) })).current;
   function state(text: string): EditorState {
     return EditorState.create({ doc: text, extensions: [
       lineNumbers(), markdown(), drawSelection(), history(), keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(defaultHighlightStyle),
@@ -161,7 +193,6 @@ function Preview() {
     if (!notes.has(file) || file === current.current) return;
     current.current = file;
     setPath(file);
-    setReview(undefined);
     editor.current?.setState(state(notes.get(file)!));
     void comments.open(file).catch(actions.report);
   }
@@ -171,21 +202,16 @@ function Preview() {
     editor.current = view;
     void comments.open(home).catch(actions.report);
     void chat.init().catch(actions.report);
+    void runtime.load();
     return () => { view.destroy(); comments.dispose(); chat.dispose(); };
   }, []);
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
-  useEffect(() => {
-    if (!review) return;
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setReview(undefined); };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [review]);
   return <main class="preview">
     <header class="preview-bar">
-      <div class="preview-brand"><Icon name="pi" size={19} /><strong>MiaoObsidian</strong><small>交互验收 · MOCK PI</small></div>
+      <div class="preview-brand"><Icon name="spark" size={19} /><strong>MiaoObsidian</strong><small>交互验收 · MOCK PI</small></div>
       <button class="preview-control" type="button" onClick={() => {
         switchShape("expanded");
-        chat.send("把验收行动项补到行动项笔记。", [], chatProps.currentNote());
+        chat.send("把验收行动项补到行动项笔记。", [], chatProps.currentNote(), runtime.value);
       }}><Icon name="send" size={13} />模拟 Vault 对话</button>
       <button class="preview-control" type="button" aria-pressed={sidebarOpen && sidebar === "comments"}
         onClick={() => { if (sidebarOpen && sidebar === "comments") setSidebarOpen(false); else showComments(); }}>笔记评论</button>
@@ -198,18 +224,12 @@ function Preview() {
         {[...notes.keys()].map(file => <button key={file} type="button" class={file === path ? "active" : ""} aria-label={file}
           onClick={() => openFile(file)}><Icon name="file" size={15} /><span>{file.split("/").at(-1)}</span></button>)}</nav>
       <section class="preview-paper"><div class="preview-breadcrumb"><Icon name="file" size={13} />{path}</div><div class="preview-editor" ref={editorHost} />
-        <div class="preview-bottom"><strong>操作提示</strong><span>划选正文 → 添加评论或问 Pi → 查看 Diff → 应用修改</span></div></section>
+        <div class="preview-bottom"><strong>操作提示</strong><span>划选正文 → 评论 → 让 Pi 改写 → 展开行内 Diff 或撤销</span></div></section>
       {sidebarOpen && <aside class="preview-sidebar miao-docked-view">
         {sidebar === "chat" ? <ChatView {...chatProps} shape="docked" /> : <CommentsPanel ui={commentUI()} />}
       </aside>}
       <div class="miao-float-host"><FloatingChat {...chatProps} geometry={geometry} /></div>
     </div>
-    {review && <div class="preview-modal" role="dialog" aria-modal="true"><div>
-      <DiffReview {...review} close={() => setReview(undefined)} action={choice => {
-        if (review.path !== current.current) return;
-        void comments.disposition(review.thread.id, choice, review.source, review.thread.proposal).then(() => setReview(undefined), actions.report);
-      }} copy={value => void navigator.clipboard.writeText(value).catch(actions.report)} />
-    </div></div>}
     {notice && <div class="preview-notice" role="alert">{notice}</div>}
   </main>;
 }
