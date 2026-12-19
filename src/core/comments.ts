@@ -56,6 +56,9 @@ export function parseCommentPermalink(value: string): { path: string; id: string
   if (!path || !id) return;
   return { path, id };
 }
+export function hasCommentConflict(thread: CommentThread): boolean {
+  return thread.messages.some(message => message.editRecord?.status === "conflict");
+}
 export function canUndoEdit(edit: CommentEditRecord): boolean {
   return edit.status === "applied" && !edit.reverted && (!!edit.title ||
     (edit.appliedText != null && (edit.beforeApply ?? edit.base) !== edit.appliedText));
@@ -90,7 +93,7 @@ export class Comments extends Observable {
     const thread = this.threads.find(entry => entry.id === id);
     if (!item || this.closed || !thread || thread.resolvedAt != null || this.edits.has(id)) return;
     const active = this.active.get(id);
-    if (!active) return !item.correction && this.canResumeQueue(id) ? "send" : undefined;
+    if (!active) return item.correction ? undefined : "send";
     return liveAction(active, active.runtime, item);
   }
   editQueued(id: string, key: string, text: string): void {
@@ -112,7 +115,7 @@ export class Comments extends Observable {
       }, () => this.publish());
     }
     this.queues.set(id, [item, ...queue.filter(entry => entry !== item)]);
-    if (action === "send") return this.resumeQueue(id);
+    if (action === "send") return this.sendQueueHead(id);
     item.correction = true;
     active!.restartKey = key;
     active!.abort.abort();
@@ -157,10 +160,12 @@ export class Comments extends Observable {
   canResumeQueue(id: string): boolean {
     const thread = this.threads.find(item => item.id === id);
     return !this.closed && this.queues.has(id) && !!thread && thread.resolvedAt == null && !this.active.has(id) && !this.edits.has(id)
-      && !thread.messages.some(message => message.editRecord?.status === "conflict");
+      && !hasCommentConflict(thread);
   }
   resumeQueue(id: string): void {
-    if (!this.canResumeQueue(id)) return;
+    if (this.canResumeQueue(id)) this.sendQueueHead(id);
+  }
+  private sendQueueHead(id: string): void {
     void this.next(this.currentNote!, this.threads.find(item => item.id === id)!).catch(this.report);
   }
   private async next(note: NoteState, thread: CommentThread): Promise<void> {
@@ -343,7 +348,7 @@ export class Comments extends Observable {
     if (id && this.edits.has(id)) throw new Error("正在应用正文修改，请稍后再试。");
     let thread = id ? note.threads.find(item => item.id === id) : undefined;
     if (thread?.resolvedAt != null) throw new Error("请先重新打开这条评论。");
-    if (thread && (this.active.has(thread.id) || this.queues.has(thread.id))) {
+    if (thread && (this.active.has(thread.id) || (this.queues.has(thread.id) && !hasCommentConflict(thread)))) {
       if (!queue || !runtime) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
       this.queues.set(thread.id, [...this.queues.get(thread.id) ?? [], {
         id: uid(), text, attachments, runtime: { ...runtime }
@@ -403,8 +408,9 @@ export class Comments extends Observable {
     const last = thread.messages.at(-1);
     const head = this.queues.get(thread.id)?.[0];
     const failed = this.queues.get(thread.id)?.some(item => active.failedKeys?.has(item.id));
-    const advance = !failed && !active.abort.signal.aborted && last?.status === "done" && last.editRecord?.status !== "conflict";
-    if (head && this.live(note, thread) && (head.correction || advance)) {
+    // A successful one-off reply must not implicitly resume a queue paused by an older conflict.
+    const advance = !failed && !active.abort.signal.aborted && last?.status === "done";
+    if (head && this.live(note, thread) && (head.correction || (advance && !hasCommentConflict(thread)))) {
       await this.next(note, thread);
     }
   }

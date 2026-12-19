@@ -1,7 +1,7 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { resolveAnchor } from "../core/anchorEngine";
-import { anchorHeading, canUndoEdit, commentPermalink, type Comments } from "../core/comments";
+import { anchorHeading, canUndoEdit, commentPermalink, hasCommentConflict, type Comments } from "../core/comments";
 import { noteTitle } from "../core/noteTitle";
 import type { Attachment, CommentEditRecord, CommentThread, Message } from "../core/types";
 import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
@@ -146,6 +146,10 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
   const queue = id ? comments.queues?.get(id) : undefined;
   const active = id && comments.active.get(id);
   return <div class="miao-comment-footer">
+    {!!queue?.length && !active && thread && hasCommentConflict(thread) &&
+      <div style={{ color: "var(--text-muted)", fontSize: "12px", lineHeight: 1.5, marginBottom: "4px" }}>
+        正文有冲突，队列已暂停。点 ↑ 单独发送。
+      </div>}
     <Composer draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
       target.enabled = value;
       refresh(n => n + 1);
