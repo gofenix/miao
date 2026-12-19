@@ -97,6 +97,51 @@ describe("ThreeWayMerge", () => {
     expect(threeWayMerge("a\nb\n", "A\nb\n", "AA\nb\n")).toEqual({ kind: "conflict", base: "a\nb\n", current: "A\nb\n", proposed: "AA\nb\n" });
     expect(threeWayMerge("a\nb\n", "a\nx\nb\n", "a\ny\nb\n").kind).toBe("conflict");
   });
+  it.each(["\n", "\r\n"])("merges complete EOF padding symmetrically without duplicating blank lines (%j)", eol => {
+    const base = "last" + eol;
+    const padding = eol.repeat(2);
+    const body = "append" + eol;
+    for (const [left, right, expected] of [
+      [padding, body, body + padding],
+      [padding, body + eol, body + padding],
+      [padding, body + padding, body + padding],
+      [eol, padding, padding],
+      [body, body, body]
+    ] as const) {
+      for (const [current, proposed] of [[base + left, base + right], [base + right, base + left]] as const) {
+        expect(threeWayMerge(base, current, proposed)).toMatchObject({ kind: "clean", text: base + expected });
+        expect(conflictRegions(base, current, proposed)).toEqual([]);
+      }
+    }
+  });
+  it("keeps the user's EOF line endings when both sides supply padding", () => {
+    const base = "start\n";
+    expect(threeWayMerge(base, base + "\r\n", base + "append\n\n")).toMatchObject({ text: base + "append\n\r\n" });
+    expect(threeWayMerge(base, base + "append\n\r\n", base + "\n\n")).toMatchObject({ text: base + "append\n\r\n\n" });
+  });
+  it.each([
+    ["a\nb\n", "a\n\nb\n", "a\nappend\nb\n"],
+    ["a\n", "a\nhuman\n", "a\nagent\n"],
+    ["a\n", "a\n  \n", "a\nagent\n"],
+    ["a\n", "a\n\t\n", "a\nagent\n"],
+    ["a\n", "a\n\n", "a\nagent"],
+    ["a", "a\n\n", "a\nagent\n"]
+  ])("keeps ambiguous changes conflicting (%j, %j, %j)", (base, current, proposed) => {
+    expect(threeWayMerge(base, current, proposed).kind).toBe("conflict");
+    expect(conflictRegions(base, current, proposed)).toHaveLength(1);
+  });
+  it("previews only the real overlap and retains the merged EOF on either decision", () => {
+    const base = "A\nB\nC\n", current = "human\nB\nC\n\n\n", proposed = "agent\nB\nC\nappend\n";
+    expect(threeWayMerge(base, current, proposed).kind).toBe("conflict");
+    expect(conflictRegions(base, current, proposed)).toEqual([{
+      currentFrom: 1, currentTo: 1, currentText: "human\n", proposedText: "agent\n", baseText: "A\n"
+    }]);
+    for (const prefer of ["ours", "theirs"] as const) {
+      const expected = (prefer === "ours" ? "human" : "agent") + "\nB\nC\nappend\n\n\n";
+      expect(resolvePrefer(base, current, proposed, prefer).text).toBe(expected);
+      expect(resolvePrefer(base, proposed, current, prefer === "ours" ? "theirs" : "ours").text).toBe(expected);
+    }
+  });
   it("resolvePrefer takes AI only on conflict hunks and keeps non-overlapping human edits", () => {
     // Human changed A and B; AI changed A and C → adopting AI keeps B, takes AI's A, keeps/adds C.
     const base = "A\nB\nC\n";

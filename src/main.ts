@@ -187,17 +187,16 @@ export default class MiaoObsidian extends Plugin {
     this.piHistoryExtension = this.adapter.getFullPath(this.storage.path("miao-history-pi.js"));
     this.history = vaultHistory(this.storage);
     // One NoteGate for Slash / comments / vault-chat restore / vault undo — same per-note serial.
-    const noteGate = new NoteGate();
+    const noteGate = new NoteGate(path => this.app.vault.getAbstractFileByPath(path));
     this.chat = new VaultChat(new ChatStore(this.storage), (request, observer) => this.execute(this.adapter.getBasePath(), request, observer),
       this.actions.remove, this.report, this.vaultUndoAccess(noteGate),
       note => this.bindNoteHistory(note),
       info => { void this.recordHistory(info.notePath, info.source ?? "chat", info); });
     const noteAccess = {
+      gate: noteGate,
       read: (path: string) => this.readNote(path),
-      // Shared per-note serial lock for plugin writes (Slash / comments / vault undo).
-      // External CLI/Sync edits are not locked — three-way merge still protects them.
-      update: (path: string, transform: (current: string) => string) =>
-        noteGate.run(path, () => this.updateNote(path, transform)),
+      // Callers hold the gate through both the update and the persistence check.
+      update: (path: string, transform: (current: string) => string) => this.updateNote(path, transform),
       readTitle: async (path: string) => this.markdownFile(path).basename,
       renameTitle: (path: string, before: string, after: string) => this.renameTitle(path, before, after),
       // Commit-boundary only — never scan on every keystroke; never overwrite editor with disk.

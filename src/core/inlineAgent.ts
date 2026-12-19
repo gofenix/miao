@@ -6,7 +6,7 @@ import { editPending, finishSteering, liveAction, promoteSteer, type QueuedActio
 import { Observable } from "./observable";
 import { mapPoint, mapRangeThrough, rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
-import { Serial } from "./storage";
+import { NoteGate } from "./noteGate";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, incompleteAgentResult, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range } from "./types";
 import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
@@ -111,7 +111,7 @@ export class InlineAgent extends Observable {
   readonly sessions = new Map<string, InlineSession>();
   readonly queues = new Map<string, InlineFollowUp[]>();
   private readonly active = new Map<string, ActiveRun>();
-  private readonly writes = new Serial();
+  private readonly writes: NoteGate;
   private closed = false;
   private readonly dropTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -125,7 +125,7 @@ export class InlineAgent extends Observable {
     private readonly agents: () => AgentKind[] = () => AGENT_ORDER,
     private readonly choiceFor: (agent: import("../runtime/runtimeSelection").AgentKind) => RuntimeChoice = agent => ({ agent, model: "", thinking: "" }),
     private readonly drafts?: InlineDraftStore
-  ) { super(); }
+  ) { super(); this.writes = notes.gate ?? new NoteGate(); }
 
   list(notePath?: string): InlineSession[] {
     const all = [...this.sessions.values()].sort((a, b) => a.startedAt - b.startedAt);
@@ -438,7 +438,7 @@ export class InlineAgent extends Observable {
     let next = draft.current;
     let latest: string | undefined;
     const stale = new Error("正文在查看之后有更新，已刷新预览，请重新确认后再采用 AI 版本。");
-    await this.writes.run(async () => {
+    await this.writes.run(session.notePath, async () => {
       await this.notes.update(session.notePath, current => {
         // A second click queued before a refresh cannot confirm the new preview.
         if (session.draft !== draft || this.sessions.get(id) !== session) throw stale;
@@ -458,8 +458,8 @@ export class InlineAgent extends Observable {
         }
         throw error;
       });
+      if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");
     });
-    if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");
     session.phase = "done";
     session.error = undefined;
     const applied = {
@@ -486,7 +486,7 @@ export class InlineAgent extends Observable {
     const before = edit.beforeApply ?? edit.base;
     const applied = edit.appliedText;
     if (applied == null || before === applied) return;
-    await this.writes.run(() => this.notes.update(session.notePath, current => {
+    await this.writes.run(session.notePath, () => this.notes.update(session.notePath, current => {
       const inverse = threeWayMerge(applied, current, before);
       if (inverse.kind === "conflict") throw new Error("这段正文此后已被修改，未撤销。");
       return inverse.text;
@@ -649,8 +649,10 @@ export class InlineAgent extends Observable {
     reply.at = session.turnStartedAt ?? reply.at;
     this.publish();
     try {
-      const path = session.notePath;
-      const [base, title] = await Promise.all([this.notes.read(path), this.notes.readTitle(path)]);
+      const [path, base, title] = await this.writes.run(session.notePath, () => {
+        const path = session.notePath;
+        return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);
+      });
       if (this.closed || active.abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       active.base = base;
       const prompt = session.messages.filter(item => item.role === "user").at(-1)?.text ?? session.prompt;
@@ -703,7 +705,7 @@ export class InlineAgent extends Observable {
         this.syncPresence(session);
         this.publish();
         try {
-          reply.editRecord = await this.writes.run(() => this.apply(session, base, proposed, active.abort.signal));
+          reply.editRecord = await this.writes.run(session.notePath, () => this.apply(session, base, proposed, active.abort.signal));
           session.editRecord = reply.editRecord;
           if (reply.editRecord.status === "conflict") {
             session.phase = "conflict";

@@ -5,7 +5,7 @@ import { applyNativeSession, conversationContext, resumableNativeSession } from 
 import { proposedTitle } from "./noteTitle";
 import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
-import { Serial } from "./storage";
+import { NoteGate } from "./noteGate";
 import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
@@ -24,6 +24,7 @@ export interface CommentRepository {
   delete(path: string): Promise<string[]>;
 }
 export interface NoteAccess {
+  gate?: NoteGate;
   read(path: string): Promise<string>;
   update(path: string, transform: (current: string) => string): Promise<void>;
   readTitle(path: string): Promise<string>;
@@ -81,7 +82,7 @@ export class Comments extends Observable {
   get resolveUndo() { return this.currentNote?.resolveUndo; }
   get rebindArmed() { return this.currentNote?.rebindId; }
   private readonly edits = new Set<string>();
-  private readonly writes = new Serial();
+  private readonly writes: NoteGate;
   readonly active = new Map<string, ActiveComment>();
   readonly queues = new Map<string, FollowUp[]>();
   private discardQueue(id: string): void {
@@ -182,7 +183,7 @@ export class Comments extends Observable {
   constructor(private readonly store: CommentRepository, private readonly notes: NoteAccess, private readonly execute: DocExecutor,
     private readonly cleanup: (path: string) => Promise<void>, private readonly report: (failure: unknown) => void,
     private readonly releaseDraft?: (key: string) => void, private readonly hasDraftContent?: (key: string) => boolean,
-    private readonly onReply?: (path: string, id: string, reply: CommentThread["messages"][number]) => void) { super(); }
+    private readonly onReply?: (path: string, id: string, reply: CommentThread["messages"][number]) => void) { super(); this.writes = notes.gate ?? new NoteGate(); }
   get threads(): CommentThread[] { return this.path ? this.states.get(this.path)?.threads ?? [] : []; }
   // Only the complete Markdown source can establish that a quote disappeared.
   // Keep this reversible so undoing a deletion restores the discussion.
@@ -574,10 +575,10 @@ export class Comments extends Observable {
     try {
       if (action === "keep") edit.status = "kept";
       else if (action === "undo") {
-        await this.writes.run(() => this.undo(note, thread, edit));
+        await this.writes.run(note.path, () => this.undo(note, thread, edit));
       } else {
         if (edit.proposed == null) return;
-        const next = await this.writes.run(() => this.apply(note, thread, edit.base, edit.proposed!, edit.title,
+        const next = await this.writes.run(note.path, () => this.apply(note, thread, edit.base, edit.proposed!, edit.title,
           undefined, action === "overwrite" ? reviewedText : undefined, action === "overwrite"));
         if (!next) return;
         if (next.status === "conflict") throw new Error("正文仍存在冲突，未覆盖当前内容。");
@@ -687,8 +688,10 @@ export class Comments extends Observable {
     thread.messages.push(reply);
     this.publish();
     try {
-      const path = note.path;
-      const [base, beforeTitle] = await Promise.all([this.notes.read(path), this.notes.readTitle(path)]);
+      const [path, base, beforeTitle] = await this.writes.run(note.path, () => {
+        const path = note.path;
+        return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);
+      });
       if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
@@ -716,7 +719,7 @@ export class Comments extends Observable {
       const proposed = result.proposed ?? base;
       if (this.live(note, thread) && (proposed !== base || title)) {
         if (status === "done") {
-          try { reply.editRecord = await this.writes.run(() => this.apply(note, thread, base, proposed, title, abort.signal)); }
+          try { reply.editRecord = await this.writes.run(note.path, () => this.apply(note, thread, base, proposed, title, abort.signal)); }
           catch (error) {
             if (abort.signal.aborted) reply.status = "stopped";
             reply.error = errorText(error);

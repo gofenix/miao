@@ -19,6 +19,37 @@ function overlaps(a: LineHunk, b: LineHunk): boolean {
 function identical(a: LineHunk, b: LineHunk): boolean {
   return a.from === b.from && a.to === b.to && a.lines.join("") === b.lines.join("");
 }
+// Only complete empty lines at EOF can safely coexist with an independent append.
+// Preserve the larger trailing blank count without duplicating shared blank lines.
+function mergeAppend(a: string[], b: string[]): string[] | undefined {
+  const blank = (line: string) => line === "\n" || line === "\r\n";
+  const padding = a.every(blank) ? a : b.every(blank) ? b : undefined;
+  if (!padding) return;
+  const body = padding === a ? b : a;
+  let end = body.length;
+  while (end && blank(body[end - 1]!)) end--;
+  if (!end) return a.length >= b.length ? a : b;
+  if (!body[end - 1]!.endsWith("\n") || !body.some(line => /\S/.test(line))) return;
+  // On mixed line endings keep the user's blank lines byte-for-byte.
+  if (padding === a) return body.slice(0, Math.max(end, body.length - a.length)).concat(a);
+  return body.concat(padding.slice(body.length - end));
+}
+
+// Keep the same boundary decision for automatic merge, conflict previews and manual resolution.
+function mergeHunks(base: string, current: string, proposed: string) {
+  const ours = hunks(base, current), theirs = hunks(base, proposed);
+  const a = ours.at(-1), b = theirs.at(-1);
+  if (a && b && a.from === a.to && b.from === b.to && a.from === b.from &&
+      (!base || base.endsWith("\n")) && a.from === lines(base).length) {
+    const merged = mergeAppend(a.lines, b.lines);
+    if (merged) {
+      ours.pop();
+      theirs.pop();
+      return { ours, theirs, tail: { ...a, lines: merged }, trim: a.lines.length };
+    }
+  }
+  return { ours, theirs };
+}
 /** Map a base-line index through a side's hunks into that side's line index. */
 function mapBaseLine(baseLine: number, side: LineHunk[], bias: "left" | "right", preview = false): number {
   let shift = 0;
@@ -54,9 +85,9 @@ function hunkSpanIn(side: LineHunk[], hunk: LineHunk): { from: number; to: numbe
 export function threeWayMerge(base: string, current: string, proposed: string): MergeResult {
   if (base === current) return { kind: "clean", text: proposed, autoMerged: false };
   if (base === proposed || current === proposed) return { kind: "clean", text: current, autoMerged: false };
-  const ours = hunks(base, current);
-  const theirs = hunks(base, proposed);
+  const { ours, theirs, tail } = mergeHunks(base, current, proposed);
   const pending = [...ours];
+  if (tail) pending.push(tail);
   let cursor = 0;
   for (const edit of theirs) {
     while (cursor < ours.length && ours[cursor]!.to < edit.from) cursor++;
@@ -89,10 +120,10 @@ export function resolvePrefer(
   if (base === proposed || current === proposed) return { text: current, autoMerged: false };
   const clean = threeWayMerge(base, current, proposed);
   if (clean.kind === "clean") return { text: clean.text, autoMerged: clean.autoMerged };
-  const ours = hunks(base, current);
-  const theirs = hunks(base, proposed);
+  const { ours, theirs, tail, trim } = mergeHunks(base, current, proposed);
   // Work in current-line space so untouched human hunks stay put.
   let cur = lines(current);
+  if (tail) cur = cur.slice(0, -trim).concat(tail.lines);
   // Apply from the bottom so earlier mapped indices stay valid.
   const plans: { from: number; to: number; lines: string[] }[] = [];
   for (const edit of theirs) {
@@ -145,8 +176,7 @@ export function resolvePrefer(
 
 /** Human-readable conflict spans for UI (overlapping hunks only). */
 export function conflictRegions(base: string, current: string, proposed: string): ConflictRegion[] {
-  const ours = hunks(base, current);
-  const theirs = hunks(base, proposed);
+  const { ours, theirs } = mergeHunks(base, current, proposed);
   const source = lines(base);
   const currentLines = lines(current);
   const proposedLines = lines(proposed);

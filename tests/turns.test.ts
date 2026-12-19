@@ -203,6 +203,27 @@ it("applies without a decision, auto-merges the latest text and safely undoes on
   expect(saved()[0]?.messages[1]?.editRecord?.reverted).toBe(true);
   expect(saved()[0]?.anchor.status).toBe("anchored");
 });
+it("merges body changes and appended text with a deleted preamble and EOF padding, then undoes only the agent edit", async () => {
+  const preamble = "intro\nold header\n";
+  const body = "first paragraph\nunchanged\nsecond paragraph\nfooter\n";
+  const { comments, draft, run, current, edit } = mockComments(preamble + body);
+  await comments.open("note.md");
+  draft();
+  const human = body + "\n\n";
+  const rewritten = body.replace("first", "1st").replace("second", "2nd") + "appendix\n";
+  run.mockImplementationOnce(async () => {
+    edit(human);
+    return { status: "done", text: "done", segments: [], proposed: preamble + rewritten };
+  });
+  await comments.send("rewrite", [], undefined, { agent: "pi", model: "", thinking: "" });
+  const thread = comments.threads[0]!, reply = thread.messages.at(-1)!;
+  expect(current()).toBe(rewritten + "\n\n");
+  expect(reply.editRecord).toMatchObject({ status: "applied", autoMerged: true, beforeApply: human });
+  edit(current().replace("unchanged", "later human edit"));
+  await comments.resolveEdit(thread.id, reply.id, "undo");
+  expect(current()).toBe(human.replace("unchanged", "later human edit"));
+  expect(reply.editRecord?.reverted).toBe(true);
+});
 it("applies to the originating note after the user switches to a different note", async () => {
   const { comments, draft, run, answer, update, current } = mockComments();
   await comments.open("note.md");
