@@ -1,0 +1,375 @@
+import { describe, expect, it } from "vitest";
+import type { DocExecutor, NoteAccess } from "../src/core/comments";
+import { InlineAgent } from "../src/core/inlineAgent";
+import { PresenceBoard } from "../src/core/presence";
+function memoryNotes(initial: string): NoteAccess & { doc: string; versions: string[] } {
+  const state = { doc: initial, versions: [initial] as string[] };
+  return {
+    get doc() { return state.doc; },
+    set doc(value: string) { state.doc = value; },
+    versions: state.versions,
+    read: async () => state.doc,
+    update: async (_path, transform) => {
+      state.doc = transform(state.doc);
+      state.versions.push(state.doc);
+    },
+    readTitle: async () => "Note",
+    renameTitle: async () => "Note.md"
+  };
+}
+
+describe("inline conflict resolvePrefer", () => {
+  it("keeps non-overlapping human edits when adopting AI", async () => {
+    const notes = memoryNotes("A\nB\nC\n");
+    const board = new PresenceBoard();
+    const execute: DocExecutor = async ({ base, onLive }) => {
+      onLive({ text: "ok", segments: [] });
+      // Human edits A (conflict) and B (safe) while agent proposes A' and leaves B/C.
+      notes.doc = "A-human\nB-human\nC\n";
+      return { status: "done", text: "ok", segments: [], proposed: "A-ai\nB\nC\n", sessionId: "s" };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "edit");
+    await inline.send(session.id, "rewrite A");
+    expect(session.phase).toBe("conflict");
+    expect(notes.doc).toBe("A-human\nB-human\nC\n");
+    await inline.resolveConflict(session.id, "overwrite");
+    expect(notes.doc).toBe("A-ai\nB-human\nC\n");
+    expect(session.phase).toBe("done");
+    expect(session.editRecord?.status).toBe("applied");
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("rejects stale adopt after the user edits again while viewing the conflict", async () => {
+    const notes = memoryNotes("alpha\nbeta\n");
+    const board = new PresenceBoard();
+    const execute: DocExecutor = async ({ onLive }) => {
+      onLive({ text: "x", segments: [] });
+      notes.doc = "ALPHA\nbeta\n";
+      return { status: "done", text: "x", segments: [], proposed: "alpha!\nbeta\n", sessionId: "s" };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "codex", model: "", thinking: "" }));
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "rewrite");
+    await inline.send(session.id, "rewrite");
+    expect(session.phase).toBe("conflict");
+    notes.doc = "ALPHA\nbeta\nedited-after-review\n";
+    await expect(inline.resolveConflict(session.id, "overwrite")).rejects.toThrow("有更新");
+    expect(notes.doc).toContain("edited-after-review");
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("preserves prompt on stop and supports resumeCompose / undo after apply", async () => {
+    let doc = "one\ntwo\n";
+    const notes: NoteAccess = {
+      read: async () => doc,
+      update: async (_p, transform) => { doc = transform(doc); },
+      readTitle: async () => "Note",
+      renameTitle: async () => "Note.md"
+    };
+    const board = new PresenceBoard();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const execute: DocExecutor = async ({ onLive, request, base }) => {
+      onLive({ text: "…", segments: [] });
+      await gate;
+      if (request.signal.aborted) throw new DOMException("已停止", "AbortError");
+      return { status: "done", text: "done", segments: [], proposed: "ONE\ntwo\n", sessionId: "s" };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "claude", model: "", thinking: "" }));
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "make one loud");
+    const pending = inline.send(session.id, "make one loud");
+    inline.stop(session.id);
+    release();
+    await pending;
+    expect(session.phase).toBe("stopped");
+    expect(session.prompt).toBe("make one loud");
+    inline.resumeCompose(session.id);
+    expect(session.phase).toBe("compose");
+    expect(session.prompt).toBe("make one loud");
+
+    const execute2: DocExecutor = async ({ onLive }) => {
+      onLive({ text: "ok", segments: [] });
+      return { status: "done", text: "ok", segments: [], proposed: "ONE\ntwo\n", sessionId: "s2" };
+    };
+    const inline2 = new InlineAgent(notes, execute2, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+    const done = inline2.beginCompose("n.md", { from: 0, to: 0 }, "apply");
+    await inline2.send(done.id, "apply");
+    expect(done.phase).toBe("done");
+    expect(doc).toBe("ONE\ntwo\n");
+    doc = "ONE\ntwo\nhuman-after\n";
+    await inline2.undo(done.id);
+    expect(doc).toBe("one\ntwo\nhuman-after\n");
+    expect(done.editRecord?.reverted).toBe(true);
+    inline.dispose();
+    inline2.dispose();
+    board.dispose();
+  });
+
+  it("keeps a recoverable draft when EOF human edits conflict with /ai, and persists it", async () => {
+    const notes = memoryNotes("tail\n");
+    const board = new PresenceBoard();
+    const saved: string[] = [];
+    const drafts = {
+      save: async (id: string) => { saved.push("save:" + id); },
+      remove: async (id: string) => { saved.push("rm:" + id); }
+    };
+    const execute: DocExecutor = async ({ onLive, base }) => {
+      onLive({ text: "ok", segments: [] });
+      notes.doc = base + "\n其他的呢\n";
+      return { status: "done", text: "ok", segments: [], proposed: base + "\n```mermaid\nmindmap\n  root((x))\n```\n", sessionId: "s" };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }), undefined, undefined, undefined, drafts);
+    const session = inline.beginCompose("n.md", { from: 4, to: 4 }, "画个图");
+    await inline.send(session.id, "画个图");
+    expect(session.phase).toBe("conflict");
+    expect(session.draft?.proposed).toContain("mindmap");
+    expect(notes.doc).toContain("其他的呢");
+    expect(notes.doc).not.toContain("mindmap");
+    expect(saved.some(item => item.startsWith("save:"))).toBe(true);
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("still writebacks after the teal session was removed mid-run", async () => {
+    const notes = memoryNotes("hello\n");
+    const board = new PresenceBoard();
+    let sessionId = "";
+    const execute: DocExecutor = async ({ onLive, base }) => {
+      onLive({ text: "ok", segments: [] });
+      // Simulate chrome dismiss / drop while the agent is finishing.
+      inline.sessions.delete(sessionId);
+      return { status: "done", text: "ok", segments: [], proposed: base.replace("hello", "HELLO"), sessionId: "s" };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "loud");
+    sessionId = session.id;
+    await inline.send(session.id, "loud");
+    expect(notes.doc).toBe("HELLO\n");
+    expect(inline.sessions.get(sessionId)?.phase).toBe("done");
+    expect(inline.sessions.get(sessionId)?.editRecord?.status).toBe("applied");
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("does not mark applied when the note read-back does not match the merge", async () => {
+    const notes = memoryNotes("a\n");
+    const board = new PresenceBoard();
+    const execute: DocExecutor = async ({ onLive, base }) => {
+      onLive({ text: "ok", segments: [] });
+      return { status: "done", text: "ok", segments: [], proposed: "b\n", sessionId: "s" };
+    };
+    const flaky: NoteAccess = {
+      read: async () => notes.doc,
+      update: async (_p, transform) => {
+        // Pretend the editor accepted the transform, then an external reload reverted it.
+        transform(notes.doc);
+        notes.doc = "a\n";
+      },
+      readTitle: async () => "Note",
+      renameTitle: async () => "Note.md"
+    };
+    const inline = new InlineAgent(flaky, execute, board, () => {}, () => ({ agent: "codex", model: "", thinking: "" }));
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "edit");
+    await inline.send(session.id, "edit");
+    expect(session.phase).toBe("conflict");
+    expect(session.editRecord?.status).toBe("conflict");
+    expect(session.draft?.proposed).toBe("b\n");
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("does not auto-write error / length / stopped partials — parks a recoverable draft instead", async () => {
+    const notes = memoryNotes("base\n");
+    const board = new PresenceBoard();
+    const saved: string[] = [];
+    const drafts = {
+      save: async (id: string) => { saved.push("save:" + id); },
+      remove: async (id: string) => { saved.push("rm:" + id); }
+    };
+
+    const errorExec: DocExecutor = async ({ onLive, base }) => {
+      onLive({ text: "half", segments: [] });
+      return {
+        status: "error", text: "half", segments: [], error: "Pi turn ended with length.",
+        proposed: base + "INCOMPLETE\n", sessionId: "s"
+      };
+    };
+    const inline = new InlineAgent(notes, errorExec, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }),
+      undefined, undefined, undefined, drafts);
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "draw");
+    await inline.send(session.id, "draw");
+    expect(notes.doc).toBe("base\n");
+    expect(session.phase).toBe("conflict");
+    expect(session.draft?.proposed).toContain("INCOMPLETE");
+    expect(session.error).toMatch(/未写入|可恢复|未完成/);
+    expect(saved.some(item => item.startsWith("save:"))).toBe(true);
+    inline.dispose();
+
+    // Active stop after a staged scratch delta: still no writeback.
+    const notes2 = memoryNotes("keep\n");
+    let release!: () => void;
+    let markStarted!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    const stopExec: DocExecutor = async ({ onLive, request, base }) => {
+      onLive({ text: "…", segments: [] });
+      markStarted();
+      await gate;
+      return {
+        status: request.signal.aborted ? "stopped" : "done",
+        text: "…", segments: [],
+        proposed: base + (request.signal.aborted ? "partial\n" : "full\n"),
+        sessionId: "s2"
+      };
+    };
+    const inline2 = new InlineAgent(notes2, stopExec, board, () => {}, () => ({ agent: "claude", model: "", thinking: "" }),
+      undefined, undefined, undefined, drafts);
+    const stopped = inline2.beginCompose("n.md", { from: 0, to: 0 }, "stop me");
+    const pending = inline2.send(stopped.id, "stop me");
+    await started;
+    inline2.stop(stopped.id);
+    release();
+    await pending;
+    expect(notes2.doc).toBe("keep\n");
+    expect(stopped.phase).toBe("conflict");
+    expect(stopped.draft?.proposed).toContain("partial");
+    inline2.dispose();
+    board.dispose();
+  });
+
+  it("marks done with a clear no-change state and clears any prior draft", async () => {
+    const notes = memoryNotes("same\n");
+    const board = new PresenceBoard();
+    const ops: string[] = [];
+    const drafts = {
+      save: async (id: string) => { ops.push("save:" + id); },
+      remove: async (id: string) => { ops.push("rm:" + id); }
+    };
+    const execute: DocExecutor = async ({ onLive, base }) => {
+      onLive({ text: "no edit", segments: [] });
+      return { status: "done", text: "no edit", segments: [], proposed: base, sessionId: "s" };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }),
+      undefined, undefined, undefined, drafts);
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "noop");
+    await inline.send(session.id, "noop");
+    expect(session.phase).toBe("done");
+    expect(session.error).toBeUndefined();
+    expect(session.draft).toBeUndefined();
+    expect(session.editRecord).toBeUndefined();
+    expect(notes.doc).toBe("same\n");
+    expect(ops.some(item => item.startsWith("rm:"))).toBe(true);
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("runs a correction queue without applying a prior incomplete proposed first", async () => {
+    const notes = memoryNotes("A\n");
+    const board = new PresenceBoard();
+    const seen: string[] = [];
+    let releaseFirst!: () => void;
+    let markStarted!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    const execute: DocExecutor = async ({ onLive, request, base }) => {
+      const prompt = request.prompt;
+      onLive({ text: "…", segments: [] });
+      if (prompt.includes("纠正")) {
+        seen.push(base);
+        return {
+          status: "done", text: "fixed", segments: [],
+          proposed: base.replace("A", "A-fixed"), sessionId: "s2"
+        };
+      }
+      // First turn is inside execute (past the pre-execute abort check).
+      markStarted();
+      await firstGate;
+      return {
+        status: request.signal.aborted ? "stopped" : "done",
+        text: "old", segments: [], proposed: base + "OLD\n", sessionId: "s"
+      };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "claude", model: "", thinking: "" }));
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "fix");
+    const pending = inline.send(session.id, "fix");
+    await started;
+    await expect(inline.steer(session.id, "纠正：只要 A-fixed")).resolves.toBeUndefined();
+    releaseFirst();
+    await pending;
+    expect(notes.doc).toBe("A-fixed\n");
+    expect(notes.doc).not.toContain("OLD");
+    expect(seen[0]).toBe("A\n"); // correction saw the original, not OLD
+    expect(session.phase).toBe("done");
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("serializes pending.json save/remove so concurrent writes do not clobber", async () => {
+    const { Serial } = await import("../src/core/storage");
+    const io = new Serial();
+    let file: Record<string, { v: number }> = {};
+    const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const save = (id: string, v: number) => io.run(async () => {
+      const all = { ...file };
+      await delay(5);
+      all[id] = { v };
+      file = all;
+    });
+    const remove = (id: string) => io.run(async () => {
+      const all = { ...file };
+      await delay(5);
+      delete all[id];
+      file = all;
+    });
+    await Promise.all([save("a", 1), save("b", 2), remove("a"), save("c", 3)]);
+    expect(file).toEqual({ b: { v: 2 }, c: { v: 3 } });
+    expect(file).not.toHaveProperty("a");
+  });
+
+  it("uses confirmPersisted at the apply boundary and keeps a draft when it fails", async () => {
+    const notes = memoryNotes("x\n");
+    const board = new PresenceBoard();
+    const execute: DocExecutor = async ({ onLive }) => {
+      onLive({ text: "ok", segments: [] });
+      return { status: "done", text: "ok", segments: [], proposed: "y\n", sessionId: "s" };
+    };
+    const access: NoteAccess = {
+      read: async () => notes.doc,
+      update: async (_p, transform) => { notes.doc = transform(notes.doc); },
+      readTitle: async () => "Note",
+      renameTitle: async () => "Note.md",
+      confirmPersisted: async () => false
+    };
+    const inline = new InlineAgent(access, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "edit");
+    await inline.send(session.id, "edit");
+    // update ran, but persistence check failed → conflict draft, not success toast.
+    expect(session.phase).toBe("conflict");
+    expect(session.editRecord?.status).toBe("conflict");
+    expect(session.draft?.proposed).toBe("y\n");
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("passes a zero-width insertion anchor into doc context for blank-line slash", async () => {
+    const notes = memoryNotes("head\n\ntail\n");
+    const board = new PresenceBoard();
+    let saw: { status?: string; range?: { from: number; to: number } } | undefined;
+    const at = "head\n".length; // empty line between head and tail
+    const execute: DocExecutor = async ({ thread, onLive, base }) => {
+      const { resolveAnchor } = await import("../src/core/anchorEngine");
+      saw = resolveAnchor(thread.anchor, base);
+      onLive({ text: "ok", segments: [] });
+      return { status: "done", text: "ok", segments: [], proposed: base, sessionId: "s" };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+    const session = inline.beginCompose("n.md", { from: at, to: at }, "slash");
+    await inline.send(session.id, "slash");
+    expect(saw).toEqual({ status: "anchored", range: { from: at, to: at } });
+    expect(session.phase).toBe("done");
+    inline.dispose();
+    board.dispose();
+  });
+});

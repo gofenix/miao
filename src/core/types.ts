@@ -2,11 +2,11 @@ import type { LineChange } from "./lineDiff";
 import type { AgentKind, RuntimeChoice } from "../runtime/runtimeSelection";
 export type Range = { from: number; to: number };
 export type AnchorStatus = "anchored" | "updatedByAgent" | "ambiguous" | "orphaned";
-export type AnchorTarget = "body" | "title";
+export type AnchorTarget = "body" | "title" | "document";
 export type TextAnchor = { quote: string; prefix: string; suffix: string; offsetHint: number; status: AnchorStatus; updatedQuote?: string; target?: AnchorTarget };
 export type Shape = "minimized" | "collapsed" | "expanded" | "docked";
 export type Attachment = { path: string; name: string };
-export type ToolStep = { id: string; name: string; input: string; target?: string; output?: string; failed?: boolean; durationMs?: number };
+export type ToolStep = { id: string; name: string; server?: string; input: string; target?: string; output?: string; failed?: boolean; durationMs?: number };
 export type LiveChatSegment =
   | { type: "text" | "thinking"; text: string }
   | { type: "tools"; steps: ToolStep[] };
@@ -19,17 +19,30 @@ export type CommentEditRecord = {
   reverted: boolean; status: "applied" | "conflict" | "kept";
 };
 export type FileUndo = { path: string; before: string | null; after: string; reverted?: boolean };
+export type Reaction = { emoji: string; at: number };
 export type Message = {
-  id: string; role: "user" | "assistant"; text: string; at: number;
+  id: string; role: "user" | "assistant"; text: string; at: number; editedAt?: number; retrying?: boolean; reactions?: Reaction[];
   attachments?: Attachment[]; segments?: LiveChatSegment[]; changes?: FileChange[];
   agent?: AgentKind; sourcePath?: string; durationMs?: number; editRecord?: CommentEditRecord; fileUndo?: FileUndo[];
   status?: "done" | "stopped" | "error"; error?: string;
 };
-export type ChatSession = { id: string; title: string; updatedAt: number; runtimeSession?: string; runtimeAgent?: AgentKind; messages: Message[] };
+export type ChatSession = {
+  id: string; title: string; updatedAt: number; messages: Message[];
+  /** Next-message selector for this chat — independent of the last runner `runtimeAgent`. */
+  runtimeChoice?: RuntimeChoice;
+  runtimeSession?: string; runtimeAgent?: AgentKind;
+  runtimeSessions?: Partial<Record<AgentKind, { id: string; count: number; protocol?: number }>>;
+  sessionProtocol?: number;
+};
 export type ChatEntry = Pick<ChatSession, "id" | "title" | "updatedAt">;
 export type CommentThread = {
+  runtimeChoice?: RuntimeChoice; personal?: boolean;
   id: string; anchor: TextAnchor; messages: Message[]; runtimeSession?: string; runtimeAgent?: AgentKind;
-  resolvedAt?: number;
+  /** Per-engine native IDs so switching agents and switching back can resume. */
+  runtimeSessions?: Partial<Record<AgentKind, { id: string; count: number; protocol?: number }>>;
+  /** Only resume native sessions recorded under the current SESSION_PROTOCOL. */
+  sessionProtocol?: number;
+  resolvedAt?: number; deleted?: boolean;
   proposal?: { base: string; proposed: string };
 };
 export type NoteComments = { id: string; threads: CommentThread[] };

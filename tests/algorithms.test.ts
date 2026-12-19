@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { anchorAfterAgentEdit, makeAnchor, makeAnchorFromPlainSelection, resolveAnchor } from "../src/core/anchorEngine";
+import { anchorAfterAgentEdit, insertionAnchor, makeAnchor, makeAnchorFromPlainSelection, resolveAnchor } from "../src/core/anchorEngine";
 import { diffStats, editsWithOffsets, hunks, lineDiff, lines, minimalEdit } from "../src/core/lineDiff";
-import { threeWayMerge } from "../src/core/threeWayMerge";
+import { conflictRegions, resolvePrefer, threeWayMerge } from "../src/core/threeWayMerge";
+import { applyLocalEdits } from "../src/editor/noteWrite";
 import { cardHeightLimit, layoutBadges, layoutCards } from "../src/editor/layout";
 describe("AnchorEngine", () => {
   it("stores 64 code points of context and UTF-16 offset with emoji", () => {
@@ -50,6 +51,19 @@ describe("AnchorEngine", () => {
     expect(resolveAnchor(updated, after)).toEqual({ status: "updatedByAgent", range: { from: 6, to: 14 } });
     expect(resolveAnchor(updated, "first\nold\nlast").status).toBe("anchored");
   });
+  it("resolves empty-line / EOF slash insertion to a zero-width range, not orphaned", () => {
+    const blank = "alpha\n\nbeta\n";
+    const at = blank.indexOf("\n\n") + 1; // caret on the empty line
+    const anchor = insertionAnchor(blank, at);
+    expect(anchor.quote).toBe("");
+    expect(anchor.offsetHint).toBe(at);
+    expect(anchor.prefix.endsWith("alpha\n") || anchor.prefix.endsWith("alpha")).toBe(true);
+    expect(resolveAnchor(anchor, blank)).toEqual({ status: "anchored", range: { from: at, to: at } });
+
+    const eof = "tail\n";
+    const end = insertionAnchor(eof, eof.length);
+    expect(resolveAnchor(end, eof)).toEqual({ status: "anchored", range: { from: eof.length, to: eof.length } });
+  });
 });
 describe("LineDiff", () => {
   it("preserves line breaks and exact missing final newline", () => {
@@ -83,9 +97,59 @@ describe("ThreeWayMerge", () => {
     expect(threeWayMerge("a\nb\n", "A\nb\n", "AA\nb\n")).toEqual({ kind: "conflict", base: "a\nb\n", current: "A\nb\n", proposed: "AA\nb\n" });
     expect(threeWayMerge("a\nb\n", "a\nx\nb\n", "a\ny\nb\n").kind).toBe("conflict");
   });
+  it("resolvePrefer takes AI only on conflict hunks and keeps non-overlapping human edits", () => {
+    // Human changed A and B; AI changed A and C → adopting AI keeps B, takes AI's A, keeps/adds C.
+    const base = "A\nB\nC\n";
+    const current = "A!\nB!\nC\n";
+    const proposed = "A!!\nB\nC!\n";
+    expect(threeWayMerge(base, current, proposed).kind).toBe("conflict");
+    expect(resolvePrefer(base, current, proposed, "theirs").text).toBe("A!!\nB!\nC!\n");
+    expect(resolvePrefer(base, current, proposed, "ours").text).toBe("A!\nB!\nC!\n");
+  });
+  it("resolvePrefer replaces same-point inserts instead of concatenating AI+human", () => {
+    const base = "a\nb\n";
+    const current = "a\nx\nb\n";
+    const proposed = "a\ny\nb\n";
+    expect(threeWayMerge(base, current, proposed).kind).toBe("conflict");
+    expect(resolvePrefer(base, current, proposed, "theirs").text).toBe("a\ny\nb\n");
+    expect(resolvePrefer(base, current, proposed, "ours").text).toBe("a\nx\nb\n");
+  });
+  it("describe conflict regions without requiring a full-doc replace", () => {
+    const regions = conflictRegions("alpha\nbeta\ngamma\n", "ALPHA\nbeta\nGAMMA\n", "alpha!\nbeta\ngamma\n");
+    expect(regions.length).toBeGreaterThan(0);
+    expect(regions.some(item => item.currentText.includes("ALPHA") || item.proposedText.includes("alpha!"))).toBe(true);
+  });
+  it("applyLocalEdits dispatches one CM6 change set for multi-hunk edits", () => {
+    let doc = "line1\nline2\nline3\n";
+    const dispatches: { from: number; to: number; insert: string }[][] = [];
+    const editor = {
+      getValue: () => doc,
+      offsetToPos: (offset: number) => ({ line: 0, ch: offset }),
+      replaceRange: () => { throw new Error("replaceRange should not run when cm.dispatch exists"); },
+      setSelections: () => { throw new Error("must not restore absolute selections"); },
+      scrollTo: () => { throw new Error("must not restore absolute scroll"); },
+      cm: {
+        dispatch: (tr: { changes: { from: number; to: number; insert: string }[] }) => {
+          dispatches.push(tr.changes);
+          // CM6 ChangeSet: all from/to refer to the original document.
+          for (const change of [...tr.changes].sort((a, b) => b.from - a.from)) {
+            doc = doc.slice(0, change.from) + change.insert + doc.slice(change.to);
+          }
+        }
+      }
+    };
+    // Insert a header above while also editing the last line — single transaction.
+    applyLocalEdits(editor, "line1\nline2\nline3\n", "HEAD\nline1\nline2\nLINE3\n");
+    expect(dispatches).toHaveLength(1);
+    expect(dispatches[0]!.length).toBeGreaterThan(1);
+    expect(doc).toBe("HEAD\nline1\nline2\nLINE3\n");
+    // Original mid-doc offset 6 ("line2") maps forward by the HEAD insert length.
+    const head = "HEAD\n".length;
+    expect(doc.slice(6 + head, 6 + head + 5)).toBe("line2");
+  });
 });
 describe("non-overlapping floating card layout", () => {
-  it("keeps the first anchor above a later selected card when they collide", () => {
+  it("keeps the selected card on its anchor and nudges an earlier collision upward", () => {
     const placed = layoutCards([
       { id: "第二处正文锚点", anchor: 140, selected: true, height: 150 },
       { id: "第一处正文锚点", anchor: 80, height: 150 }
@@ -93,8 +157,8 @@ describe("non-overlapping floating card layout", () => {
 
     expect(placed.map(card => card.id)).toEqual(["第一处正文锚点", "第二处正文锚点"]);
     const [first, second] = placed;
+    expect(second!.top).toBe(140);
     expect(first!.top + 150 + 8).toBeLessThanOrEqual(second!.top);
-    expect(second!.top).toBe(200);
   });
 
   it("keeps the nearest cards around the selected card in document order when space runs out", () => {
@@ -106,17 +170,18 @@ describe("non-overlapping floating card layout", () => {
       { id: "last", anchor: 140, height: 35 }
     ], 20, 186);
 
-    expect(placed.map(card => [card.id, card.top])).toEqual([["before", 20], ["selected", 73], ["after", 136]]);
+    expect(placed.map(card => [card.id, card.top])).toEqual([["before", 47], ["selected", 100], ["after", 163]]);
   });
 
-  it("packs unselected cards backward from the viewport end without reordering tied anchors", () => {
+  it("packs unselected cards forward from their anchors without reordering tied anchors", () => {
     const placed = layoutCards([
       { id: "later", anchor: 240, height: 70 },
       { id: "first", anchor: 180, height: 35 },
       { id: "second", anchor: 180, height: 45 }
     ], 42, 220);
 
-    expect(placed.map(card => [card.id, card.top])).toEqual([["first", 54], ["second", 97], ["later", 150]]);
+    // "later" sits fully below the rail, so it keeps its natural top and does not pin to max.
+    expect(placed.map(card => [card.id, card.top])).toEqual([["first", 180], ["second", 223], ["later", 240]]);
   });
 
   it("reserves anchor proximity for the selected card", () => {
@@ -126,9 +191,14 @@ describe("non-overlapping floating card layout", () => {
     expect(placed.find(item => item.id === "high")?.top).toBe(90);
     for (let i = 1; i < placed.length; i++) expect(placed[i]!.top - placed[i - 1]!.top - placed[i - 1]!.height).toBeGreaterThanOrEqual(8);
   });
-  it("skips cards that cannot fit and clamps at viewport edges", () => {
+  it("lets offscreen cards keep natural tops instead of clamping to the rail edges", () => {
     expect(layoutCards([{ id: "anchor", anchor: 120, height: 49, selected: true }, { id: "overflow", anchor: 40, height: 60 },
-      { id: "too tall", anchor: 10, height: 200 }], 0, 100)).toEqual([{ id: "anchor", anchor: 120, height: 49, top: 51, selected: true }]);
+      { id: "too tall", anchor: 10, height: 200 }], 0, 100)).toEqual([
+      { id: "overflow", anchor: 40, height: 60, top: 40 },
+      { id: "anchor", anchor: 120, height: 49, top: 120, selected: true }
+    ]);
+    expect(layoutCards([{ id: "above", anchor: -80, height: 40, selected: true }], 10, 200))
+      .toEqual([{ id: "above", anchor: -80, height: 40, top: -80, selected: true }]);
   });
   it("caps unselected cards and makes deferred cards reachable and selectable", () => {
     const targets = [40, 41, 42, 43].map((anchor, id) => ({ id: String(id), anchor }));

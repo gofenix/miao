@@ -1,12 +1,48 @@
-import { hunks, lines, type LineHunk } from "./lineDiff";
+import { applyHunks, hunks, lines, type LineHunk } from "./lineDiff";
 export type MergeResult =
   | { kind: "clean"; text: string; autoMerged: boolean }
   | { kind: "conflict"; base: string; current: string; proposed: string };
+export type ConflictRegion = {
+  /** 1-based inclusive line numbers in `current` for the conflict span. */
+  currentFrom: number;
+  currentTo: number;
+  currentText: string;
+  proposedText: string;
+  baseText: string;
+};
 function overlaps(a: LineHunk, b: LineHunk): boolean {
   if (a.from === a.to && b.from === b.to) return a.from === b.from;
   if (a.from === a.to) return b.from < a.from && a.from < b.to;
   if (b.from === b.to) return a.from < b.from && b.from < a.to;
   return a.from < b.to && b.from < a.to;
+}
+function identical(a: LineHunk, b: LineHunk): boolean {
+  return a.from === b.from && a.to === b.to && a.lines.join("") === b.lines.join("");
+}
+/** Map a base-line index through a side's hunks into that side's line index. */
+function mapBaseLine(baseLine: number, side: LineHunk[]): number {
+  let shift = 0;
+  for (const edit of side) {
+    if (edit.from >= baseLine) break;
+    const removed = edit.to - edit.from;
+    const inserted = edit.lines.length;
+    if (edit.to > baseLine) {
+      // Interior of a multi-line hunk: keep sibling human lines when only part conflicts.
+      const offset = baseLine - edit.from;
+      if (removed === inserted) return edit.from + shift + offset;
+      const ratio = inserted / Math.max(removed, 1);
+      return edit.from + shift + Math.min(inserted, Math.floor(offset * ratio));
+    }
+    shift += inserted - removed;
+  }
+  return baseLine + shift;
+}
+
+/** Span occupied by a base hunk after it has been applied into `side`'s document. */
+function hunkSpanIn(side: LineHunk[], hunk: LineHunk): { from: number; to: number } {
+  const from = mapBaseLine(hunk.from, side);
+  if (hunk.from === hunk.to) return { from, to: from + hunk.lines.length };
+  return { from, to: mapBaseLine(hunk.to, side) };
 }
 export function threeWayMerge(base: string, current: string, proposed: string): MergeResult {
   if (base === current) return { kind: "clean", text: proposed, autoMerged: false };
@@ -21,19 +57,109 @@ export function threeWayMerge(base: string, current: string, proposed: string): 
     for (let i = cursor; i < ours.length && ours[i]!.from <= edit.to; i++) {
       const existing = ours[i]!;
       if (!overlaps(existing, edit)) continue;
-      if (existing.from !== edit.from || existing.to !== edit.to || existing.lines.join("") !== edit.lines.join("")) {
-        return { kind: "conflict", base, current, proposed };
-      }
+      if (!identical(existing, edit)) return { kind: "conflict", base, current, proposed };
       matched = true;
     }
     if (!matched) pending.push(edit);
   }
-  const source = lines(base);
-  const output: string[] = [];
-  cursor = 0;
-  for (const edit of pending.sort((a, b) => a.from - b.from || a.to - b.to)) {
-    output.push(source.slice(cursor, edit.from).join(""), edit.lines.join(""));
-    cursor = edit.to;
+  return { kind: "clean", text: applyHunks(base, pending), autoMerged: true };
+}
+
+/**
+ * Resolve a known conflict by starting from the human document and applying
+ * only AI hunks: non-overlapping ones always, overlapping ones only when
+ * prefer === "theirs". Never wholesale-replaces the document with `proposed`.
+ *
+ * Important: human adjacent edits may be one LineHunk — we map base spans into
+ * `current` so adopting AI on line A does not discard an unrelated human edit on B.
+ * Same-point inserts replace the human span (never concatenate AI+human).
+ * Unsafe mappings refuse rather than invent a merge.
+ */
+export function resolvePrefer(
+  base: string, current: string, proposed: string, prefer: "theirs" | "ours"
+): { text: string; autoMerged: boolean } {
+  if (base === current) return { text: proposed, autoMerged: false };
+  if (base === proposed || current === proposed) return { text: current, autoMerged: false };
+  const clean = threeWayMerge(base, current, proposed);
+  if (clean.kind === "clean") return { text: clean.text, autoMerged: clean.autoMerged };
+  const ours = hunks(base, current);
+  const theirs = hunks(base, proposed);
+  // Work in current-line space so untouched human hunks stay put.
+  let cur = lines(current);
+  // Apply from the bottom so earlier mapped indices stay valid.
+  const plans: { from: number; to: number; lines: string[] }[] = [];
+  for (const edit of theirs) {
+    const conflicts = ours.filter(existing => overlaps(existing, edit) && !identical(existing, edit));
+    if (conflicts.length && prefer === "ours") continue;
+    if (!conflicts.length) {
+      const same = ours.some(existing => overlaps(existing, edit) && identical(existing, edit));
+      if (same) continue;
+      const from = mapBaseLine(edit.from, ours);
+      const to = edit.from === edit.to ? from : mapBaseLine(edit.to, ours);
+      if (from > to || from < 0 || to > cur.length) {
+        throw new Error("冲突位置无法安全映射，未采用 AI。");
+      }
+      plans.push({ from, to, lines: edit.lines });
+      continue;
+    }
+    // Same-point inserts: replace the human insert span (never concatenate AI+human).
+    // Replacements: map only the AI edit's base span so adjacent human edits survive.
+    if (edit.from === edit.to) {
+      const inserts = conflicts.filter(item => item.from === item.to);
+      if (!inserts.length) throw new Error("同点插入冲突无法安全映射，未采用 AI。");
+      const spans = inserts.map(item => hunkSpanIn(ours, item));
+      const from = Math.min(...spans.map(span => span.from));
+      const to = Math.max(...spans.map(span => span.to));
+      if (from > to || from < 0 || to > cur.length) {
+        throw new Error("冲突位置无法安全映射，未采用 AI。");
+      }
+      plans.push({ from, to, lines: edit.lines });
+      continue;
+    }
+    const from = mapBaseLine(edit.from, ours);
+    const to = mapBaseLine(edit.to, ours);
+    if (from > to || from < 0 || to > cur.length) {
+      throw new Error("冲突位置无法安全映射，未采用 AI。");
+    }
+    plans.push({ from, to, lines: edit.lines });
   }
-  return { kind: "clean", text: output.join("") + source.slice(cursor).join(""), autoMerged: true };
+  // Refuse overlapping planned replacements — safer than inventing an order.
+  const ordered = [...plans].sort((a, b) => a.from - b.from || a.to - b.to);
+  for (let i = 1; i < ordered.length; i++) {
+    if (ordered[i]!.from < ordered[i - 1]!.to) {
+      throw new Error("多处冲突互相重叠，未采用 AI。");
+    }
+  }
+  for (const plan of plans.sort((a, b) => b.from - a.from || b.to - a.to)) {
+    cur = [...cur.slice(0, plan.from), ...plan.lines, ...cur.slice(plan.to)];
+  }
+  return { text: cur.join(""), autoMerged: true };
+}
+
+/** Human-readable conflict spans for UI (overlapping hunks only). */
+export function conflictRegions(base: string, current: string, proposed: string): ConflictRegion[] {
+  const ours = hunks(base, current);
+  const theirs = hunks(base, proposed);
+  const source = lines(base);
+  const currentLines = lines(current);
+  const proposedLines = lines(proposed);
+  const regions: ConflictRegion[] = [];
+  for (const edit of theirs) {
+    const conflicts = ours.filter(existing => overlaps(existing, edit) && !identical(existing, edit));
+    if (!conflicts.length) continue;
+    const from = Math.min(edit.from, ...conflicts.map(item => item.from));
+    const to = Math.max(edit.to, ...conflicts.map(item => item.to));
+    const curFrom = mapBaseLine(from, ours);
+    const curTo = mapBaseLine(to, ours);
+    const propFrom = mapBaseLine(from, theirs);
+    const propTo = mapBaseLine(to, theirs);
+    regions.push({
+      currentFrom: curFrom + 1,
+      currentTo: Math.max(curFrom + 1, curTo),
+      currentText: currentLines.slice(curFrom, Math.max(curFrom, curTo)).join(""),
+      proposedText: proposedLines.slice(propFrom, Math.max(propFrom, propTo)).join(""),
+      baseText: source.slice(from, to).join("")
+    });
+  }
+  return regions;
 }

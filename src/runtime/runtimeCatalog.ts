@@ -70,7 +70,7 @@ export class PiRuntimeCatalog {
         settled = true;
         clearTimeout(timer);
         this.probes.delete(binary);
-        if (value === undefined) { owned.stop(); reject(new Error("Pi 模型目录探测失败。")); }
+        if (value === undefined) { owned.stop(); reject(new Error("无法获取 Pi 模型列表。")); }
         else resolve(value);
       };
       const timer = setTimeout(() => finish(), 10_000);

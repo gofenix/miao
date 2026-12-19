@@ -1,15 +1,16 @@
-import { anchorAfterAgentEdit } from "./anchorEngine";
+import { anchorAfterAgentEdit, resolveAnchor } from "./anchorEngine";
 import { lineDiff } from "./lineDiff";
+import { applyNativeSession, resumableNativeSession } from "./nativeSession";
 import { proposedTitle } from "./noteTitle";
 import { Observable } from "./observable";
 import { Serial } from "./storage";
-import { threeWayMerge } from "./threeWayMerge";
-import { errorText, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type TitleChange, type TextAnchor } from "./types";
+import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
+import { errorText, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
 import { mentionedAgent, type RuntimeChoice } from "../runtime/runtimeSelection";
 export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
-  onLive: (result: Pick<TurnResult, "segments" | "text">) => void;
+  onLive: (result: Pick<TurnResult, "segments" | "text"> & { retrying?: boolean }) => void;
 };
 export type DocResult = TurnResult & { proposed?: string; proposedTitle?: string };
 export type DocExecutor = (job: DocJob) => Promise<DocResult>;
@@ -24,9 +25,34 @@ export interface NoteAccess {
   update(path: string, transform: (current: string) => string): Promise<void>;
   readTitle(path: string): Promise<string>;
   renameTitle(path: string, before: string, after: string): Promise<string>;
+  /**
+   * Task-boundary persistence check after a plugin write.
+   * Must not overwrite the open editor with stale disk, and must fail if the
+   * user typed past `expected` while we were flushing.
+   */
+  confirmPersisted?(path: string, expected: string): Promise<boolean>;
 }
-type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean; railOverride?: boolean };
+type FollowUp = { id: string; text: string; attachments: Attachment[]; runtime: RuntimeChoice; correction?: boolean; oneShot?: boolean };
+type ActiveComment = { note: NoteState; abort: AbortController; steering: import("../runtime/types").Steering; writing: boolean };
+type SelectionDraft = { anchor: TextAnchor; key: string };
+type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean; railOverride?: boolean; draft?: SelectionDraft; savedDrafts?: SelectionDraft[]; resolveUndo?: { id: string; quote: string }; rebindId?: string };
 export const mentionsPi = (text: string): boolean => mentionedAgent(text, ["pi"]) === "pi";
+export function anchorHeading(anchor: TextAnchor): string {
+  if (anchor.target === "document") return "全文";
+  if (anchor.target === "title") return anchor.updatedQuote || anchor.quote || "标题";
+  return (anchor.status === "updatedByAgent" ? anchor.updatedQuote : anchor.quote) || "评论";
+}
+export function commentPermalink(notePath: string, id: string): string {
+  return "obsidian://miao-comment?path=" + encodeURIComponent(notePath) + "&id=" + encodeURIComponent(id);
+}
+export function parseCommentPermalink(value: string): { path: string; id: string } | undefined {
+  let url: URL;
+  try { url = new URL(value); } catch { return; }
+  if (url.protocol !== "obsidian:" || url.hostname !== "miao-comment") return;
+  const path = url.searchParams.get("path"), id = url.searchParams.get("id");
+  if (!path || !id) return;
+  return { path, id };
+}
 export function canUndoEdit(edit: CommentEditRecord): boolean {
   return edit.status === "applied" && !edit.reverted && (!!edit.title ||
     (edit.appliedText != null && (edit.beforeApply ?? edit.base) !== edit.appliedText));
@@ -42,31 +68,165 @@ function record(base: string, proposed: string, status: CommentEditRecord["statu
 export class Comments extends Observable {
   path?: string;
   selected?: string;
-  draft?: { anchor: TextAnchor; key: string };
+  /** Bumped only on intentional rail focus so packed scroll can re-run for the same id. */
+  railReveal = 0;
+  get draft() { return this.currentNote?.draft; }
+  get parkedDrafts() { return this.currentNote?.savedDrafts ?? []; }
+  get resolveUndo() { return this.currentNote?.resolveUndo; }
+  get rebindArmed() { return this.currentNote?.rebindId; }
   private readonly edits = new Set<string>();
   private readonly writes = new Serial();
-  readonly active = new Map<string, { note: NoteState; abort: AbortController }>();
+  readonly active = new Map<string, ActiveComment>();
+  readonly queues = new Map<string, FollowUp[]>();
+  private discardQueue(id: string): void {
+    for (const item of this.queues.get(id) ?? []) this.cancelQueued(id, item.id);
+  }
+  cancelQueued(id: string, key: string): void {
+    const queue = this.queues.get(id);
+    const item = queue?.find(entry => entry.id === key);
+    if (!item || !queue) return;
+    this.queues.set(id, queue.filter(entry => entry !== item));
+    if (queue.length === 1) this.queues.delete(id);
+    for (const file of item.attachments) void this.cleanup(file.path).catch(this.report);
+    this.publish();
+  }
+  async steer(id: string, text: string): Promise<void> {
+    const active = this.active.get(id);
+    const thread = active?.note.threads.find(t => t.id === id);
+    if (!active || !thread?.runtimeChoice || active.writing || active.abort.signal.aborted)
+      throw new Error("当前回复已结束或正在写入，请作为新消息发送。");
+    if (active.steering.send) {
+      const reply = thread.messages.at(-1)!;
+      await active.steering.send(text);
+      if (!this.live(active.note, thread)) return;
+      thread.messages.splice(thread.messages.indexOf(reply), 0, message("user", text));
+      this.publish();
+      await this.saveThread(active.note).catch(this.report);
+      return;
+    }
+    if (thread.runtimeChoice.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    const item = { id: uid(), text, attachments: [], runtime: thread.runtimeChoice, correction: true };
+    this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
+    active.abort.abort();
+    this.publish();
+  }
+  resumeQueue(id: string): void {
+    const note = this.currentNote, thread = note?.threads.find(t => t.id === id);
+    if (note && thread && !this.active.has(id) && !this.edits.has(id) && thread.resolvedAt == null)
+      void this.next(note, thread).catch(this.report);
+  }
+  private async next(note: NoteState, thread: CommentThread): Promise<void> {
+    const queue = this.queues.get(thread.id);
+    const item = queue?.shift();
+    if (!queue?.length) this.queues.delete(thread.id);
+    if (!item) return;
+    thread.messages.push(message("user", item.text, item.attachments));
+    await this.dispatch(note, thread, item.runtime, !!item.correction, !item.oneShot);
+  }
   private readonly states = new Map<string, NoteState>();
   private readonly pending = new Map<NoteState, Promise<void>>();
   private closed = false;
   constructor(private readonly store: CommentRepository, private readonly notes: NoteAccess, private readonly execute: DocExecutor,
-    private readonly cleanup: (path: string) => Promise<void>, private readonly report: (failure: unknown) => void) { super(); }
+    private readonly cleanup: (path: string) => Promise<void>, private readonly report: (failure: unknown) => void,
+    private readonly releaseDraft?: (key: string) => void, private readonly hasDraftContent?: (key: string) => boolean,
+    private readonly onReply?: (path: string, id: string, reply: CommentThread["messages"][number]) => void) { super(); }
   get threads(): CommentThread[] { return this.path ? this.states.get(this.path)?.threads ?? [] : []; }
+  // Only the complete Markdown source can establish that a quote disappeared.
+  // Keep this reversible so undoing a deletion restores the discussion.
+  private source?: string;
+  private resolutions = new WeakMap<TextAnchor, ReturnType<typeof resolveAnchor>>();
+  private missing = new WeakSet<CommentThread>();
+  resolveBody(anchor: TextAnchor, source: string) {
+    if (source !== this.source) {
+      this.source = source;
+      this.resolutions = new WeakMap();
+    }
+    let result = this.resolutions.get(anchor);
+    if (!result) {
+      result = resolveAnchor(anchor, source);
+      this.resolutions.set(anchor, result);
+    }
+    return result;
+  }
+  isHistorical(thread: CommentThread): boolean {
+    return thread.resolvedAt != null || this.missing.has(thread);
+  }
+  updateSource(source: string): void {
+    let changed = false;
+    for (const thread of this.threads) {
+      const { id, anchor } = thread;
+      const missing = anchor.target !== "document" && anchor.target !== "title" &&
+        !this.active.has(id) && !this.queues.has(id) && !this.edits.has(id) &&
+        this.resolveBody(anchor, source).status === "orphaned";
+      if (missing === this.missing.has(thread)) continue;
+      if (missing) {
+        this.missing.add(thread);
+        if (this.selected === id) this.selected = undefined;
+      } else this.missing.delete(thread);
+      changed = true;
+    }
+    if (changed) this.publish();
+  }
   get ready(): boolean { return !!this.path && this.states.get(this.path)?.loaded === true; }
   async open(path?: string): Promise<void> {
-    if (this.path !== path) { this.selected = undefined; this.draft = undefined; this.path = path; this.publish(); }
+    if (this.path !== path) { this.selected = undefined; this.path = path; this.publish(); }
     if (path) await this.load(path);
     this.publish();
   }
-  contentsEdited(): void { this.publish(); }
-  select(id?: string, { preserveDraft = false } = {}): void {
+  private anchorTimers = new Map<NoteState, ReturnType<typeof setTimeout>>();
+  anchorsChanged(): void {
+    const note = this.currentNote;
+    if (!note) return;
+    clearTimeout(this.anchorTimers.get(note));
+    this.anchorTimers.set(note, setTimeout(() => {
+      this.anchorTimers.delete(note);
+      void this.saveThread(note).catch(this.report);
+    }, 500));
+  }
+  contentRevision = 0;
+  contentsEdited(): void { this.contentRevision++; this.publish(); }
+  select(id?: string): void {
     this.selected = id;
-    if (!preserveDraft) this.draft = undefined;
+    this.publish();
+  }
+  closeDraft(): void {
+    const note = this.currentNote;
+    if (note?.draft) {
+      this.releaseDraft?.(note.draft.key);
+      note.draft = note.savedDrafts?.pop();
+      this.publish();
+    }
+  }
+  dismissDraft(): void {
+    const note = this.currentNote;
+    const draft = note?.draft;
+    if (!note || !draft) return;
+    if (this.hasDraftContent?.(draft.key) === false) this.releaseDraft?.(draft.key);
+    else if (!note.savedDrafts?.some(item => item.key === draft.key)) (note.savedDrafts ??= []).push(draft);
+    note.draft = undefined;
+    this.publish();
+  }
+  restoreParked(key: string): void {
+    const note = this.currentNote;
+    if (!note) return;
+    if (note.draft?.key === key) { note.railOverride = true; this.selected = undefined; this.publish(); return; }
+    const saved = note.savedDrafts ?? [];
+    const index = saved.findIndex(item => item.key === key);
+    if (index < 0) return;
+    const [restored] = saved.splice(index, 1);
+    if (note.draft) {
+      if (this.hasDraftContent?.(note.draft.key) === false) this.releaseDraft?.(note.draft.key);
+      else saved.push(note.draft);
+    }
+    note.savedDrafts = saved;
+    note.draft = restored;
+    note.railOverride = true;
+    this.selected = undefined;
     this.publish();
   }
   private get currentNote(): NoteState | undefined { return this.path ? this.states.get(this.path) : undefined; }
   railExpanded(wide: boolean): boolean {
-    return !!(this.draft || this.threads.some(thread => thread.resolvedAt == null)) &&
+    return !!(this.draft || this.parkedDrafts.length || this.threads.some(thread => !this.isHistorical(thread))) &&
       (this.currentNote?.railOverride ?? wide);
   }
   setRailExpanded(expanded: boolean): void {
@@ -77,43 +237,120 @@ export class Comments extends Observable {
   }
   selectInRail(id: string): void {
     if (this.currentNote) this.currentNote.railOverride = true;
-    if (this.selected !== id || this.draft) this.select(id);
-    else this.publish();
+    this.railReveal++;
+    this.select(id);
   }
-  startDraft(anchor: TextAnchor): void {
-    if (this.currentNote) this.currentNote.railOverride = true;
-    this.selected = undefined;
-    this.draft = { anchor, key: uid() };
+  /** Re-scroll the rail without changing selection (draft jump / same-card re-click). */
+  nudgeRailReveal(): void {
+    this.railReveal++;
     this.publish();
   }
-  stop(id: string): void { this.active.get(id)?.abort.abort(); }
-  dispose(): void { this.closed = true; for (const entry of this.active.values()) entry.abort.abort(); }
-  async send(text: string, attachments: Attachment[], id?: string, runtime?: RuntimeChoice): Promise<void> {
+  startDraft(anchor: TextAnchor): void {
+    const note = this.currentNote;
+    if (!note) return;
+    note.railOverride = true;
+    this.railReveal++;
+    this.selected = undefined;
+    const matches = (draft: SelectionDraft) => draft.anchor.target === anchor.target &&
+      draft.anchor.offsetHint === anchor.offsetHint && draft.anchor.quote === anchor.quote;
+    if (!note.draft || !matches(note.draft)) {
+      if (note.draft) {
+        if (this.hasDraftContent?.(note.draft.key) !== false) (note.savedDrafts ??= []).push(note.draft);
+        else this.releaseDraft?.(note.draft.key);
+      }
+      const index = note.savedDrafts?.findIndex(matches) ?? -1;
+      note.draft = index >= 0 ? note.savedDrafts!.splice(index, 1)[0] : { anchor, key: uid() };
+    }
+    this.publish();
+  }
+  stop(id: string): void {
+    const first = this.queues.get(id)?.[0];
+    if (first?.correction) this.cancelQueued(id, first.id);
+    this.active.get(id)?.abort.abort();
+  }
+  dispose(): void {
+    this.closed = true;
+    for (const id of this.queues.keys()) this.discardQueue(id);
+    for (const entry of this.active.values()) entry.abort.abort();
+    for (const [note, timer] of this.anchorTimers) {
+      clearTimeout(timer);
+      void this.saveThread(note).catch(this.report);
+    }
+    this.anchorTimers.clear();
+  }
+  async send(
+    text: string,
+    attachments: Attachment[],
+    id?: string,
+    runtime?: RuntimeChoice,
+    queue = false,
+    options?: { oneShot?: boolean }
+  ): Promise<void> {
     const path = this.path;
     if (!path || this.closed || (!text.trim() && !attachments.length)) return;
     const draft = this.draft;
     const note = this.states.get(path);
     if (!note?.loaded || note.deleted) throw new Error("评论仍在加载，请稍后发送。");
-    if (id && (this.active.has(id) || this.edits.has(id))) throw new Error("Pi 正在回复这条评论。");
+    if (id && this.edits.has(id)) throw new Error("正在应用正文修改，请稍后再试。");
     let thread = id ? note.threads.find(item => item.id === id) : undefined;
     if (thread?.resolvedAt != null) throw new Error("请先重新打开这条评论。");
+    if (thread && (this.active.has(thread.id) || this.queues.has(thread.id))) {
+      if (!queue || !runtime) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
+      this.queues.set(thread.id, [...this.queues.get(thread.id) ?? [], {
+        id: uid(), text, attachments, runtime, oneShot: options?.oneShot
+      }]);
+      this.publish();
+      return;
+    }
     if (!thread) {
-      if (!draft || id) throw new Error("原选区已关闭，请重新选择。");
+      if (!draft || id) throw new Error("评论草稿已关闭，请重新选择文本。");
       thread = { id: uid(), anchor: draft.anchor, messages: [] };
       note.threads.push(thread);
-      this.select(thread.id);
+      this.selected = thread.id;
+      this.closeDraft();
     }
     thread.messages.push(message("user", text, attachments));
-    this.publish();
-    runtime ??= mentionsPi(text) ? { agent: "pi", model: "", thinking: "" } : undefined;
-    if (!runtime) { await this.saveThread(note).catch(this.report); return; }
-    const abort = new AbortController();
-    this.active.set(thread.id, { note, abort });
+    // Caller resolves @Agent / sendToAgent. No hard-coded Pi fallback.
+    if (!runtime) {
+      thread.personal = true;
+      this.publish();
+      await this.saveThread(note).catch(this.report);
+      return;
+    }
+    const work = this.dispatch(note, thread, runtime, false, !options?.oneShot);
+    if (queue) void work.catch(this.report);
+    else await work;
+  }
+  private async dispatch(
+    note: NoteState,
+    thread: CommentThread,
+    runtime: RuntimeChoice,
+    correction = false,
+    persistPreference = true
+  ): Promise<void> {
+    const active: ActiveComment = { note, abort: new AbortController(), steering: {}, writing: false };
+    this.active.set(thread.id, active);
+    const previous = { choice: thread.runtimeChoice, personal: thread.personal };
+    thread.runtimeChoice = runtime;
+    if (persistPreference) thread.personal = false;
     this.publish();
     try {
       await this.saveThread(note).catch(this.report);
-      if (!note.deleted && !this.closed) await this.run(note, thread, abort, runtime);
-    } finally { this.active.delete(thread.id); this.publish(); }
+      if (this.live(note, thread)) await this.run(note, thread, active, runtime, correction);
+    } finally {
+      this.active.delete(thread.id);
+      if (!persistPreference) {
+        thread.runtimeChoice = previous.choice;
+        thread.personal = previous.personal ?? true;
+      }
+      this.publish();
+    }
+    const last = thread.messages.at(-1);
+    const head = this.queues.get(thread.id)?.[0];
+    if (head && this.live(note, thread) && (head.correction ||
+        (last?.status === "done" && last.editRecord?.status !== "conflict" && !active.abort.signal.aborted))) {
+      await this.next(note, thread);
+    }
   }
   async rename(oldPath: string, newPath: string): Promise<void> {
     const rename = (path: string) => path === oldPath || path.startsWith(oldPath + "/") ? newPath + path.slice(oldPath.length) : path;
@@ -137,6 +374,7 @@ export class Comments extends Observable {
         state.deleted = true;
         this.states.delete(file);
         for (const thread of state.threads) {
+          this.discardQueue(thread.id);
           this.stop(thread.id);
           for (const item of thread.messages) for (const attachment of item.attachments ?? []) removed.push(attachment.path);
         }
@@ -151,25 +389,103 @@ export class Comments extends Observable {
     const note = this.path ? this.states.get(this.path) : undefined;
     const thread = note?.threads.find(item => item.id === id);
     if (!note || !thread || note.deleted) return;
+    this.discardQueue(id);
     this.stop(id);
     note.threads = note.threads.filter(item => item !== thread);
     if (this.selected === id) this.selected = undefined;
+    if (note.resolveUndo?.id === id) note.resolveUndo = undefined;
+    if (note.rebindId === id) note.rebindId = undefined;
     this.publish();
     await this.saveThread(note);
     const files = new Set(thread.messages.flatMap(item => item.attachments?.map(file => file.path) ?? []));
     await Promise.all([...files].map(path => this.cleanup(path)));
   }
-  async setResolved(id: string, resolved: boolean): Promise<void> {
+  async setResolved(id: string, resolved: boolean, deleted = false): Promise<void> {
     const note = this.path ? this.states.get(this.path) : undefined;
     const thread = note?.threads.find(item => item.id === id);
     if (!note || !thread || !this.live(note, thread)) return;
-    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行。");
+    if (this.active.has(id) || this.edits.has(id) || this.queues.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
     thread.resolvedAt = resolved ? Date.now() : undefined;
+    thread.deleted = resolved && deleted || undefined;
+    if (resolved && note.rebindId === id) note.rebindId = undefined;
+    if (resolved) note.resolveUndo = { id, quote: anchorHeading(thread.anchor) };
+    else if (note.resolveUndo?.id === id) note.resolveUndo = undefined;
     if (!resolved) this.selectInRail(id);
     else {
       if (this.selected === id) this.selected = undefined;
       this.publish();
     }
+    await this.saveThread(note);
+  }
+  async undoResolve(): Promise<void> {
+    const id = this.currentNote?.resolveUndo?.id;
+    if (id) await this.setResolved(id, false);
+  }
+  armRebind(id: string): void {
+    const note = this.currentNote;
+    const thread = note?.threads.find(item => item.id === id && item.resolvedAt == null);
+    if (!note || !thread || !this.live(note, thread)) return;
+    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    note.rebindId = id;
+    this.selectInRail(id);
+  }
+  cancelRebind(): void {
+    const note = this.currentNote;
+    if (!note?.rebindId) return;
+    note.rebindId = undefined;
+    this.publish();
+  }
+  async rebind(id: string, anchor: TextAnchor): Promise<void> {
+    const note = this.currentNote;
+    const thread = note?.threads.find(item => item.id === id);
+    if (!note || !thread || thread.resolvedAt != null || !this.live(note, thread)) return;
+    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    thread.anchor = anchor;
+    this.missing.delete(thread);
+    if (note.rebindId === id) note.rebindId = undefined;
+    this.selectInRail(id);
+    await this.saveThread(note);
+  }
+  private threadMessage(id: string, messageId: string) {
+    const note = this.path ? this.states.get(this.path) : undefined;
+    const thread = note?.threads.find(item => item.id === id);
+    const entry = thread?.messages.find(item => item.id === messageId);
+    return { note, thread, entry };
+  }
+  async editMessage(id: string, messageId: string, text: string): Promise<void> {
+    const { note, thread, entry } = this.threadMessage(id, messageId);
+    if (!note || !thread || !entry || !this.live(note, thread)) return;
+    if (entry.role !== "user") throw new Error("只能编辑自己的评论。");
+    if (thread.resolvedAt != null) throw new Error("请先重新打开这条评论。");
+    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    const next = text.trim();
+    if (!next && !entry.attachments?.length) throw new Error("评论不能为空。");
+    if (next === entry.text) return;
+    entry.text = next;
+    entry.editedAt = Date.now();
+    this.publish();
+    await this.saveThread(note);
+  }
+  async removeMessage(id: string, messageId: string): Promise<void> {
+    const { note, thread, entry } = this.threadMessage(id, messageId);
+    if (!note || !thread || !entry || !this.live(note, thread)) return;
+    if (entry.editRecord) throw new Error("此回复关联了 Agent 的修改记录，无法单独删除。");
+    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    if (thread.messages.length === 1) return this.setResolved(id, true, true);
+    const files = entry.attachments?.map(file => file.path) ?? [];
+    thread.messages = thread.messages.filter(item => item !== entry);
+    this.publish();
+    await this.saveThread(note);
+    await Promise.all(files.map(path => this.cleanup(path)));
+  }
+  async toggleReaction(id: string, messageId: string, emoji: string): Promise<void> {
+    const { note, thread, entry } = this.threadMessage(id, messageId);
+    if (!note || !thread || !entry || !emoji || !this.live(note, thread)) return;
+    const reactions: Reaction[] = entry.reactions ?? [];
+    const existing = reactions.find(item => item.emoji === emoji);
+    entry.reactions = existing ? reactions.filter(item => item !== existing) : [...reactions, { emoji, at: Date.now() }];
+    if (!entry.reactions.length) delete entry.reactions;
+    this.publish();
     await this.saveThread(note);
   }
   async resolveEdit(id: string, messageId: string, action: "retry" | "overwrite" | "keep" | "undo", reviewedText?: string): Promise<void> {
@@ -179,7 +495,7 @@ export class Comments extends Observable {
     const edit = reply?.editRecord;
     if (!note || !thread || !reply || !edit || !this.live(note, thread)) return;
     if (action === "undo" ? !canUndoEdit(edit) : edit.status !== "conflict") return;
-    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行。");
+    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
     this.edits.add(id);
     try {
       if (action === "keep") edit.status = "kept";
@@ -190,7 +506,7 @@ export class Comments extends Observable {
         const next = await this.writes.run(() => this.apply(note, thread, edit.base, edit.proposed!, edit.title,
           undefined, action === "overwrite" ? reviewedText : undefined, action === "overwrite"));
         if (!next) return;
-        if (next.status === "conflict") throw new Error("正文仍有冲突，未覆盖当前内容。");
+        if (next.status === "conflict") throw new Error("正文仍存在冲突，未覆盖当前内容。");
         reply.editRecord = next;
       }
       this.publish();
@@ -236,7 +552,7 @@ export class Comments extends Observable {
     const before = edit.beforeApply ?? edit.base, applied = edit.appliedText;
     const body = applied != null && before !== applied ? (current: string) => {
       const inverse = threeWayMerge(applied, current, before);
-      if (inverse.kind === "conflict") throw new Error("这段正文后来又改过，未撤销。");
+      if (inverse.kind === "conflict") throw new Error("这段正文此后已被修改，未撤销。");
       return inverse.text;
     } : undefined;
     const title = edit.title && { before: edit.title.after, after: edit.title.before };
@@ -252,20 +568,34 @@ export class Comments extends Observable {
     const conflict = new Error("正文有冲突。");
     const body = base === proposed ? undefined : (current: string) => {
       if (overwrite && reviewedText !== current) throw new Error("正文在查看之后有更新，请确认最新内容后再试。");
+      if (overwrite) {
+        // Only take AI on conflict hunks; keep non-overlapping human edits (never whole-doc replace).
+        const resolved = resolvePrefer(base, current, proposed, "theirs");
+        decision = { current, next: resolved.text, merged: resolved.autoMerged };
+        return resolved.text;
+      }
       const result = threeWayMerge(base, current, proposed);
-      if (!overwrite && result.kind === "conflict") throw conflict;
-      const next = overwrite ? proposed : result.kind === "clean" ? result.text : current;
-      decision = { current, next, merged: !overwrite && result.kind === "clean" && result.autoMerged };
-      return next;
+      if (result.kind === "conflict") throw conflict;
+      decision = { current, next: result.text, merged: result.autoMerged };
+      return result.text;
     };
     try { await this.writeEdit(note, () => this.live(note, thread) && !signal?.aborted, body, title); }
     catch (failure) {
-      if (failure === conflict) return record(base, proposed, "conflict", base, proposed, title);
+      if (failure === conflict) return record(base, proposed, "conflict", decision?.current ?? base, proposed, title);
       throw failure;
     }
     if (!this.live(note, thread)) return;
-    if (!decision && !title) return;
+    if (!decision && !title) return record(base, proposed, "conflict", base, proposed, title);
     const { current, next, merged } = decision ?? { current: base, next: base, merged: false };
+    if (decision && next !== current) {
+      const matched = this.notes.confirmPersisted
+        ? await this.notes.confirmPersisted(note.path, next)
+        : (await this.notes.read(note.path)) === next;
+      if (!matched) {
+        const disk = await this.notes.read(note.path).catch(() => current);
+        return record(base, proposed, "conflict", disk, proposed, title);
+      }
+    }
     const anchorBefore = thread.anchor;
     if (anchorBefore.target === "title") {
       if (title) thread.anchor = anchorAfterAgentEdit(anchorBefore, title.before, title.after);
@@ -273,7 +603,8 @@ export class Comments extends Observable {
     return { ...record(base, proposed, "applied", current, next, title), proposed: undefined, beforeApply: current === base ? undefined : current, appliedText: next, autoMerged: merged, anchorBefore };
   }
   read(path: string): Promise<string> { return this.notes.read(path); }
-  private async run(note: NoteState, thread: CommentThread, abort: AbortController, runtime: RuntimeChoice): Promise<void> {
+  private async run(note: NoteState, thread: CommentThread, active: ActiveComment, runtime: RuntimeChoice, correction: boolean): Promise<void> {
+    const { abort, steering } = active;
     const user = thread.messages.at(-1)!;
     const reply = message("assistant", "");
     reply.agent = runtime.agent;
@@ -286,34 +617,41 @@ export class Comments extends Observable {
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
         thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).map(item => ({
-          id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, attachments: item.attachments
+          id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
         })) },
-        request: { prompt: user.text || "请查看附件。", sessionId: (thread.runtimeAgent ?? "pi") === runtime.agent ? thread.runtimeSession : undefined, signal: abort.signal, runtime,
-          images: user.attachments?.map(item => item.path) ?? [], instructions: "" },
+        request: {
+          steering,
+          prompt: user.text,
+          sessionId: resumableNativeSession(thread, runtime.agent),
+          signal: abort.signal, runtime,
+          images: user.attachments?.map(item => item.path) ?? []
+        },
         onLive: update => { if (this.live(note, thread)) { Object.assign(reply, update); this.publish(); } }
       });
-      if (!this.live(note, thread)) return;
-      thread.runtimeSession = result.sessionId;
-      thread.runtimeAgent = runtime.agent;
+      // Even if the rail selection moved away, keep writeback — staged edits must not vanish with the UI.
+      active.writing = true;
+      applyNativeSession(thread, runtime.agent, result, thread.messages.length);
       Object.assign(reply, { text: result.text, status: abort.signal.aborted ? "stopped" : result.status, segments: result.segments, error: result.error, durationMs: Date.now() - reply.at });
-      if (reply.status === "done") {
-        const nextTitle = result.proposedTitle == null ? undefined : proposedTitle(result.proposedTitle, beforeTitle);
-        const title = nextTitle == null ? undefined : { before: beforeTitle, after: nextTitle };
-        const proposed = result.proposed ?? base;
-        if (proposed !== base || title) {
-          try { reply.editRecord = await this.writes.run(() => this.apply(note, thread, base, proposed, title, abort.signal)); }
-          catch (error) {
-            if (abort.signal.aborted) reply.status = "stopped";
-            else reply.editRecord = record(base, proposed, "conflict", base, proposed, title);
-            reply.error = errorText(error);
-          }
+      const nextTitle = result.proposedTitle == null ? undefined : proposedTitle(result.proposedTitle, beforeTitle);
+      const title = nextTitle == null ? undefined : { before: beforeTitle, after: nextTitle };
+      const proposed = result.proposed ?? base;
+      // Harvest on done/stop/error whenever scratch produced a body/title diff — never require a green status alone.
+      if (this.live(note, thread) && (proposed !== base || title)) {
+        try { reply.editRecord = await this.writes.run(() => this.apply(note, thread, base, proposed, title, abort.signal)); }
+        catch (error) {
+          if (abort.signal.aborted && !reply.editRecord) reply.status = "stopped";
+          else reply.editRecord = record(base, proposed, "conflict", base, proposed, title);
+          reply.error = errorText(error);
         }
       }
     } catch (failure) {
       reply.status = abort.signal.aborted ? "stopped" : "error";
       if (reply.status === "error") reply.error = errorText(failure);
     }
-    if (this.live(note, thread)) await this.saveThread(note);
+    if (this.live(note, thread)) {
+      await this.saveThread(note);
+      if (this.live(note, thread) && (reply.status !== "stopped" || reply.editRecord)) this.onReply?.(note.path, thread.id, reply);
+    }
   }
   private saveThread(note: NoteState): Promise<void> {
     if (note.deleted) return Promise.resolve();

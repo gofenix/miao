@@ -1,6 +1,10 @@
-import { expect, it, vi } from "vitest";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { VaultChat } from "../src/core/vaultChatRunner";
 import { VaultTurnEdits, type VaultUndoAccess } from "../src/core/vaultUndo";
+import type { HistoryBinding } from "../src/runtime/historyBinding";
 import type { ChatSession } from "../src/core/types";
 
 function vault() {
@@ -16,6 +20,35 @@ function vault() {
     }
   };
   return { docs, access };
+}
+
+const restoreDirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(restoreDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+});
+
+async function stagedBinding(snapshot: string, proposed: string): Promise<HistoryBinding> {
+  const root = await mkdtemp(path.join(os.tmpdir(), "miao-restore-"));
+  restoreDirs.push(root);
+  const body = path.join(root, "body.md");
+  await writeFile(body, proposed);
+  return {
+    location: {
+      note: "note.md",
+      files: { body },
+      tools: { history: "/plugin/miao-history.cjs" },
+      historyRoot: root
+    },
+    locationFile: path.join(root, "location.json"),
+    mcpConfigFile: path.join(root, "mcp.json"),
+    piExtension: path.join(root, "ext.js"),
+    env: {},
+    root,
+    liveBody: "/vault/note.md",
+    snapshot,
+    nodeCommand: process.execPath,
+    dispose: async () => {}
+  };
 }
 it("safely undoes verified modifications and creations in one click, without reverting user edits", async () => {
   const { docs, access } = vault();
@@ -60,4 +93,82 @@ it("only records confirmed Pi effects, never unsigned or mismatched mutations", 
   effects.push({ type: "tool-end", id: "x", summary: "", failed: false });
   docs.set("person.md", "not the expected content");
   expect(await effects.finish()).toEqual([{ path: "note.md", before: "head\nold\ntail\n", after: "head\nnew\ntail\n" }]);
+});
+it("checks Codex patch output against disk and excludes unverified edits", async () => {
+  const { docs, access } = vault();
+  const effects = new VaultTurnEdits(await access.snapshot(), access);
+  effects.push({ type: "file-change", target: "note.md", mutation: { patch: "@@ -2 +2 @@\n-old\n+new\n" } });
+  effects.push({ type: "file-change", target: "person.md", mutation: { content: "different" } });
+  docs.set("note.md", "head\nnew\ntail\n");
+  expect(await effects.finish()).toEqual([{ path: "note.md", before: "head\nold\ntail\n", after: "head\nnew\ntail\n" }]);
+});
+
+describe("staged history restore write-back safety", () => {
+  it("does not apply staged restore when the turn is stopped", async () => {
+    const { docs, access } = vault();
+    const baseline = docs.get("note.md")!;
+    const binding = await stagedBinding(baseline, "head\nrestored\ntail\n");
+    const edits: unknown[] = [];
+    const chat = new VaultChat(
+      { list: async () => [], get: async () => undefined, save: async () => {}, delete: async () => [] },
+      async () => { throw new DOMException("已停止", "AbortError"); },
+      async () => {}, vi.fn(), access,
+      async () => binding,
+      info => { edits.push(info); }
+    );
+    chat.send("restore", [], { path: "note.md", title: "note" });
+    await vi.waitFor(() => expect(chat.active).toBeUndefined());
+    expect(docs.get("note.md")).toBe(baseline);
+    expect(edits).toEqual([]);
+    expect(chat.session!.messages[1]?.status).toBe("stopped");
+  });
+
+  it("does not apply staged restore when the turn errors", async () => {
+    const { docs, access } = vault();
+    const baseline = docs.get("note.md")!;
+    const binding = await stagedBinding(baseline, "head\nrestored\ntail\n");
+    const edits: unknown[] = [];
+    const chat = new VaultChat(
+      { list: async () => [], get: async () => undefined, save: async () => {}, delete: async () => [] },
+      async () => { throw new Error("runtime failed"); },
+      async () => {}, vi.fn(), access,
+      async () => binding,
+      info => { edits.push(info); }
+    );
+    chat.send("restore", [], { path: "note.md", title: "note" });
+    await vi.waitFor(() => expect(chat.active).toBeUndefined());
+    expect(docs.get("note.md")).toBe(baseline);
+    expect(edits).toEqual([]);
+    expect(chat.session!.messages[1]?.status).toBe("error");
+  });
+
+  it("applies a successful restore once and skips duplicate fileUndo history", async () => {
+    const { docs, access } = vault();
+    const baseline = docs.get("note.md")!;
+    const restored = "head\nrestored\ntail\n";
+    const binding = await stagedBinding(baseline, restored);
+    const edits: Array<{ source?: string; before: string; after: string }> = [];
+    const chat = new VaultChat(
+      { list: async () => [], get: async () => undefined, save: async () => {}, delete: async () => [] },
+      async (_request, observer) => {
+        // Claim the same final text via a tool mutation, but leave disk at baseline so
+        // the plugin restore lands first; finish() then verifies the same bytes.
+        observer.event({
+          type: "tool-start", id: "w", name: "write", target: "note.md", summary: "note.md",
+          mutation: { content: restored }
+        });
+        observer.event({ type: "tool-end", id: "w", failed: false, summary: "done" });
+        observer.session("s1");
+      },
+      async () => {}, vi.fn(), access,
+      async () => binding,
+      info => { edits.push({ source: info.source, before: info.before, after: info.after }); }
+    );
+    chat.send("restore version", [], { path: "note.md", title: "note" });
+    await vi.waitFor(() => expect(chat.active).toBeUndefined());
+    expect(docs.get("note.md")).toBe(restored);
+    expect(edits).toEqual([{ source: "restore", before: baseline, after: restored }]);
+    expect(chat.session!.messages[1]?.status).toBe("done");
+    expect(chat.session!.messages[1]?.fileUndo).toEqual([{ path: "note.md", before: baseline, after: restored }]);
+  });
 });

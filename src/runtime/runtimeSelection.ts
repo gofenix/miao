@@ -1,10 +1,13 @@
 import { Observable } from "../core/observable";
 
 export const AGENT_LABELS = { pi: "Pi", claude: "Claude", codex: "Codex" } as const;
+export const AGENT_DISPLAY = { pi: "Pi", claude: "Claude Code", codex: "Codex" } as const;
 export type AgentKind = keyof typeof AGENT_LABELS;
+export const AGENT_ORDER: AgentKind[] = ["pi", "claude", "codex"];
 export type RuntimeModel = { id: string; name: string; provider?: string; efforts: string[] };
 export type RuntimeCatalogSnapshot = { models: RuntimeModel[]; defaultEfforts: string[] };
 export type RuntimeChoice = { agent: AgentKind; model: string; thinking: string };
+export type RuntimeDefaults = Partial<Record<AgentKind, Pick<RuntimeChoice, "model" | "thinking">>>;
 export const PI_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const EMPTY_PI_CATALOG: RuntimeCatalogSnapshot = { models: [], defaultEfforts: PI_EFFORTS };
 export const effortLabel = (level: string) => ({ xhigh: "XHigh" }[level] ?? level.charAt(0).toUpperCase() + level.slice(1));
@@ -12,19 +15,99 @@ const EMPTY: RuntimeCatalogSnapshot = { models: [], defaultEfforts: [] };
 type CatalogLoader = (refresh: boolean) => Promise<RuntimeCatalogSnapshot>;
 
 export class RuntimeSelection extends Observable {
-  readonly agents: AgentKind[];
-  readonly loading = new Set<AgentKind>();
-  private readonly catalogs = new Map<AgentKind, RuntimeCatalogSnapshot>();
-  private readonly requests = new Map<AgentKind, symbol>();
+  private enabledList: AgentKind[];
+  readonly loading: Set<AgentKind>;
+  private readonly catalogs: Map<AgentKind, RuntimeCatalogSnapshot>;
+  private readonly requests: Map<AgentKind, symbol>;
   private choice: RuntimeChoice;
-  constructor(private readonly loaders: Partial<Record<AgentKind, CatalogLoader>>, choice: RuntimeChoice,
-    private readonly save: (choice: RuntimeChoice) => void) {
+  private parent?: RuntimeSelection;
+  /** When false (forks), agent switches do not write shared settings defaults. */
+  private readonly persistDefaults: boolean;
+  constructor(
+    private readonly loaders: Partial<Record<AgentKind, CatalogLoader>>,
+    choice: RuntimeChoice,
+    private readonly save: (choice: RuntimeChoice) => void,
+    private readonly defaults: RuntimeDefaults = {},
+    options?: {
+      enabled?: AgentKind[];
+      persistDefaults?: boolean;
+      parent?: RuntimeSelection;
+      catalogs?: Map<AgentKind, RuntimeCatalogSnapshot>;
+      loading?: Set<AgentKind>;
+      requests?: Map<AgentKind, symbol>;
+    }
+  ) {
     super();
-    this.agents = (Object.keys(loaders) as AgentKind[]).filter(agent => !!loaders[agent]);
-    this.choice = this.agents.includes(choice.agent) ? { ...choice } : { agent: this.agents[0] ?? "pi", model: "", thinking: "" };
+    this.persistDefaults = options?.persistDefaults !== false;
+    this.parent = options?.parent;
+    this.loading = options?.loading ?? new Set();
+    this.catalogs = options?.catalogs ?? new Map();
+    this.requests = options?.requests ?? new Map();
+    const available = (Object.keys(loaders) as AgentKind[]).filter(agent => !!loaders[agent]);
+    this.enabledList = (options?.enabled ?? available).filter(agent => available.includes(agent));
+    if (!this.enabledList.length && available[0]) this.enabledList = [available[0]];
+    this.choice = this.enabledList.includes(choice.agent)
+      ? { agent: choice.agent, model: choice.model, thinking: choice.thinking }
+      : { agent: this.enabledList[0] ?? "pi", model: "", thinking: "", ...this.defaults[this.enabledList[0] ?? "pi"] };
+  }
+  get agents(): AgentKind[] {
+    return this.parent ? this.parent.agents : [...this.enabledList];
+  }
+  setEnabledAgents(agents: AgentKind[]): void {
+    if (this.parent) {
+      this.parent.setEnabledAgents(agents);
+      return;
+    }
+    const available = (Object.keys(this.loaders) as AgentKind[]).filter(agent => !!this.loaders[agent]);
+    const next = agents.filter(agent => available.includes(agent));
+    this.enabledList = next.length ? next : available[0] ? [available[0]] : [];
+    if (!this.enabledList.includes(this.choice.agent)) {
+      const fallback = this.enabledList[0];
+      if (fallback) this.choice = { agent: fallback, model: "", thinking: "", ...this.defaults[fallback] };
+      this.save(this.value);
+    }
+    this.publish();
+  }
+  fork(choice: RuntimeChoice): RuntimeSelection {
+    const root = this.root();
+    return new RuntimeSelection(this.loaders, choice, () => {}, this.defaults, {
+      enabled: root.agents,
+      persistDefaults: false,
+      parent: root,
+      catalogs: root.catalogs,
+      loading: root.loading,
+      requests: root.requests
+    });
+  }
+  private root(): RuntimeSelection {
+    return this.parent?.root() ?? this;
   }
   get value(): RuntimeChoice { return { ...this.choice }; }
-  catalog(agent = this.choice.agent): RuntimeCatalogSnapshot { return this.catalogs.get(agent) ?? (agent === "pi" ? EMPTY_PI_CATALOG : EMPTY); }
+  choiceFor(agent: AgentKind): RuntimeChoice {
+    const source = this.root();
+    return agent === source.choice.agent
+      ? source.value
+      : { agent, model: "", thinking: "", ...source.defaults[agent] };
+  }
+  catalog(agent = this.choice.agent): RuntimeCatalogSnapshot {
+    return this.catalogs.get(agent) ?? (agent === "pi" ? EMPTY_PI_CATALOG : EMPTY);
+  }
+  hasCatalog(agent = this.choice.agent): boolean {
+    return this.catalogs.has(agent);
+  }
+  invalidate(agent?: AgentKind): void {
+    const root = this.root();
+    if (agent) {
+      root.catalogs.delete(agent);
+      root.requests.delete(agent);
+      root.loading.delete(agent);
+    } else {
+      root.catalogs.clear();
+      root.requests.clear();
+      root.loading.clear();
+    }
+    root.publish();
+  }
   efforts(model = this.choice.model): string[] {
     const catalog = this.catalog();
     return catalog.models.find(item => item.id === model)?.efforts ?? catalog.defaultEfforts;
@@ -32,11 +115,36 @@ export class RuntimeSelection extends Observable {
   select(change: Partial<RuntimeChoice>): void {
     if (change.agent && !this.agents.includes(change.agent)) return;
     const switching = change.agent && change.agent !== this.choice.agent;
-    this.choice = { ...(switching ? { agent: change.agent!, model: "", thinking: "" } : this.choice), ...change };
-    if ((switching || change.model !== undefined) && !this.efforts().includes(this.choice.thinking)) this.choice.thinking = "";
+    if (switching && this.persistDefaults) {
+      this.defaults[this.choice.agent] = { model: this.choice.model, thinking: this.choice.thinking };
+    }
+    this.choice = {
+      ...(switching
+        ? { agent: change.agent!, model: "", thinking: "", ...(this.persistDefaults ? this.defaults[change.agent!] : this.root().defaults[change.agent!]) }
+        : this.choice),
+      ...change
+    };
+    if ((switching || change.model !== undefined) && this.catalogs.has(this.choice.agent) && !this.efforts().includes(this.choice.thinking)) {
+      this.choice.thinking = "";
+    }
     this.save(this.value);
     this.publish();
     if (switching && !this.catalogs.has(this.choice.agent)) void this.load();
+  }
+  /** Update engine defaults without changing the active choice (settings page). */
+  setDefault(agent: AgentKind, patch: Partial<Pick<RuntimeChoice, "model" | "thinking">>): void {
+    const current = this.root().defaults[agent] ?? { model: "", thinking: "" };
+    const next = { model: patch.model ?? current.model, thinking: patch.thinking ?? current.thinking };
+    if (this.catalogs.has(agent) && next.model) {
+      const efforts = this.catalog(agent).models.find(item => item.id === next.model)?.efforts ?? this.catalog(agent).defaultEfforts;
+      if (next.thinking && !efforts.includes(next.thinking)) next.thinking = "";
+    }
+    this.root().defaults[agent] = next;
+    if (this.root().choice.agent === agent) {
+      this.root().choice = { ...this.root().choice, ...next };
+      this.root().save(this.root().value);
+    }
+    this.root().publish();
   }
   async load(refresh = false, agent = this.choice.agent): Promise<void> {
     const loader = this.loaders[agent];
@@ -65,8 +173,14 @@ export class RuntimeSelection extends Observable {
 }
 
 export function mentionedAgent(text: string, agents: AgentKind[]): AgentKind | undefined {
-  for (const match of text.matchAll(/(?:^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_]+)/giu)) {
-    const agent = match[1]?.toLowerCase() as AgentKind;
+  for (const match of text.replace(/^ {0,3}>.*$/gm, "").matchAll(/(?:^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_]+)/giu)) {
+    const name = match[1]?.toLowerCase();
+    const agent = name === "cc" ? "claude" : name as AgentKind;
     if (agents.includes(agent)) return agent;
   }
+}
+
+/** Resolve an @Agent token against the full engine list (including disabled). */
+export function mentionedAnyAgent(text: string, agents: readonly AgentKind[] = AGENT_ORDER): AgentKind | undefined {
+  return mentionedAgent(text, [...agents]);
 }

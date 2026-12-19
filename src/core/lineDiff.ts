@@ -29,6 +29,17 @@ export function hunks(before: string, after: string): LineHunk[] {
   if (pending) result.push(pending);
   return result;
 }
+/** Apply line hunks (from/to in base line indexes) onto base text. */
+export function applyHunks(base: string, edits: LineHunk[]): string {
+  const source = lines(base);
+  const output: string[] = [];
+  let cursor = 0;
+  for (const edit of [...edits].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    output.push(source.slice(cursor, edit.from).join(""), edit.lines.join(""));
+    cursor = edit.to;
+  }
+  return output.join("") + source.slice(cursor).join("");
+}
 export function diffStats(before: string, after: string): { added: number; removed: number } {
   let added = 0, removed = 0;
   for (const change of lineDiff(before, after)) {

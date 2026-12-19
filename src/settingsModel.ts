@@ -1,0 +1,152 @@
+import {
+  AGENT_DISPLAY, AGENT_ORDER, effortLabel, type AgentKind, type RuntimeDefaults
+} from "./runtime/runtimeSelection";
+import { modelPathParts } from "./ui/modelLabels";
+
+export type EntryAgent = "inherit" | AgentKind;
+export type CommentEntryAgent = EntryAgent | "personal";
+
+export type Settings = {
+  claudePath: string;
+  codexPath: string;
+  piPath: string;
+  agent: AgentKind;
+  enabled: Record<AgentKind, boolean>;
+  entryAgents: { chat: EntryAgent; comment: CommentEntryAgent; slash: EntryAgent };
+  defaults: RuntimeDefaults;
+  /** Legacy mirror — kept in sync with entryAgents.comment !== "personal". */
+  commentToAgent: boolean;
+  /** Legacy mirror of defaults[agent] for downgrade safety. */
+  model: string;
+  thinking: string;
+  defaultShape: "expanded" | "docked";
+  floatingThreshold: number;
+};
+
+export const DEFAULT_SETTINGS: Settings = {
+  claudePath: "",
+  codexPath: "",
+  piPath: "",
+  agent: "pi",
+  enabled: { pi: true, claude: true, codex: true },
+  entryAgents: { chat: "inherit", comment: "inherit", slash: "inherit" },
+  defaults: {},
+  commentToAgent: true,
+  model: "",
+  thinking: "",
+  defaultShape: "expanded",
+  floatingThreshold: 860
+};
+
+export function enabledAgents(enabled: Record<AgentKind, boolean>): AgentKind[] {
+  return AGENT_ORDER.filter(agent => enabled[agent] !== false);
+}
+
+export function firstEnabled(enabled: Record<AgentKind, boolean>, prefer?: AgentKind): AgentKind {
+  const list = enabledAgents(enabled);
+  if (prefer && list.includes(prefer)) return prefer;
+  return list[0] ?? "pi";
+}
+
+export function resolveEntryAgent(entry: EntryAgent, fallback: AgentKind): AgentKind {
+  return entry === "inherit" ? fallback : entry;
+}
+
+export function resolveCommentAgent(entry: CommentEntryAgent, fallback: AgentKind): AgentKind | "personal" {
+  return entry === "personal" ? "personal" : resolveEntryAgent(entry, fallback);
+}
+
+export function shortModelLabel(model: string): string {
+  return model ? modelPathParts(model).leaf : "CLI 默认";
+}
+
+export function agentConfigSummary(settings: Settings, agent: AgentKind): string {
+  const def = settings.defaults[agent];
+  const model = shortModelLabel(def?.model ?? "");
+  const thinking = def?.thinking ? effortLabel(def.thinking) : "CLI 默认";
+  return model + " · " + thinking;
+}
+
+export function entrySummary(settings: Settings, entry: CommentEntryAgent): string {
+  if (entry === "personal") return "仅保存评论";
+  const agent = resolveEntryAgent(entry === "inherit" ? "inherit" : entry, settings.agent);
+  return AGENT_DISPLAY[agent] + " · " + agentConfigSummary(settings, agent);
+}
+
+/** Keep top-level model/thinking mirrors and commentToAgent aligned after mutations. */
+export function syncSettingMirrors(settings: Settings): void {
+  const def = settings.defaults[settings.agent];
+  settings.model = def?.model ?? "";
+  settings.thinking = def?.thinking ?? "";
+  settings.commentToAgent = settings.entryAgents.comment !== "personal";
+}
+
+export function normalizeSettings(data: unknown): Settings {
+  if (!data || typeof data !== "object") return structuredClone(DEFAULT_SETTINGS);
+  const raw = data as Partial<Settings> & { defaults?: RuntimeDefaults };
+  const enabled: Record<AgentKind, boolean> = {
+    pi: raw.enabled?.pi !== false,
+    claude: raw.enabled?.claude !== false,
+    codex: raw.enabled?.codex !== false
+  };
+  let agent: AgentKind = raw.agent === "claude" || raw.agent === "codex" ? raw.agent : "pi";
+  if (!enabledAgents(enabled).length) {
+    enabled[agent] = true;
+  }
+  if (!enabled[agent]) agent = firstEnabled(enabled);
+
+  const defaults: RuntimeDefaults = {};
+  for (const kind of AGENT_ORDER) {
+    const entry = raw.defaults?.[kind];
+    if (entry && typeof entry.model === "string" && typeof entry.thinking === "string") {
+      defaults[kind] = { model: entry.model, thinking: entry.thinking };
+    }
+  }
+  const legacyModel = typeof raw.model === "string" ? raw.model : "";
+  const legacyThinking = typeof raw.thinking === "string" ? raw.thinking : "";
+  if (!defaults[agent] && (legacyModel || legacyThinking)) {
+    defaults[agent] = { model: legacyModel, thinking: legacyThinking };
+  }
+
+  function parseEntry(value: unknown): EntryAgent {
+    if (value === "pi" || value === "claude" || value === "codex") {
+      return enabled[value] ? value : "inherit";
+    }
+    return "inherit";
+  }
+  function parseCommentEntry(value: unknown): CommentEntryAgent {
+    return value === "personal" ? "personal" : parseEntry(value);
+  }
+
+  let comment: CommentEntryAgent;
+  if (raw.entryAgents && typeof raw.entryAgents === "object" && "comment" in raw.entryAgents) {
+    comment = parseCommentEntry(raw.entryAgents.comment);
+  } else if (raw.commentToAgent === false) {
+    comment = "personal";
+  } else {
+    comment = "inherit";
+  }
+
+  const settings: Settings = {
+    claudePath: typeof raw.claudePath === "string" ? raw.claudePath : "",
+    codexPath: typeof raw.codexPath === "string" ? raw.codexPath : "",
+    piPath: typeof raw.piPath === "string" ? raw.piPath : "",
+    agent,
+    enabled,
+    entryAgents: {
+      chat: parseEntry(raw.entryAgents?.chat),
+      comment,
+      slash: parseEntry(raw.entryAgents?.slash)
+    },
+    defaults,
+    commentToAgent: comment !== "personal",
+    model: defaults[agent]?.model ?? legacyModel,
+    thinking: defaults[agent]?.thinking ?? legacyThinking,
+    defaultShape: raw.defaultShape === "docked" ? "docked" : "expanded",
+    floatingThreshold: typeof raw.floatingThreshold === "number" && Number.isFinite(raw.floatingThreshold)
+      ? Math.max(640, Math.min(1600, raw.floatingThreshold))
+      : DEFAULT_SETTINGS.floatingThreshold
+  };
+  syncSettingMirrors(settings);
+  return settings;
+}

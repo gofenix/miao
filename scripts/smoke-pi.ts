@@ -4,7 +4,7 @@ import { PiRuntimeCatalog } from "../src/runtime/runtimeCatalog";
 import { PiAdapter } from "../src/runtime/piAdapter";
 import { RuntimeDiscovery } from "../src/runtime/runtimeDiscovery";
 import { runTurn } from "../src/runtime/runTurn";
-import { errorText, message } from "../src/core/types";
+import { errorText } from "../src/core/types";
 import type { RuntimeEvent, RuntimeObserver } from "../src/runtime/types";
 export async function smoke(): Promise<void> {
   const cli = new RuntimeDiscovery();
@@ -29,7 +29,7 @@ export async function smoke(): Promise<void> {
       event(event) { countEvent(event); if (event.type === "text") answer += event.delta; },
       session(id) { sessionId = id; count.session = (count.session ?? 0) + 1; }
     };
-    const request = { ...found, cwd, sessionDir, restrictTools: true };
+    const request = { ...found, cwd, sessionDir };
     await pi.run({ ...request, prompt: "Use the read tool to read check.txt, then reply with its exact contents and nothing else." }, observer);
     if (!answer.includes("MIAO_OBSIDIAN_OK") || !sessionId || !count["tool-start"] || !count["tool-end"]) throw new Error("Expected text, session and tool round were not all observed.");
     answer = "";
@@ -38,19 +38,21 @@ export async function smoke(): Promise<void> {
     console.log("Same-cwd session resume passed");
 
     const attempts: string[] = [];
+    // Cross-cwd: a failed native resume must surface instead of silently starting a new session.
     const result = await runTurn((turn, sink) => {
-      attempts.push(turn.sessionId ? "resume" : "transcript");
+      attempts.push(turn.sessionId ? "resume" : "fresh");
       return pi.run({ ...request, ...turn, cwd: nextCwd }, {
         event(event) { countEvent(event); sink.event(event); },
         session(id) { count.session = (count.session ?? 0) + 1; sink.session(id); }
       });
-    }, { sessionId, signal: new AbortController().signal, images: [], instructions: "",
-      prompt: "Use the read tool to read check.txt in the current directory. Then repeat the token from the previous Pi answer and the token from this file." },
-    [message("assistant", answer)], () => {});
-    if (result.status !== "done" || !result.text.includes("MIAO_OBSIDIAN_OK") || !result.text.includes("MIAO_OTHER_CWD_OK")) {
-      throw new Error(result.error ?? "Cross-cwd turn did not replay the conversation or read the new cwd.");
+    }, {
+      sessionId, signal: new AbortController().signal, images: [],
+      prompt: "Use the read tool to read check.txt in the current directory. Reply with its exact contents and nothing else."
+    }, () => {});
+    if (result.status !== "done" || !result.text.includes("MIAO_OTHER_CWD_OK")) {
+      throw new Error(result.error ?? "Cross-cwd turn did not read the new cwd with the user prompt alone.");
     }
-    console.log("Cross-cwd transcript path: " + attempts.join(" → "));
+    console.log("Cross-cwd path: " + attempts.join(" → "));
     console.log("Decoded events " + JSON.stringify(count));
   } catch (error) {
     console.error("Smoke failed · " + errorText(error) + " · decoded events " + JSON.stringify(count));

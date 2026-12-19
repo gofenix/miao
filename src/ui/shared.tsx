@@ -2,7 +2,6 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Observable } from "../core/observable";
 import type { Attachment } from "../core/types";
-export type PiState = "checking" | "ready" | "unavailable";
 export type UIActions = {
   attach: (file: File) => Promise<Attachment>;
   remove: (path: string) => Promise<void>;
@@ -14,6 +13,21 @@ export type UIActions = {
 export class Draft extends Observable {
   text: string;
   attachments: Attachment[] = [];
+  quotes: string[] = [];
+  focusQuote = false;
+  quote(text: string): void {
+    if (!text.trim()) return;
+    this.quotes = [...this.quotes, text];
+    this.focusQuote = true;
+    this.publish();
+  }
+  removeQuote(index: number): void {
+    this.quotes = this.quotes.filter((_, i) => i !== index);
+    this.publish();
+  }
+  messageText(): string {
+    return [...this.quotes.map(text => text.replace(/\r\n?/g, "\n").replace(/^/gm, "> ")), this.text].filter(Boolean).join("\n\n");
+  }
   pending = 0;
   private closed = false;
   constructor(text = "") { super(); this.text = text; }
@@ -36,7 +50,7 @@ export class Draft extends Observable {
     void actions.remove(file.path).catch(actions.report);
     this.publish();
   }
-  clear(): void { this.text = ""; this.attachments = []; this.publish(); }
+  clear(): void { this.quotes = []; this.focusQuote = false; this.text = ""; this.attachments = []; this.publish(); }
   dispose(actions: UIActions): void {
     this.closed = true;
     for (const file of this.attachments) void actions.remove(file.path).catch(actions.report);
@@ -53,10 +67,14 @@ export function useObservable(value: Pick<Observable, "subscribe">): void {
   }, [value]);
 }
 const paths = {
+  terminal: "m4 5 7 7-7 7m9 0h7",
+  tool: "m3 18 8-8-2-2 4-4 7 7-4 4-2-2-8 8zM13 4l-2-2m9 9 2 2",
   spark: "M12 2.5 14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4Z",
   up: "m18 15-6-6-6 6",
   down: "m6 9 6 6 6-6",
   back: "m14 6-6 6 6 6",
+  quote: "M3 5h7v8l-4 6H3l3-6H3zM14 5h7v8l-4 6h-3l3-6h-3z",
+  copy: "M9 9h12v12H9zM15 6V3H3v12h3",
   check: "m5 12 4 4L19 6",
   panel: "M3 5h18v14H3zM15 5v14",
   expand: "M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4",

@@ -1,0 +1,73 @@
+import { NDJSONBuffer } from "./ndjsonBuffer";
+import { OwnedProcess } from "./ownedProcess";
+import type { RuntimeRequest } from "./types";
+
+export type Frame = Record<string, unknown>;
+export const obj = (value: unknown): Frame =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Frame : {};
+export const list = (value: unknown): Frame[] => Array.isArray(value) ? value.map(obj) : [];
+export const str = (value: unknown): string => typeof value === "string" ? value : "";
+
+type Channel<T> = { send(frame: Frame): void; done(result: T): void };
+export class Stdio {
+  private active = new Set<() => void>();
+  stopAll(): void { for (const cancel of [...this.active]) cancel(); }
+
+  exchange<T>(request: RuntimeRequest, args: string[], initial: Frame,
+    handle: (frame: Frame, channel: Channel<T>) => void, singleInput = false, timeout = 180000): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const { signal } = request;
+      signal?.throwIfAborted();
+      const owned = new OwnedProcess(request.binary, args, request.cwd, request.env, true);
+      const { child } = owned;
+      let ended = false;
+      let closed = false;
+      let timer: ReturnType<typeof setTimeout>;
+      const afterClose = (finish: () => void) => { if (closed) finish(); else child.once("close", finish); };
+      const cleanup = () => {
+        ended = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        this.active.delete(cancel);
+        owned.stop();
+      };
+      // Wait until the CLI process is gone so the next resume does not race a still-held writer lock.
+      const fail = (error: unknown) => { if (!ended) { cleanup(); afterClose(() => reject(error)); } };
+      const cancel = () => {
+        if (ended) return;
+        cleanup();
+        afterClose(() => reject(new DOMException("已停止", "AbortError")));
+      };
+      const touch = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => fail(new Error("等待 CLI 响应超时，请稍后重试。")), timeout);
+      };
+      const channel: Channel<T> = {
+        send: frame => { child.stdin!.write(JSON.stringify(frame) + "\n"); },
+        done: value => { if (!ended) { cleanup(); afterClose(() => resolve(value)); } }
+      };
+      const buffer = new NDJSONBuffer(frame => { if (!ended) handle(frame, channel); });
+      this.active.add(cancel);
+      signal?.addEventListener("abort", cancel, { once: true });
+      child.on("error", fail);
+      child.stdin!.on("error", fail);
+      child.stdout!.on("data", (chunk: Buffer) => {
+        if (ended) return;
+        touch();
+        try { buffer.push(chunk); } catch (error) { fail(error); }
+      });
+      // Do not persist CLI diagnostics with potential credentials in chat.
+      child.stderr!.resume();
+      child.on("exit", () => owned.stop());
+      child.on("close", code => {
+        closed = true;
+        if (ended) return;
+        try { buffer.flush(); } catch (error) { fail(error); }
+        fail(new Error("CLI 未完成回复（" + code + "）。请在终端检查 CLI 登录和模型设置。"));
+      });
+      touch();
+      channel.send(initial);
+      if (singleInput) child.stdin!.end();
+    });
+  }
+}

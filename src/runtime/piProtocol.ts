@@ -7,11 +7,12 @@ function summary(value: unknown): string {
   if (value == null) return "";
   const result = object(value);
   const content = Array.isArray(result.content) ? result.content.map(entry => string(object(entry).text)).filter(Boolean) : [];
-  return (content.length ? content.join("\n") : typeof value === "string" ? value : JSON.stringify(value)).slice(0, 500);
+  return (content.length ? content.join("\n") : typeof value === "string" ? value : JSON.stringify(value));
 }
 export function parsePiEvent(input: unknown): PiEvent[] {
   const frame = object(input);
   switch (frame.type) {
+    case "auto_retry_start": return [{ type: "retry" }];
     case "session": return typeof frame.id === "string" && frame.id ? [{ type: "session", id: frame.id }] : [];
     case "message_update": {
       const event = object(frame.assistantMessageEvent);
@@ -29,7 +30,7 @@ export function parsePiEvent(input: unknown): PiEvent[] {
         typeof entry.oldText === "string" && typeof entry.newText === "string" ? [{ oldText: entry.oldText, newText: entry.newText }] : []);
       const mutation = name === "write" && typeof args.content === "string" ? { content: args.content }
         : name === "edit" && edits.length > 0 && edits.length === entries.length ? { edits } : undefined;
-      return [{ type: "tool-start", id: string(frame.toolCallId), name, summary: summary(frame.args),
+      return [{ type: "tool-start", id: string(frame.toolCallId), name, summary: JSON.stringify(frame.args ?? {}),
         ...(target ? { target } : {}), ...(target && mutation ? { mutation } : {}) }];
     }
     case "tool_execution_end":

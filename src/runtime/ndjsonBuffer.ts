@@ -10,7 +10,7 @@ export class NDJSONBuffer {
       const end = newline < 0 ? chunk.length : newline;
       if (end > from) {
         this.size += end - from;
-        if (this.size > this.limit) throw new Error("Pi frame exceeded " + (this.limit === MAX_FRAME ? "16 MiB" : this.limit + " bytes") + ".");
+        if (this.size > this.limit) throw new Error("CLI frame exceeded " + (this.limit === MAX_FRAME ? "16 MiB" : this.limit + " bytes") + ".");
         this.chunks.push(chunk.subarray(from, end));
         if (this.chunks.length > 1024) this.chunks = [Buffer.concat(this.chunks, this.size)];
       }
@@ -25,8 +25,8 @@ export class NDJSONBuffer {
     this.size = 0;
     if (!line) return;
     let value: unknown;
-    try { value = JSON.parse(line); } catch { throw new Error("Pi stream contained invalid JSON."); }
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Pi stream frame must be a JSON object.");
+    try { value = JSON.parse(line); } catch { throw new Error("CLI stream contained invalid JSON."); }
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("CLI stream frame must be a JSON object.");
     this.handle(value as Record<string, unknown>);
   }
 }
