@@ -8,6 +8,19 @@ function entry(id: string, provider?: string, name = id): RuntimeModel {
 }
 
 describe("modelLabels", () => {
+  it("collapses only matching provider and path labels without removing model keywords", () => {
+    const labels = buildModelLabels([
+      entry("studio/auto-coder", "Studio", "Studio Auto Coder"),
+      entry("studio/research/code", "Studio", "Code"),
+      entry("studio/first", "Studio", "Same"),
+      entry("studio/second", "studio", "Same")
+    ]);
+    expect(labels.get("studio/auto-coder")).toMatchObject({ primary: "Studio Auto Coder", secondary: "Studio" });
+    expect(labels.get("studio/research/code")?.secondary).toBe("Studio · studio/research");
+    expect(labels.get("studio/first")?.secondary).toBe("studio/first");
+    expect(labels.get("studio/second")?.secondary).toBe("studio/second");
+  });
+
   it("keeps distinctive leaves for the same long relay prefix", () => {
     const models = [
       entry("relay/model_api/seed-serving-de-alpha", "magpie"),

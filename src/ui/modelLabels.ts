@@ -35,25 +35,34 @@ export function modelPrimary(entry: Pick<RuntimeModel, "id" | "name">): string {
 export function modelSecondary(entry: Pick<RuntimeModel, "id" | "provider">, path = modelPathParts(entry.id).path): string {
   const parts: string[] = [];
   if (entry.provider) parts.push(entry.provider);
-  if (path && path !== entry.provider) parts.push(path);
+  if (path && path.toLowerCase() !== "auto" && path.toLowerCase() !== entry.provider?.toLowerCase()) parts.push(path);
   return parts.join(" · ");
 }
 
 /** Stable labels from the full catalog once; search/filter only looks up by id. */
 export function buildModelLabels(models: readonly RuntimeModel[]): Map<string, ModelLabel> {
   const labels = new Map<string, ModelLabel>();
+  const seen = new Map<string, ModelLabel>();
   for (const entry of models) {
     const { leaf, path } = modelPathParts(entry.id);
     const primary = modelPrimary(entry);
     const secondary = modelSecondary(entry, path);
     const short = primary || leaf || entry.id;
-    labels.set(entry.id, {
+    const label = {
       id: entry.id,
       primary: short,
       secondary,
       short,
       title: entry.id
-    });
+    };
+    // Disambiguate identical display names before filtering so search never changes the labels.
+    const key = short + "\n" + secondary.toLowerCase();
+    const previous = seen.get(key);
+    if (previous) {
+      previous.secondary = previous.id;
+      label.secondary = label.id;
+    } else seen.set(key, label);
+    labels.set(entry.id, label);
   }
   return labels;
 }

@@ -136,7 +136,7 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer, 
         </label>}
         {comment && (mentioned ? <small>本条发送给 {AGENT_LABELS[mentioned]}</small> :
           comment.toAgent ? <RuntimeSelector runtime={runtime} comment /> : <small>仅保存评论</small>)}
-        <button class={comment ? "miao-icon-button" : "miao-pill"} type="button" aria-label="添加图片"
+        <button class={comment ? "miao-icon-button" : "miao-pill miao-add-image"} type="button" aria-label="添加图片" title="添加图片"
           onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="plus" size={14} />{!comment && <span>添加图片</span>}</button>
         {leading}
       </div>

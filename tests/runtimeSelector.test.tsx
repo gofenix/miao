@@ -123,6 +123,8 @@ describe("RuntimeSelector continuous panel", () => {
       search.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const rows = [...document.querySelectorAll(".miao-runtime-models .miao-menu-item")] as HTMLButtonElement[];
+    expect(document.querySelector(".miao-runtime-source")).toBeNull();
+    expect(document.querySelector(".miao-runtime-models .miao-menu-subtext")?.textContent).toContain("relay");
     expect(rows.some(row => row.getAttribute("title") === "super-relay/ark/kuka-t[1m]")).toBe(true);
     expect(rows.every(row => {
       const tip = row.getAttribute("title") ?? "";
@@ -178,4 +180,65 @@ it.each(["", "relay/long-model"])("keeps comment recipients short and full model
   expect(button.title).toBe("发送给 Pi · " + (model || "CLI 默认") + " · High");
   expect(button.getAttribute("aria-label")).toBe(button.title);
   act(() => render(null, host));
+});
+
+it("shows one header per engine and compact provider details with distinct model ids", async () => {
+  const entries = ["auto/model", "auto/first", "auto/second"].map((id, i) => ({
+    id, provider: "magpie", name: i ? "Same" : "Model", efforts: []
+  }));
+  const runtime = new RuntimeSelection(
+    { pi: async () => ({ models: entries, defaultEfforts: [] }), claude: async () => bigCatalog },
+    { agent: "pi", model: "auto/model", thinking: "" }, vi.fn()
+  );
+  await runtime.load();
+  const panel = open(mount(runtime, 460));
+  expect(panel.classList.contains("is-narrow")).toBe(false);
+  expect(panel.querySelector(".miao-runtime-agents")?.textContent).toBe("PiClaude");
+  expect(panel.querySelector(".miao-runtime-refresh")?.getAttribute("aria-label")).toBe("刷新模型列表");
+  expect(panel.querySelector(".miao-runtime-refresh svg")).toBeTruthy();
+  expect(panel.querySelector(".miao-runtime-source")).toBeNull();
+  expect(panel.querySelector(".miao-runtime-thinking .miao-menu-caption")?.textContent).toBe("思考强度");
+  expect(panel.querySelector('[title="auto/model"] .miao-menu-subtext')?.textContent).toBe("magpie");
+  expect(panel.querySelector('[title="auto/first"]')?.textContent).not.toBe(panel.querySelector('[title="auto/second"]')?.textContent);
+});
+
+it("does not attribute a source to models missing provider information", async () => {
+  const models = [{ id: "first", name: "First", provider: "magpie", efforts: [] }, { id: "second", name: "Second", efforts: [] }];
+  const runtime = new RuntimeSelection(
+    { pi: async () => ({ models, defaultEfforts: [] }) },
+    { agent: "pi", model: "", thinking: "" }, vi.fn()
+  );
+  await runtime.load();
+  const panel = open(mount(runtime));
+  expect(panel.querySelector(".miao-runtime-source")).toBeNull();
+  expect(panel.querySelector('[title="first"] .miao-menu-subtext')?.textContent).toBe("magpie");
+});
+
+it.each([1, 10])("shows the provider once above a shared catalog of %i models, independent of search", async count => {
+  const models = Array.from({ length: count }, (_, index) => ({
+    id: "auto/model-" + index, name: "Model " + index, provider: "magpie", efforts: []
+  }));
+  const runtime = new RuntimeSelection(
+    { pi: async () => ({ models, defaultEfforts: [] }) },
+    { agent: "pi", model: "", thinking: "" }, vi.fn()
+  );
+  await runtime.load();
+  const panel = open(mount(runtime, 360));
+  const source = panel.querySelector(".miao-runtime-source");
+  if (count === 1) {
+    expect(source).toBeNull();
+    expect(panel.querySelector(".miao-menu-subtext")?.textContent).toBe("magpie");
+    return;
+  }
+  expect(source?.getAttribute("title")).toBe("magpie");
+  expect(source?.nextElementSibling?.classList.contains("miao-runtime-refresh")).toBe(true);
+  expect(panel.querySelector(".miao-menu-subtext")).toBeNull();
+  const input = panel.querySelector<HTMLInputElement>(".miao-model-search")!;
+  act(() => {
+    input.value = "Model 3";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(panel.querySelector(".miao-runtime-source")).toBe(source);
+  expect(panel.querySelectorAll(".miao-model-list button")).toHaveLength(2);
+  expect(panel.querySelector('[title="auto/model-3"]')?.textContent).toBe("Model 3");
 });
