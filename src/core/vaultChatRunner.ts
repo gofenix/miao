@@ -2,6 +2,7 @@ import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
 import { VaultTurnEdits, undoVaultEdit, type VaultUndoAccess } from "./vaultUndo";
 import type { RuntimeChoice, RuntimeDefaults } from "../runtime/runtimeSelection";
+import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
@@ -16,7 +17,7 @@ export interface ChatRepository {
   delete(id: string): Promise<string[]>;
 }
 type QueueItem = QueuedFollowUp & { chatId: string; correction?: boolean };
-type ActiveChat = { canSteer: boolean; steering: import("../runtime/types").Steering; item: QueueItem; chatId: string; at: number; abort: AbortController; changes: Map<string, FileChange> };
+type ActiveChat = QueueTurn & { item: QueueItem; chatId: string; at: number; changes: Map<string, FileChange> };
 export type NoteEditInfo = {
   notePath: string;
   engine: RuntimeChoice["agent"];
@@ -106,7 +107,44 @@ export class VaultChat extends Observable {
     this.publish();
     this.drain();
   }
+  queuedAction(key: string): QueuedAction {
+    const item = this.queue.find(entry => entry.id === key);
+    if (!item || this.closed || item.chatId !== this.session?.id || this.deleting.has(item.chatId)) return;
+    const active = this.active;
+    if (active?.chatId !== item.chatId) return this.paused.has(item.chatId) && !this.undoing && !item.correction ? "send" : undefined;
+    const action = liveAction(active, active.item.runtime, item);
+    // A live text-only steer cannot replace the running turn's editor context.
+    if (action === "steer" && item.note) {
+      const before = active.item.note, next = item.note;
+      if (before?.path !== next.path || before.editor?.snapshot !== next.editor?.snapshot ||
+          before.editor?.anchor.from !== next.editor?.anchor.from || before.editor?.anchor.to !== next.editor?.anchor.to) return;
+    }
+    return action;
+  }
+  editQueued(key: string, text: string): void {
+    const item = this.queue.find(entry => entry.id === key && entry.chatId === this.session?.id);
+    editPending(item, text, this.active);
+    this.publish();
+  }
+  async promoteQueued(key: string): Promise<void> {
+    const action = this.queuedAction(key);
+    if (!action || action === "busy") return;
+    const item = this.queue.find(entry => entry.id === key)!;
+    const active = this.active;
+    if (action === "steer" && active) {
+      return promoteSteer(active, item, () => this.steer(item.text), () => {
+        this.queue = this.queue.filter(entry => entry !== item);
+      }, () => this.publish());
+    }
+    this.queue = [item, ...this.queue.filter(entry => entry !== item)];
+    if (action === "send") return this.resumeQueue(item.chatId);
+    item.correction = true;
+    active!.restartKey = key;
+    active!.abort.abort();
+    this.publish();
+  }
   cancelQueued(id: string): void {
+    if (!this.closed && this.active?.promoting?.key === id) return;
     const item = this.queue.find(entry => entry.id === id);
     if (!item) return;
     this.queue = this.queue.filter(entry => entry.id !== id);
@@ -161,7 +199,8 @@ export class VaultChat extends Observable {
     const active = this.active;
     if (!active) return;
     const correction = this.queue.find(item => item.chatId === active.chatId && item.correction);
-    if (correction) this.cancelQueued(correction.id);
+    if (correction && correction.id === active.restartKey) delete correction.correction;
+    else if (correction) this.cancelQueued(correction.id);
     if (this.queue.some(item => item.chatId === active.chatId)) this.paused.add(active.chatId);
     active.abort.abort();
     this.publish();
@@ -196,6 +235,7 @@ export class VaultChat extends Observable {
     const active: ActiveChat = { canSteer: supportsSteer(agent, resumableNativeSession(session, agent)), steering: {}, item, chatId: item.chatId, at: Date.now(), abort: new AbortController(), changes: new Map<string, FileChange>() };
     this.active = active;
     void this.run(session, item, active).catch(this.report).finally(() => {
+      if (this.queue.some(entry => active.failedKeys?.has(entry.id))) this.paused.add(active.chatId);
       this.active = undefined;
       this.publish();
       this.drain();
@@ -240,7 +280,7 @@ export class VaultChat extends Observable {
         env: binding?.env
       };
       const result = await runTurn(execute, turn,
-        (segments, prose, retrying) => { reply.retrying = retrying; reply.segments = segments; reply.text = prose; this.publish(); });
+        (segments, prose, retrying) => { reply.retrying = retrying; reply.segments = segments; reply.text = prose; this.publish(); }).finally(() => finishSteering(active));
       // Persist a trusted native ID even when this turn was stopped or errored after attach.
       applyNativeSession(session, reply.agent,
         active.abort.signal.aborted ? { ...result, status: "stopped" } : result, session.messages.length);

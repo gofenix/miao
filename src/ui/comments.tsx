@@ -144,16 +144,16 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
   const queue = id ? comments.queues?.get(id) : undefined;
   const active = id && comments.active.get(id);
   return <div class="miao-comment-footer">
-    {queue?.length && id && <div class="miao-pending">
-      {!busy && <button class="miao-text-button" type="button" onClick={() => comments.resumeQueue(id)}>继续发送 ({queue.length})</button>}
-      {queue.map(item => <div key={item.id}><span title={item.text}>{AGENT_LABELS[item.runtime.agent]} · {item.text || item.attachments[0]?.name}</span>
-        <IconButton icon="close" label="移除待发送消息" onClick={() => comments.cancelQueued(id, item.id)} /></div>)}
-    </div>}
     <Composer draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
       target.enabled = value;
       refresh(n => n + 1);
     } }} leading={<QuoteThread ui={ui} id={id} draft={draft} />}
       placeholder={busy ? "补充说明，或按回车加入队列…" : id ? "回复评论…" : "写下评论…"} autofocus={autofocus} disabled={!comments.ready}
+      queue={id && queue?.length ? {
+        items: queue, action: key => comments.queuedAction(id, key), promote: key => comments.promoteQueued(id, key),
+        edit: (key, text) => comments.editQueued(id, key, text), remove: key => comments.cancelQueued(id, key),
+        resume: !busy ? () => comments.resumeQueue(id) : undefined
+      } : undefined}
       allowQueue steer={busy && id && active && active.canSteer && delivery(draft.text) ? { runtime: active.runtime, send: text => comments.steer(id, text) } : undefined}
       stop={busy && id ? () => comments.stop(id) : undefined} submit={async (text, files) => {
         const any = mentionedAnyAgent(text, AGENT_ORDER);

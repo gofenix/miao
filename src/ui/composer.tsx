@@ -4,11 +4,12 @@ import { uid, type Attachment } from "../core/types";
 import { AGENT_DISPLAY, AGENT_LABELS, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { choiceEquals } from "../runtime/chatRuntimeBind";
 import { AgentIcon } from "./agentIcon";
+import { Queued, type ComposerQueue, type QueueRow } from "./queued";
 import { RuntimeSelector } from "./runtimeSelector";
 import { Draft, Icon, useObservable, type UIActions } from "./shared";
 
-export function Composer({ draft, actions, runtime, submit, placeholder, steer: requestedSteer, comment, leading, disabled = false, autofocus = false, stop, allowQueue = false, preserveHeightOnSubmit = false }: {
-  draft: Draft; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
+export function Composer({ draft, queue, scope, actions, runtime, submit, placeholder, steer: requestedSteer, comment, leading, disabled = false, autofocus = false, stop, allowQueue = false, preserveHeightOnSubmit = false }: {
+  draft: Draft; queue?: ComposerQueue; scope?: string; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
   steer?: { runtime: RuntimeChoice; send: (text: string) => Promise<void> };
   placeholder: string; comment?: { toAgent: boolean; set: (value: boolean) => void }; leading?: ComponentChildren;
   disabled?: boolean; autofocus?: boolean; stop?: () => void; allowQueue?: boolean; preserveHeightOnSubmit?: boolean;
@@ -21,6 +22,33 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer: 
   const [menu, setMenu] = useState<{ from: number; query: string }>();
   const [highlighted, setHighlighted] = useState(0);
   const [sending, setSending] = useState(false);
+  // Never borrow the live draft or mutate the queued attachments while editing.
+  const [editing, setEditing] = useState<{ id: string; text: string }>();
+  useLayoutEffect(() => { setEditing(undefined); }, [scope, draft, !!queue?.hidden]);
+  const queued = editing && queue?.items.find(item => item.id === editing.id);
+  const input = editing?.text ?? draft.text;
+  const files = editing ? queued?.attachments ?? [] : draft.attachments;
+  const editable = queued && queue?.action(queued.id) !== "busy" && (!!input.trim() || !!files.length);
+  function edit(item: QueueRow) {
+    if (item.correction || sending || editing || queue?.action(item.id) === "busy") return;
+    setMenu(undefined);
+    setEditing({ id: item.id, text: item.text });
+    area.current?.focus({ preventScroll: true });
+  }
+  function finish(save: boolean) {
+    if (save) {
+      if (!editable || !queue) return;
+      try { queue.edit(queued.id, input); }
+      catch (failure) { actions.report(failure); return; }
+    }
+    setEditing(undefined);
+    area.current?.focus({ preventScroll: true });
+  }
+  function promote(item: QueueRow) {
+    const action = queue?.action(item.id);
+    if (!queue || !action || action === "busy" || editing) return;
+    void queue.promote(item.id).catch(actions.report);
+  }
   const [id] = useState(uid);
   const menuId = id + "-mention";
   const inputLabelId = id + "-input-label";
@@ -34,12 +62,12 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer: 
     area.current.setSelectionRange(draft.text.length, draft.text.length);
   }, [autofocus, draft, disabled]);
   useLayoutEffect(() => {
-    if (!area.current || (holdHeight.current && !draft.text)) return;
+    if (!area.current || (holdHeight.current && !input)) return;
     holdHeight.current = false;
     // An empty placeholder may wrap before the rail has its final width. Let CSS size one row.
     area.current.style.height = "0px";
-    if (draft.text) area.current.style.height = area.current.scrollHeight + "px";
-  }, [draft.text]);
+    if (input) area.current.style.height = area.current.scrollHeight + "px";
+  }, [input]);
   useLayoutEffect(() => {
     if (!draft.focusQuote || disabled || !area.current) return;
     draft.focusQuote = false;
@@ -89,28 +117,34 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer: 
     el.ownerDocument.defaultView?.requestAnimationFrame(() => el.setSelectionRange(from + token.length, from + token.length));
   }
   function add(files: File[]) {
-    if (files.length) void draft.attach(files, actions);
+    if (!editing && files.length) void draft.attach(files, actions);
   }
-  return <div class={"miao-composer" + (comment ? " is-comment" : "")} onDragOver={event => {
+  return <>
+    {queue && !queue.hidden && <Queued queue={queue} editing={!!editing} onEdit={edit} onPromote={promote} />}
+    <div class={"miao-composer" + (comment ? " is-comment" : "")} onDragOver={event => {
     if (!disabled && event.dataTransfer?.types.includes("Files")) event.preventDefault();
   }} onDrop={event => {
     const images = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith("image/"));
     if (images.length) { event.preventDefault(); event.stopPropagation(); if (!disabled) add(images); }
   }}>
-    {!!draft.quotes.length && <div class="miao-quotes">{draft.quotes.map((quote, i) =>
+    {!editing && !!draft.quotes.length && <div class="miao-quotes">{draft.quotes.map((quote, i) =>
       <div class="miao-quote" key={i}>
         <Icon name="quote" size={14} /><span title={quote}>{quote}</span>
         <button class="miao-icon-button" type="button" aria-label="移除引用" onClick={() => draft.removeQuote(i)}>
           <Icon name="close" size={13} /></button>
       </div>)}</div>}
-    {!!draft.attachments.length && <div class="miao-thumbnails">{draft.attachments.map(file => <div key={file.path}>
+    {!!files.length && <div class="miao-thumbnails">{files.map(file => <div key={file.path}>
       {actions.preview?.(file.path) ? <img src={actions.preview(file.path)} alt={file.name} title={file.name} /> : <Icon name="clip" />}
-      <button type="button" aria-label={"移除 " + file.name} onClick={() => draft.remove(file, actions)}>×</button>
+      {!editing && <button type="button" aria-label={"移除 " + file.name} onClick={() => draft.remove(file, actions)}>×</button>}
     </div>)}</div>}
     <span id={inputLabelId} hidden>{placeholder}</span>
-    <textarea aria-labelledby={inputLabelId} ref={area} rows={1} placeholder={placeholder} value={draft.text}
+    <textarea aria-labelledby={inputLabelId} ref={area} rows={1} placeholder={editing ? "编辑待发送消息" : placeholder} value={input}
       disabled={disabled} readOnly={sending} aria-controls={matches.length ? menuId : undefined} aria-expanded={comment ? !!matches.length : undefined}
-      onInput={event => { holdHeight.current = false; draft.set(event.currentTarget.value); detect(event.currentTarget); }}
+      onInput={event => {
+        holdHeight.current = false;
+        if (editing) setEditing({ ...editing, text: event.currentTarget.value });
+        else { draft.set(event.currentTarget.value); detect(event.currentTarget); }
+      }}
       onBlur={() => setMenu(undefined)}
       onPaste={event => {
         const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
@@ -118,6 +152,20 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer: 
       }}
       onKeyDown={event => {
         if (event.isComposing || event.keyCode === 229) return;
+        if (editing) {
+          if (event.key === "Escape" || (event.key === "Enter" && !event.shiftKey)) {
+            event.preventDefault(); event.stopPropagation(); finish(event.key === "Enter");
+          }
+          return;
+        }
+        if (queue && !queue.hidden && event.altKey && event.key === "ArrowUp" && event.currentTarget.selectionEnd === 0) {
+          event.preventDefault(); edit(queue.items.at(-1)!); return;
+        }
+        if (queue && !queue.hidden && event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
+            (event.shiftKey || (event.ctrlKey && /Mac/.test(navigator.platform)) ||
+              (!draft.text.trim() && !draft.attachments.length && !draft.quotes.length))) {
+          event.preventDefault(); event.stopPropagation(); promote(queue.items[0]!); return;
+        }
         if (matches.length && ["ArrowUp", "ArrowDown"].includes(event.key)) {
           event.preventDefault(); setHighlighted((highlighted + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length); return;
         }
@@ -125,6 +173,12 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer: 
         if (matches[highlighted] && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); insert(matches[highlighted]!); return; }
         if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (canSend) void send(!!canSteer && (event.metaKey || event.ctrlKey)); }
       }} />
+    {editing ? <div class="miao-composer-tools">
+      <div class="miao-composer-leading"><small>{queued ? "编辑 · " + AGENT_LABELS[queued.runtime?.agent ?? "pi"] : "消息已离开队列"}</small></div>
+      <button type="button" class="miao-text-button" title="取消编辑 (Esc)" onClick={() => finish(false)}>取消</button>
+      <button type="button" class="miao-text-button" disabled={!editable} onClick={() => finish(true)}>更新 ↵</button>
+      {stop && <button class="miao-stop" type="button" aria-label="停止生成" onClick={stop}><Icon name="square" size={15} /></button>}
+    </div> : <>
     {stop && comment && !comment.toAgent && !mentioned && <small>本轮结束后可保存评论</small>}
     {stop && canSend && <div class="miao-follow-actions">
       {steer && <button type="button" class="miao-text-button" disabled={!canSteer}
@@ -161,5 +215,6 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer: 
         <AgentIcon agent={agent} size={16} /><span>@{AGENT_LABELS[agent]}</span>
       </button>)}
     </div>}
-  </div>;
+    </>}
+  </div></>;
 }

@@ -274,10 +274,20 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-change-list button.miao-change-file:hover:not(:disabled) { background: var(--miao-hover); }
 .miao-change-file > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-change-file small { flex: none; color: var(--text-muted); white-space: nowrap; }
-.miao-queue { display: grid; margin-bottom: 5px; padding: 4px 6px; font-size: 12px; background: var(--miao-hover); border-radius: 6px; }
-.miao-queue > span { color: var(--text-muted); }
-.miao-queue > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.miao-queue > div > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.miao-queue {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: 158px; overflow-y: auto;
+  margin-bottom: 6px; padding-inline: 4px; font-size: 12px; color: var(--text-muted);
+}
+.miao-queue > button { justify-self: start; }
+.miao-queue-item { display: flex; align-items: center; gap: 4px; height: 28px; }
+.miao-queue-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.miao-queue .miao-queue-item > button {
+  display: grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; color: var(--text-muted);
+  background: transparent; border-radius: 6px; border: 0; box-shadow: none;
+}
+.miao-queue .miao-queue-item > button.miao-queue-send { color: var(--text-normal); }
+.miao-queue .miao-queue-item > button:hover:not(:disabled) { background: var(--miao-hover); color: var(--text-normal); }
+.miao-queue .miao-queue-item > button:disabled { opacity: 0.45; }
 .miao-composer {
   position: relative; display: flex; flex-direction: column; min-width: 0; gap: 8px; padding: 12px 10px 10px;
   border: 1px solid var(--miao-input-border); border-radius: 16px;
@@ -843,11 +853,9 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 }
 .miao-editor-layer .miao-selection-toolbar button:hover { background: var(--miao-hover); }
 
-.miao-follow-actions, .miao-pending > div { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.miao-follow-actions { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
 .miao-follow-actions { margin: 3px 0; }
 .miao-follow-actions button.miao-text-button { font-size: 12px; color: var(--text-normal); }
-.miao-pending { max-height: 90px; overflow: auto; color: var(--text-muted); font-size: 12px; }
-.miao-pending span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-discussion.miao-docked-view {
   position: fixed; inset: 0; z-index: 600; display: grid; place-items: center; background: rgb(0 0 0 / 22%);
 }
@@ -901,9 +909,7 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
   background: var(--miao-panel); color: var(--text-normal); font: inherit;
 }
 .cm-editor .miao-inline-queue { display: grid; gap: 4px; margin: 4px 0; }
-.cm-editor .miao-inline-queue-item {
-  display: flex; align-items: center; gap: 8px; color: var(--text-muted);
-}
+.cm-editor .miao-queue-item > input.miao-inline-follow-input { min-width: 0; height: 24px; font-size: 12px; }
 .cm-editor .miao-inline-progress { margin: 4px 0 2px; }
 .cm-editor .miao-inline-progress .miao-work-toggle {
   display: inline-flex; align-items: center; gap: 6px; max-width: 100%;

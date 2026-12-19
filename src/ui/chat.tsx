@@ -118,11 +118,12 @@ export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, 
       </div>
     </div>}
     <footer class="miao-chat-footer">
-      {!collapsed && !!items.length && <div class="miao-queue">{session && chat.paused.has(session.id)
-        ? <button type="button" class="miao-text-button" onClick={() => chat.resumeQueue(session.id)}>继续发送 ({items.length})</button>
-        : <span>等待发送 · {items.length}</span>}{items.map(item =>
-        <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" label="移除待发送消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
-      <Composer draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "输入下一条消息（按回车加入队列）…" : "询问 " + agent + "…"}
+      <Composer scope={session?.id} draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "输入下一条消息（按回车加入队列）…" : "询问 " + agent + "…"}
+        queue={session && items.length ? {
+          items, hidden: collapsed, action: key => chat.queuedAction(key), promote: key => chat.promoteQueued(key),
+          edit: (key, text) => chat.editQueued(key, text), remove: key => chat.cancelQueued(key),
+          resume: chat.paused.has(session.id) ? () => chat.resumeQueue(session.id) : undefined
+        } : undefined}
         steer={activeReply?.agent && active?.canSteer && active.item.runtime ? { runtime: active.item.runtime, send: text => chat.steer(text) } : undefined}
         stop={active && session?.id === active.chatId ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"

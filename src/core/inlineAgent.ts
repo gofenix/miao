@@ -2,6 +2,7 @@ import { insertionAnchor, makeAnchor } from "./anchorEngine";
 import { changedRanges } from "./appliedEdits";
 import type { DocExecutor, NoteAccess } from "./comments";
 import { lineDiff } from "./lineDiff";
+import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { mapPoint, mapRangeThrough, rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
@@ -84,11 +85,8 @@ export type InlineDraftStore = {
   remove: (id: string) => Promise<void>;
 };
 
-type ActiveRun = {
-  canSteer: boolean;
+type ActiveRun = QueueTurn & {
   session: InlineSession;
-  abort: AbortController;
-  steering: import("../runtime/types").Steering;
   writing: boolean;
   base: string;
 };
@@ -324,6 +322,12 @@ export class InlineAgent extends Observable {
     const session = active?.session;
     if (!active || !session?.runningRuntime || !this.canSteer(id, text))
       throw new Error("当前无法补充说明，请作为新消息发送。");
+    await this.steerTurn(active, text);
+  }
+
+  private async steerTurn(active: ActiveRun, text: string): Promise<void> {
+    const { session } = active;
+    const { id } = session;
     if (active.steering.send) {
       const reply = session.messages.at(-1)!;
       await active.steering.send(text);
@@ -331,20 +335,62 @@ export class InlineAgent extends Observable {
       this.publish();
       return;
     }
-    if (session.runningRuntime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    if (session.runningRuntime?.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
     const item = { id: uid(), text, runtime: session.runningRuntime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
     active.abort.abort();
     this.publish();
   }
 
+  queuedAction(id: string, key: string | InlineFollowUp): QueuedAction {
+    const item = typeof key === "string" ? this.queues.get(id)?.find(entry => entry.id === key) : key;
+    const session = this.sessions.get(id);
+    if (!item || !session || this.closed) return;
+    const active = this.active.get(id);
+    if (active) return liveAction(active, session.runningRuntime, item);
+    if (!item.correction && !session.draft && ["compose", "stopped", "error", "done"].includes(session.phase)) return "send";
+  }
+
+  editQueued(id: string, key: string, text: string): void {
+    editPending(this.queues.get(id)?.find(item => item.id === key), text, this.active.get(id));
+    this.publish();
+  }
+
+  async promoteQueued(id: string, key: string): Promise<void> {
+    const action = this.queuedAction(id, key);
+    if (!action || action === "busy") return;
+    const queue = this.queues.get(id)!;
+    const item = queue.find(entry => entry.id === key)!;
+    const active = this.active.get(id);
+    if (action === "steer" && active) {
+      return promoteSteer(active, item, () => this.steerTurn(active, item.text), () => {
+        const rest = this.queues.get(id)?.filter(entry => entry !== item);
+        if (rest?.length) this.queues.set(id, rest);
+        else this.queues.delete(id);
+      }, () => this.publish());
+    }
+    this.queues.set(id, [item, ...queue.filter(entry => entry !== item)]);
+    if (action === "send") {
+      const session = this.sessions.get(id)!;
+      session.quiet = false;
+      void this.next(session).catch(this.report);
+      return;
+    }
+    item.correction = true;
+    active!.restartKey = key;
+    active!.abort.abort();
+    this.publish();
+  }
+
   stop(id: string): void {
     const first = this.queues.get(id)?.[0];
-    if (first?.correction) this.cancelQueued(id, first.id);
+    if (first?.correction && first.id === this.active.get(id)?.restartKey) delete first.correction;
+    else if (first?.correction) this.cancelQueued(id, first.id);
     this.active.get(id)?.abort.abort();
   }
 
   cancelQueued(id: string, key: string): void {
+    if (this.active.get(id)?.promoting?.key === key) return;
     const queue = this.queues.get(id);
     if (!queue) return;
     this.queues.set(id, queue.filter(item => item.id !== key));
@@ -453,7 +499,6 @@ export class InlineAgent extends Observable {
     if (!session || session.phase === "running" || session.phase === "writing") return;
     clearTimeout(this.dropTimers.get(id));
     this.dropTimers.delete(id);
-    this.queues.delete(id);
     session.phase = "compose";
     session.quiet = false;
     session.liveText = "";
@@ -473,6 +518,7 @@ export class InlineAgent extends Observable {
    */
   scheduleQuiet(id: string, hideMs = 0, dropMs = 30 * 60 * 1000): void {
     clearTimeout(this.dropTimers.get(id));
+    if (this.queues.has(id)) return;
     const armDrop = () => {
       const drop = setTimeout(() => {
         this.dropTimers.delete(id);
@@ -554,6 +600,8 @@ export class InlineAgent extends Observable {
     try {
       await this.run(session, active, runtime, correction);
     } finally {
+      const head = this.queues.get(session.id)?.[0];
+      if (session.draft && head && head.id === active.restartKey) delete head.correction;
       this.active.delete(session.id);
       delete session.runningRuntime;
       this.publish();
@@ -562,15 +610,21 @@ export class InlineAgent extends Observable {
     const head = this.queues.get(session.id)?.[0];
     // Never advance the queue on a conflict/incomplete draft — only corrections may re-run.
     const phaseAfter = this.sessions.get(session.id)?.phase;
-    if (head && !this.closed && (head.correction ||
-        (last?.status === "done" && last.editRecord?.status !== "conflict" && phaseAfter === "done"
-          && !active.abort.signal.aborted))) {
-      const queue = this.queues.get(session.id)!;
-      queue.shift();
-      if (!queue.length) this.queues.delete(session.id);
-      session.messages.push(message("user", head.text));
-      await this.dispatch(session, head.runtime, !!head.correction);
+    const failed = this.queues.get(session.id)?.some(item => active.failedKeys?.has(item.id));
+    const advance = !failed && !active.abort.signal.aborted && last?.status === "done" &&
+      last.editRecord?.status !== "conflict" && phaseAfter === "done";
+    if (head && !this.closed && (head.correction || advance)) {
+      await this.next(session);
     }
+  }
+
+  private async next(session: InlineSession): Promise<void> {
+    const queue = this.queues.get(session.id)!;
+    const head = queue.shift()!;
+    if (!queue.length) this.queues.delete(session.id);
+    session.prompt = head.text;
+    session.messages.push(message("user", head.text));
+    await this.dispatch(session, head.runtime, !!head.correction);
   }
 
   private async run(session: InlineSession, active: ActiveRun, runtime: RuntimeChoice, correction: boolean): Promise<void> {
@@ -615,7 +669,7 @@ export class InlineAgent extends Observable {
           session.retrying = update.retrying;
           this.publish();
         }
-      });
+      }).finally(() => finishSteering(active));
       // Never drop staged edits just because the teal chrome was dismissed mid-run.
       if (this.sessions.get(session.id) !== session) this.sessions.set(session.id, session);
       applyNativeSession(session, runtime.agent,

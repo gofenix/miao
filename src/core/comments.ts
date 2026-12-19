@@ -2,6 +2,7 @@ import { anchorAfterAgentEdit, resolveAnchor } from "./anchorEngine";
 import { lineDiff } from "./lineDiff";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 import { proposedTitle } from "./noteTitle";
+import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { Serial } from "./storage";
 import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
@@ -34,7 +35,7 @@ export interface NoteAccess {
   confirmPersisted?(path: string, expected: string): Promise<boolean>;
 }
 type FollowUp = { id: string; text: string; attachments: Attachment[]; runtime: RuntimeChoice; correction?: boolean };
-type ActiveComment = { canSteer: boolean; runtime: RuntimeChoice; note: NoteState; abort: AbortController; steering: import("../runtime/types").Steering; writing: boolean };
+type ActiveComment = QueueTurn & { runtime: RuntimeChoice; note: NoteState; writing: boolean };
 type SelectionDraft = { anchor: TextAnchor; key: string };
 type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean; railOverride?: boolean; draft?: SelectionDraft; savedDrafts?: SelectionDraft[]; resolveUndo?: { id: string; quote: string }; rebindId?: string };
 export const mentionsPi = (text: string): boolean => mentionedAgent(text, ["pi"]) === "pi";
@@ -81,8 +82,43 @@ export class Comments extends Observable {
   readonly queues = new Map<string, FollowUp[]>();
   private discardQueue(id: string): void {
     for (const item of this.queues.get(id) ?? []) this.cancelQueued(id, item.id);
+    this.queues.delete(id);
+  }
+  queuedAction(id: string, key: string): QueuedAction {
+    const item = this.queues.get(id)?.find(entry => entry.id === key);
+    const thread = this.threads.find(entry => entry.id === id);
+    if (!item || this.closed || !thread || thread.resolvedAt != null || this.edits.has(id)) return;
+    const active = this.active.get(id);
+    if (!active) return item.correction ? undefined : "send";
+    return liveAction(active, active.runtime, item);
+  }
+  editQueued(id: string, key: string, text: string): void {
+    const item = this.threads.some(t => t.id === id) ? this.queues.get(id)?.find(entry => entry.id === key) : undefined;
+    editPending(item, text, this.active.get(id));
+    this.publish();
+  }
+  async promoteQueued(id: string, key: string): Promise<void> {
+    const action = this.queuedAction(id, key);
+    if (!action || action === "busy") return;
+    const queue = this.queues.get(id)!;
+    const item = queue.find(entry => entry.id === key)!;
+    const active = this.active.get(id);
+    if (action === "steer" && active) {
+      return promoteSteer(active, item, () => this.steer(id, item.text), () => {
+        const rest = this.queues.get(id)?.filter(entry => entry !== item);
+        if (rest?.length) this.queues.set(id, rest);
+        else this.queues.delete(id);
+      }, () => this.publish());
+    }
+    this.queues.set(id, [item, ...queue.filter(entry => entry !== item)]);
+    if (action === "send") return this.resumeQueue(id);
+    item.correction = true;
+    active!.restartKey = key;
+    active!.abort.abort();
+    this.publish();
   }
   cancelQueued(id: string, key: string): void {
+    if (!this.closed && this.active.get(id)?.promoting?.key === key) return;
     const queue = this.queues.get(id);
     const item = queue?.find(entry => entry.id === key);
     if (!item || !queue) return;
@@ -272,7 +308,8 @@ export class Comments extends Observable {
   }
   stop(id: string): void {
     const first = this.queues.get(id)?.[0];
-    if (first?.correction) this.cancelQueued(id, first.id);
+    if (first?.correction && first.id === this.active.get(id)?.restartKey) delete first.correction;
+    else if (first?.correction) this.cancelQueued(id, first.id);
     this.active.get(id)?.abort.abort();
   }
   dispose(): void {
@@ -357,8 +394,9 @@ export class Comments extends Observable {
     }
     const last = thread.messages.at(-1);
     const head = this.queues.get(thread.id)?.[0];
-    if (head && this.live(note, thread) && (head.correction ||
-        (last?.status === "done" && last.editRecord?.status !== "conflict" && !active.abort.signal.aborted))) {
+    const failed = this.queues.get(thread.id)?.some(item => active.failedKeys?.has(item.id));
+    const advance = !failed && !active.abort.signal.aborted && last?.status === "done" && last.editRecord?.status !== "conflict";
+    if (head && this.live(note, thread) && (head.correction || advance)) {
       await this.next(note, thread);
     }
   }
@@ -642,7 +680,7 @@ export class Comments extends Observable {
           images: user.attachments?.map(item => item.path) ?? []
         },
         onLive: update => { if (this.live(note, thread)) { Object.assign(reply, update); this.publish(); } }
-      });
+      }).finally(() => finishSteering(active));
       // Even if the rail selection moved away, keep writeback — staged edits must not vanish with the UI.
       active.writing = true;
       applyNativeSession(thread, runtime.agent,
