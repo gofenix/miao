@@ -3,9 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AcpRouter } from "../src/runtime/acpAdapter";
-import { ClaudeAdapter } from "../src/runtime/claudeAdapter";
-import { CodexAdapter } from "../src/runtime/codexAdapter";
-import { piArguments } from "../src/runtime/piAdapter";
 import { Stdio, type Frame } from "../src/runtime/stdio";
 import type { RuntimeConnection, RuntimeRequest } from "../src/runtime/types";
 import { promptWithHandoff } from "../src/core/handoff";
@@ -45,8 +42,7 @@ it.each(["pi", "claude", "codex"] as const)("uses native %s for new sessions eve
   const stdio = vi.spyOn(Stdio.prototype, "exchange").mockRejectedValue(new Error("unexpected ACP request"));
   const connection = { ...native, kind };
   const fresh = { ...request, binary: kind, sessionId: undefined };
-  const turns = [fresh, { ...fresh, scratch: true }, { ...fresh, sessionId: "native" },
-    { ...fresh, summaryOnly: true, sessionId: "native" }];
+  const turns = [fresh, { ...fresh, scratch: true }, { ...fresh, sessionId: "native" }];
   for (const turn of turns) await router.run(connection, turn, observer);
   expect(native.run).toHaveBeenCalledTimes(turns.length);
   turns.forEach((turn, index) => expect(native.run).toHaveBeenNthCalledWith(index + 1, turn, observer));
@@ -119,29 +115,6 @@ it("never retries an ACP prompt after an error", async () => {
   expect(native.run).not.toHaveBeenCalled();
 });
 
-it("restricts native summary turns and excludes history bindings", async () => {
-  const summary = { ...request, summaryOnly: true, sessionId: "sid", piExtension: "history.js", mcpConfigFile: "absent" };
-  expect(piArguments(summary)).toContain("--no-tools");
-  expect(piArguments(summary)).not.toContain("--extension");
-  const claude = new ClaudeAdapter();
-  const exchange = vi.spyOn(claude, "exchange").mockResolvedValue(undefined);
-  await claude.run(summary, observer);
-  const args = exchange.mock.calls[0]![1];
-  expect(args.slice(args.indexOf("--tools"))).toEqual(expect.arrayContaining(["--tools", ""]));
-  expect(args).not.toContain("bypassPermissions");
-  expect(args).not.toContain("--mcp-config");
-  const codex = new CodexAdapter();
-  const send = vi.fn();
-  vi.spyOn(codex, "exchange").mockImplementation(async (_, __, ___, handle) => {
-    const channel = { send, done: vi.fn() };
-    handle({ id: 1 }, channel);
-    handle({ id: 2, result: { thread: { id: "sid" } } }, channel);
-  });
-  await codex.run(summary, observer);
-  expect(send.mock.calls[1]![0].params.sandbox).toBe("read-only");
-  expect(send.mock.calls[2]![0].params.sandboxPolicy.type).toBe("readOnly");
-});
-
 it.each([true, false])("uses Pi's configured binary and only mentions local history on a handoff (%s)", async handoff => {
   const name = process.platform === "win32" ? "pi-acp.exe" : "pi-acp";
   await writeFile(path.join(cwd, name), "", { mode: 0o700 });
@@ -174,7 +147,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   expect(native.run).not.toHaveBeenCalled();
 });
 
-it.each([true, false])("keeps Codex configuration notices out of replies and summaries (%s)", async summaryOnly => {
+it("keeps Codex configuration notices out of replies", async () => {
   exchange({ sessionCapabilities: { resume: {} } }, receive => {
     receive({ id: 2, result: {} });
     const update = (data: Frame) => receive({ method: "session/update", params: { sessionId: "x", update: data } });
@@ -183,7 +156,7 @@ it.each([true, false])("keeps Codex configuration notices out of replies and sum
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Warning: keep this answer" } });
     receive({ id: 3, result: { stopReason: "end_turn" } });
   });
-  await router.run(native, { ...request, sessionId: "acp:x", summaryOnly }, observer);
+  await router.run(native, request, observer);
   expect(vi.mocked(Stdio.prototype.exchange).mock.calls[0]![2].params).toMatchObject({
     clientCapabilities: { session: { notices: {} } }
   });
@@ -252,12 +225,12 @@ it.each([
   expect(observer.session).toHaveBeenCalledWith("acp:x");
 });
 
-it("never loads tools for an agy handoff summary or starts a new session on a failed resume", async () => {
+it("never starts a new agy session on a failed resume", async () => {
   exchange({ loadSession: true }, (receive, calls) => {
     expect(calls[0]!.params).toEqual({ sessionId: "x", cwd, mcpServers: [] });
     receive({ id: 2, error: { code: -32000, message: "Authentication required" } });
   }, "1.6.1");
-  await expect(router.run(router.agy, { ...request, summaryOnly: true, mcpConfigFile: "missing" }, observer)).rejects.toThrow("认证");
+  await expect(router.run(router.agy, request, observer)).rejects.toThrow("认证");
   expect(Stdio.prototype.exchange).toHaveBeenCalledOnce();
   expect(observer.session).not.toHaveBeenCalled();
 });
@@ -307,7 +280,7 @@ it("asks once per active agy tool request and preserves the answer after a later
   expect(JSON.parse(confirm.mock.calls[0]![1])).toEqual({ ...permission.params.toolCall, title: undefined });
 });
 
-it.each(["denied", "missing", "summary", "legacy"])("cancels %s permission without silently completing an empty agy reply", async mode => {
+it.each(["denied", "missing", "legacy"])("cancels %s permission without silently completing an empty agy reply", async mode => {
   const confirm = vi.fn(() => false);
   const acp = new AcpRouter(mode === "missing" ? undefined : confirm);
   exchange({ loadSession: true }, (receive, calls) => {
@@ -318,8 +291,53 @@ it.each(["denied", "missing", "summary", "legacy"])("cancels %s permission witho
       update: { sessionUpdate: "agent_thought_chunk", content: { text: "thinking" } } } });
     receive({ id: 3, result: { stopReason: "end_turn" } });
   }, mode === "legacy" ? undefined : "1.6.1");
-  const turn = acp.run(mode === "legacy" ? native : acp.agy, { ...request, summaryOnly: mode === "summary" }, observer);
+  const turn = acp.run(mode === "legacy" ? native : acp.agy, request, observer);
   if (mode === "legacy") await turn;
   else await expect(turn).rejects.toThrow("未授权 Antigravity 工具调用");
   expect(confirm).toHaveBeenCalledTimes(mode === "denied" ? 1 : 0);
+});
+
+it.each(["agy", "legacy"])("rejects explicit selections before prompting when %s cannot apply them", async kind => {
+  const runtime = kind === "agy" ? router.agy : native;
+  exchange({ loadSession: true }, receive => {
+    receive({ id: 2, result: {} });
+  }, kind === "agy" ? "1.6.1" : undefined);
+  await expect(router.run(runtime, { ...request, model: "missing" }, observer)).rejects.toThrow("CLI 默认");
+  expect(observer.session).not.toHaveBeenCalled();
+});
+
+it("checks thought levels against the new model and rejects conflicting acknowledgements", async () => {
+  const model = { id: "family", category: "model", type: "select", options: [{ value: "carbon" }] };
+  const level = { id: "thought_level", type: "select", options: [{ value: "xhigh" }] };
+  const input = { ...request, model: "carbon", thinking: "xhigh" };
+  for (const currentValue of ["neon", "carbon"]) {
+    exchange({ loadSession: true }, (receive, calls) => {
+      receive({ id: 2, result: { configOptions: [model, level] } });
+      expect(calls[1]).toMatchObject({ method: "session/set_config_option", params: { configId: "family", value: "carbon" } });
+      receive({ id: 3, result: { configOptions: [{ ...model, currentValue }, { ...level, options: [] }] } });
+    }, "1.6.1");
+    await expect(router.run(router.agy, input, observer)).rejects.toThrow(currentValue === "neon" ? "未应用所选模型" : "思考强度");
+    expect(observer.session).not.toHaveBeenCalled();
+  }
+});
+
+it("accepts an active model and effort even if absent from the selectable options", async () => {
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive({ id: 2, result: { models: { currentModelId: "active" },
+      configOptions: [{ id: "thought_level", type: "select", currentValue: "low" }] } });
+    expect(calls[1]).toMatchObject({ method: "session/prompt" });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, "1.6.1");
+  await router.run(router.agy, { ...request, model: "active", thinking: "low" }, observer);
+});
+
+it("keeps the legacy set_model fallback when the session advertises a matching ID", async () => {
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive({ id: 2, result: { models: { currentModelId: "old", availableModels: [{ modelId: "new" }] } } });
+    expect(calls[1]).toMatchObject({ method: "session/set_model", params: { sessionId: "x", modelId: "new" } });
+    receive({ id: 3, result: {} });
+    expect(calls[2]).toMatchObject({ method: "session/prompt", params: { sessionId: "x" } });
+    receive({ id: 4, result: { stopReason: "end_turn" } });
+  });
+  await router.run(native, { ...request, model: "new" }, observer);
 });

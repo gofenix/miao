@@ -50,14 +50,6 @@ function emitUpdate(update: Frame, observer: RuntimeObserver) {
   }
 }
 
-// Apply only advertised selections. Model changes may replace the available effort levels.
-function selection(options: Frame[], category: string, value?: string) {
-  const option = options.find(item => (item.category ?? item.id) === category && item.type === "select");
-  if (!value || !option || option.currentValue === value) return;
-  const values = list(option.options).flatMap(item => item.options ? list(item.options) : [item]);
-  if (values.some(item => item.value === value)) return { configId: option.id, value };
-}
-
 function supportsEagerMcp(version: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
   if (!match) return false;
@@ -101,7 +93,7 @@ export class AcpRouter {
       binary = adapter;
     }
 
-    const mcpServers = request.summaryOnly ? [] : await servers(request.mcpConfigFile);
+    const mcpServers = await servers(request.mcpConfigFile);
     const images = await Promise.all((request.images ?? []).map(async file => ({
       type: "image", data: (await readFile(file)).toString("base64"),
       mimeType: "image/" + path.extname(file).slice(1).toLowerCase().replace(/^jpg$/, "jpeg")
@@ -112,7 +104,7 @@ export class AcpRouter {
       ? 'node "$MIAO_HISTORY_CLI" conversation --query 关键词' : undefined;
     const env = kind === "pi" ? { ...(request.env ?? process.env), PI_ACP_PI_COMMAND: request.binary } : request.env;
     let id = 1, prompting = false, denied = false, hasText = false;
-    let options: Frame[] = [];
+    let pendingConfig: string | undefined;
     const settings = [["model", request.model], ["thought_level", request.thinking]] as const;
     let setting = 0;
     // Codex otherwise sends configuration warnings as assistant text, including on resume.
@@ -132,7 +124,7 @@ export class AcpRouter {
           const active = kind === "agy" && prompting && params.sessionId === sessionId;
           const optionId = list(params.options).find(option => option.kind === "allow_once")?.optionId;
           const { title, name, rawInput, args, locations } = obj(params.toolCall);
-          const allow = active && !request.summaryOnly && str(optionId) &&
+          const allow = active && str(optionId) &&
             this.confirmAgy?.(str(title) || str(name) || "Antigravity", JSON.stringify({ name, rawInput, args, locations }, null, 2)) === true;
           if (active && !allow) denied = true;
           const outcome = allow ? { outcome: "selected", optionId } : { outcome: "cancelled" };
@@ -186,15 +178,31 @@ export class AcpRouter {
         if (!sessionId.trim()) throw new Error("未获得 ACP 会话 ID。");
         if (kind === "pi") startupInfo = str(obj(obj(result._meta).piAcp).startupInfo);
       }
-      if (result.configOptions) options = list(result.configOptions);
+      // A model switch can change the available effort levels. Never reuse the prior list.
+      const options = list(result.configOptions);
+      if (setting > 0) {
+        const [category, expected] = settings[setting - 1]!;
+        const actual = pendingConfig
+          ? options.find(item => item.id === pendingConfig)?.currentValue
+          : obj(result.models).currentModelId;
+        if (actual != null && actual !== expected)
+          throw new Error("ACP 未应用所选" + (category === "model" ? "模型" : "思考强度") + "：" + expected + "。");
+      }
       while (setting < settings.length) {
         const [category, value] = settings[setting++]!;
-        const choice = selection(options, category, value);
-        if (choice) return call("session/set_config_option", { sessionId, ...choice });
+        if (!value) continue;
+        const option = options.find(item => (item.category ?? item.id) === category && item.type === "select");
         const models = obj(result.models);
-        if (category === "model" && value && models.currentModelId !== value &&
-            list(models.availableModels).some(item => item.modelId === value))
+        if (option?.currentValue === value || (category === "model" && models.currentModelId === value)) continue;
+        const values = list(option?.options).flatMap(item => item.options ? list(item.options) : [item]);
+        if (str(option?.id) && values.some(item => item.value === value)) {
+          pendingConfig = str(option?.id);
+          return call("session/set_config_option", { sessionId, configId: pendingConfig, value });
+        }
+        if (category === "model" && list(models.availableModels).some(item => item.modelId === value))
           return call("session/set_model", { sessionId, modelId: value });
+        throw new Error("当前 ACP 会话不支持所选" +
+          (category === "model" ? "模型" : "思考强度") + "：" + value + "。请重新选择或切换至 CLI 默认。");
       }
       prompting = true;
       call("session/prompt", { sessionId, prompt: [{ type: "text", text: promptWithHandoff(request, tool) }, ...images] });

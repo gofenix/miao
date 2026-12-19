@@ -7,7 +7,8 @@ import { Serial } from "./storage";
 import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
-import { mentionedAgent, type RuntimeChoice } from "../runtime/runtimeSelection";
+import { supportsSteer } from "../runtime/chatRuntimeBind";
+import { mentionedAgent, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
 export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
   onLive: (result: Pick<TurnResult, "segments" | "text"> & { retrying?: boolean }) => void;
@@ -32,8 +33,8 @@ export interface NoteAccess {
    */
   confirmPersisted?(path: string, expected: string): Promise<boolean>;
 }
-type FollowUp = { id: string; text: string; attachments: Attachment[]; runtime: RuntimeChoice; correction?: boolean; oneShot?: boolean };
-type ActiveComment = { note: NoteState; abort: AbortController; steering: import("../runtime/types").Steering; writing: boolean };
+type FollowUp = { id: string; text: string; attachments: Attachment[]; runtime: RuntimeChoice; correction?: boolean };
+type ActiveComment = { canSteer: boolean; runtime: RuntimeChoice; note: NoteState; abort: AbortController; steering: import("../runtime/types").Steering; writing: boolean };
 type SelectionDraft = { anchor: TextAnchor; key: string };
 type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean; railOverride?: boolean; draft?: SelectionDraft; savedDrafts?: SelectionDraft[]; resolveUndo?: { id: string; quote: string }; rebindId?: string };
 export const mentionsPi = (text: string): boolean => mentionedAgent(text, ["pi"]) === "pi";
@@ -90,10 +91,16 @@ export class Comments extends Observable {
     for (const file of item.attachments) void this.cleanup(file.path).catch(this.report);
     this.publish();
   }
+  rememberRuntime(thread: CommentThread, choice: RuntimeChoice): void {
+    const note = this.currentNote;
+    if (!note || !this.live(note, thread)) return;
+    thread.runtimeChoice = { ...choice };
+    void this.saveThread(note).catch(this.report);
+  }
   async steer(id: string, text: string): Promise<void> {
     const active = this.active.get(id);
     const thread = active?.note.threads.find(t => t.id === id);
-    if (!active || !thread?.runtimeChoice || active.writing || active.abort.signal.aborted)
+    if (!active?.canSteer || !thread || active.writing || active.abort.signal.aborted)
       throw new Error("当前回复已结束或正在写入，请作为新消息发送。");
     if (active.steering.send) {
       const reply = thread.messages.at(-1)!;
@@ -104,8 +111,8 @@ export class Comments extends Observable {
       await this.saveThread(active.note).catch(this.report);
       return;
     }
-    if (thread.runtimeChoice.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
-    const item = { id: uid(), text, attachments: [], runtime: thread.runtimeChoice, correction: true };
+    if (active.runtime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    const item = { id: uid(), text, attachments: [], runtime: active.runtime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
     active.abort.abort();
     this.publish();
@@ -121,7 +128,7 @@ export class Comments extends Observable {
     if (!queue?.length) this.queues.delete(thread.id);
     if (!item) return;
     thread.messages.push(message("user", item.text, item.attachments));
-    await this.dispatch(note, thread, item.runtime, !!item.correction, !item.oneShot);
+    await this.dispatch(note, thread, item.runtime, !!item.correction);
   }
   private readonly states = new Map<string, NoteState>();
   private readonly pending = new Map<NoteState, Promise<void>>();
@@ -284,7 +291,7 @@ export class Comments extends Observable {
     id?: string,
     runtime?: RuntimeChoice,
     queue = false,
-    options?: { oneShot?: boolean }
+    options?: { oneShot?: boolean; selector?: RuntimeChoice; choices?: RuntimeDefaults }
   ): Promise<void> {
     const path = this.path;
     if (!path || this.closed || (!text.trim() && !attachments.length)) return;
@@ -297,14 +304,18 @@ export class Comments extends Observable {
     if (thread && (this.active.has(thread.id) || this.queues.has(thread.id))) {
       if (!queue || !runtime) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
       this.queues.set(thread.id, [...this.queues.get(thread.id) ?? [], {
-        id: uid(), text, attachments, runtime, oneShot: options?.oneShot
+        id: uid(), text, attachments, runtime: { ...runtime }
       }]);
+      if (!options?.oneShot) {
+        thread.personal = false;
+        this.rememberRuntime(thread, options?.selector ?? runtime);
+      }
       this.publish();
       return;
     }
     if (!thread) {
       if (!draft || id) throw new Error("评论草稿已关闭，请重新选择文本。");
-      thread = { id: uid(), anchor: draft.anchor, messages: [] };
+      thread = { id: uid(), anchor: draft.anchor, messages: [], runtimeChoices: options?.choices };
       note.threads.push(thread);
       this.selected = thread.id;
       this.closeDraft();
@@ -317,7 +328,13 @@ export class Comments extends Observable {
       await this.saveThread(note).catch(this.report);
       return;
     }
-    const work = this.dispatch(note, thread, runtime, false, !options?.oneShot);
+    if (!options?.oneShot) {
+      thread.runtimeChoice = { ...(options?.selector ?? runtime) };
+      thread.personal = false;
+    } else {
+      thread.personal = true;
+    }
+    const work = this.dispatch(note, thread, { ...runtime });
     if (queue) void work.catch(this.report);
     else await work;
   }
@@ -325,24 +342,17 @@ export class Comments extends Observable {
     note: NoteState,
     thread: CommentThread,
     runtime: RuntimeChoice,
-    correction = false,
-    persistPreference = true
+    correction = false
   ): Promise<void> {
-    const active: ActiveComment = { note, abort: new AbortController(), steering: {}, writing: false };
+    const canSteer = supportsSteer(runtime.agent, resumableNativeSession(thread, runtime.agent));
+    const active: ActiveComment = { note, runtime, canSteer, abort: new AbortController(), steering: {}, writing: false };
     this.active.set(thread.id, active);
-    const previous = { choice: thread.runtimeChoice, personal: thread.personal };
-    thread.runtimeChoice = runtime;
-    if (persistPreference) thread.personal = false;
     this.publish();
     try {
       await this.saveThread(note).catch(this.report);
       if (this.live(note, thread)) await this.run(note, thread, active, runtime, correction);
     } finally {
       this.active.delete(thread.id);
-      if (!persistPreference) {
-        thread.runtimeChoice = previous.choice;
-        thread.personal = previous.personal ?? true;
-      }
       this.publish();
     }
     const last = thread.messages.at(-1);

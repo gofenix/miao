@@ -12,7 +12,6 @@ export class PiFirstResponseTimeout extends Error {}
 export type Steering = { used?: boolean; send?: (text: string) => Promise<void> };
 export type RuntimeRequest = {
   steering?: Steering;
-  summaryOnly?: boolean;
   scratch?: boolean; binary: string; cwd: string; prompt: string; handoff?: string; sessionId?: string; sessionDir?: string;
   model?: string; thinking?: string; instructions?: string; images?: string[];
   /** Ephemeral per-turn MCP config (Claude). Never writes user global config. */

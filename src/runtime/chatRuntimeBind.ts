@@ -1,6 +1,10 @@
 import type { ChatSession } from "../core/types";
 import type { AgentKind, RuntimeChoice } from "./runtimeSelection";
 
+export function supportsSteer(agent: AgentKind, sessionId?: string): boolean {
+  return agent !== "agy" && !sessionId?.startsWith("acp:");
+}
+
 export function choiceEquals(a: RuntimeChoice, b: RuntimeChoice): boolean {
   return a.agent === b.agent && a.model === b.model && a.thinking === b.thinking;
 }

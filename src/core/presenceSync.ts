@@ -11,7 +11,7 @@ export function syncWorkPresence(board: PresenceBoard, comments: Comments, chat:
     const note = active.note;
     const thread = note.threads.find(item => item.id === id);
     if (!thread || note.deleted) continue;
-    const agent = thread.runtimeChoice?.agent ?? thread.runtimeAgent ?? "pi";
+    const agent = active.runtime.agent;
     let range = sourceText && note.path === comments.path
       ? resolveAnchor(thread.anchor, sourceText).range
       : undefined;

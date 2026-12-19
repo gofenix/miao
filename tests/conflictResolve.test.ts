@@ -465,3 +465,35 @@ describe("inline writing targets", () => {
     board.dispose();
   });
 });
+
+it("keeps inline steering, one-shot mentions, queued turns and later selector changes separate", async () => {
+  const notes = memoryNotes("A\n");
+  const board = new PresenceBoard();
+  const pi = { agent: "pi" as const, model: "first", thinking: "low" };
+  const claude = { agent: "claude" as const, model: "sonnet", thinking: "high" };
+  const seen: unknown[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const inline = new InlineAgent(notes, async ({ request }) => {
+    seen.push(request.runtime);
+    if (seen.length === 1) await gate;
+    return { status: "done", text: "done", segments: [] };
+  }, board, () => {}, () => pi);
+  const { id } = inline.beginCompose("n.md", { from: 0, to: 0 }, "edit");
+  try {
+    inline.setRuntime(id, claude);
+    inline.setRuntime(id, { agent: "pi" });
+    const first = inline.send(id, "edit");
+    expect(inline.canSteer(id, "more")).toBe(true);
+    inline.setRuntime(id, { thinking: "high" });
+    expect(inline.canSteer(id, "more")).toBe(false);
+    await expect(inline.steer(id, "more")).rejects.toThrow("无法补充");
+    await inline.send(id, "second", undefined, true);
+    await inline.send(id, "@Claude third", undefined, true);
+    inline.setRuntime(id, { model: "later" });
+    release();
+    await first;
+    expect(seen).toEqual([pi, { ...pi, thinking: "high" }, claude]);
+    expect(inline.sessions.get(id)?.runtime).toEqual({ ...pi, model: "later", thinking: "high" });
+  } finally { inline.dispose(); board.dispose(); }
+});

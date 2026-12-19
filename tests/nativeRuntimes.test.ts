@@ -105,7 +105,7 @@ describe("CLI event mapping", () => {
 
 describe("native full access", () => {
   it.each([{ scratch: true }, { sessionId: "previous", handoff: "prior dialogue" }, {}])("keeps CLI permissions and user input for %j", async options => {
-    const request = { binary: "unused", cwd: process.cwd(), prompt: "test", ...options };
+    const request = { binary: "unused", cwd: process.cwd(), prompt: "test", model: "chosen", thinking: "high", ...options };
     const claude = new ClaudeAdapter();
     const exchange = vi.spyOn(claude, "exchange").mockResolvedValue(undefined);
     await claude.run(request, recorder());
@@ -113,6 +113,9 @@ describe("native full access", () => {
     const text = promptWithHandoff(request);
     expect(exchange.mock.calls[0]![2]).toMatchObject({ message: { role: "user", content: [{ type: "text", text }] } });
     expect(args[args.indexOf("--permission-mode") + 1]).toBe("bypassPermissions");
+    if ("sessionId" in options) expect(args[args.indexOf("--resume") + 1]).toBe(options.sessionId);
+    expect(args[args.indexOf("--model") + 1]).toBe(request.model);
+    expect(args[args.indexOf("--effort") + 1]).toBe(request.thinking);
     expect(args).not.toContain("--tools");
     expect(args).not.toContain("--strict-mcp-config");
 
@@ -127,8 +130,10 @@ describe("native full access", () => {
     expect(send.mock.calls.map(([frame]) => frame)).toMatchObject([
       { method: "initialized" },
       { method: "sessionId" in options ? "thread/resume" : "thread/start",
-        params: { sandbox: "danger-full-access", approvalPolicy: "never" } },
-      { method: "turn/start", params: { input: [{ type: "text", text }], sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" } }
+        params: { sandbox: "danger-full-access", approvalPolicy: "never", model: request.model,
+          threadId: "sessionId" in options ? options.sessionId : undefined } },
+      { method: "turn/start", params: { threadId: "t", model: request.model, effort: request.thinking,
+        input: [{ type: "text", text }], sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" } }
     ]);
     expect(observer.session).not.toHaveBeenCalled();
   });

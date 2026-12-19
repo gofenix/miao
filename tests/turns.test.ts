@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { RuntimeSelection } from "../src/runtime/runtimeSelection";
+import { SESSION_PROTOCOL } from "../src/core/noteHistory";
 import { LiveChatTimeline } from "../src/runtime/liveChatTimeline";
 import { runTurn, type TurnExecutor, type TurnRequest } from "../src/runtime/runTurn";
 import { VaultChat } from "../src/core/vaultChatRunner";
@@ -468,4 +470,56 @@ it("pauses the queue on conflict and cleans up cancelled attachments", async () 
   comments.cancelQueued(id, comments.queues.get(id)![0]!.id);
   expect(cleanup).toHaveBeenCalledWith("q.png");
   expect(comments.queues.size).toBe(0);
+});
+
+it("keeps a comment's next selector independent of one-shot and queued runtimes after saving", async () => {
+  const { comments, draft, run, saved } = mockComments();
+  await comments.open("note.md");
+  draft();
+  const pi = { agent: "pi" as const, model: "p", thinking: "low" };
+  const first = comments.send("@Claude first", [], undefined, cc, false, { selector: pi, choices: { claude: { model: cc.model, thinking: cc.thinking } } });
+  const id = comments.selected!, thread = comments.threads[0]!;
+  expect(comments.active.get(id)?.runtime).toEqual(cc);
+  expect(thread.runtimeChoice).toEqual(pi);
+  const next = { ...pi, thinking: "high" };
+  await comments.send("next", [], id, next, true);
+  next.thinking = "max";
+  comments.rememberRuntime(thread, next);
+  await first;
+  expect(run.mock.calls.map(([job]) => job.request.runtime)).toEqual([cc, { ...pi, thinking: "high" }]);
+  expect(saved()[0]?.runtimeChoice).toEqual(next);
+  expect(saved()[0]?.personal).toBe(false);
+  const reloaded = saved()[0]!;
+  const load = async () => ({ models: [], defaultEfforts: ["high", "max"] });
+  const picker = new RuntimeSelection({ pi: load, claude: load }, pi, vi.fn()).fork(reloaded.runtimeChoice!);
+  picker.useScope(reloaded);
+  picker.select({ agent: "claude" });
+  expect(picker.value).toEqual(cc);
+  picker.select({ agent: "pi" });
+  expect(picker.value).toEqual(next);
+});
+
+it("does not make the first mention in a personal comment its default recipient", async () => {
+  const { comments, draft, saved } = mockComments();
+  await comments.open("note.md");
+  draft();
+  await comments.send("@Claude first", [], undefined, cc, false, { oneShot: true });
+  expect(saved()[0]?.runtimeAgent).toBe("claude");
+  expect(saved()[0]?.personal).toBe(true);
+  expect(saved()[0]?.runtimeChoice).toBeUndefined();
+});
+
+it("never interrupts legacy ACP Claude to steer, but still accepts queued turns", async () => {
+  const { comments, draft, run } = mockComments();
+  await comments.open("note.md");
+  draft();
+  await comments.send("personal", []);
+  const thread = comments.threads[0]!;
+  thread.runtimeSessions = { claude: { id: "acp:existing", protocol: SESSION_PROTOCOL, count: 0 } };
+  const first = comments.send("first", [], thread.id, cc);
+  expect(comments.active.get(thread.id)?.canSteer).toBe(false);
+  await expect(comments.steer(thread.id, "correction")).rejects.toThrow();
+  await comments.send("next", [], thread.id, cc, true);
+  await first;
+  expect(run.mock.calls.map(([job]) => job.request.signal.aborted)).toEqual([false, false]);
 });

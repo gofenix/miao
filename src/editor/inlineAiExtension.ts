@@ -4,6 +4,8 @@ import { h, render } from "preact";
 import type { InlineAgent, InlineFollowUp, InlinePhase, InlineSession } from "../core/inlineAgent";
 import { AGENT_COLORS } from "../core/presence";
 import { conflictRegions } from "../core/threeWayMerge";
+import { supportsSteer } from "../runtime/chatRuntimeBind";
+import { resumableNativeSession } from "../core/nativeSession";
 import { AGENT_LABELS, AGENT_ORDER, type RuntimeSelection } from "../runtime/runtimeSelection";
 import type { LiveChatSegment } from "../core/types";
 import { RuntimeSelector } from "../ui/runtimeSelector";
@@ -23,6 +25,8 @@ type InlinePaint = {
   retrying?: boolean;
   turnStartedAt?: number;
   agent: InlineSession["runtime"]["agent"];
+  selectedAgent: InlineSession["runtime"]["agent"];
+  supportsSteer: boolean;
   model: string;
   thinking: string;
   from: number;
@@ -45,10 +49,9 @@ type InlineActions = {
   steer: (id: string, text: string) => void;
   cancelQueued: (id: string, key: string) => void;
   updatePrompt: (id: string, text: string) => void;
-  setRuntime: (id: string, change: Partial<InlineSession["runtime"]>) => void;
   report: (error: unknown) => void;
   conflictSummary: (id: string) => ReturnType<typeof conflictRegions>;
-  canSteerLive: (id: string) => boolean;
+  canSteerLive: (id: string, text: string) => boolean;
   runtimeFork: (id: string) => RuntimeSelection | undefined;
 };
 
@@ -79,7 +82,9 @@ function paintOf(session: InlineSession, queue: InlineFollowUp[]): InlinePaint {
     error: session.error,
     retrying: session.retrying,
     turnStartedAt: session.turnStartedAt,
-    agent: session.runtime.agent,
+    agent: session.runningRuntime?.agent ?? session.runtime.agent,
+    selectedAgent: session.runtime.agent,
+    supportsSteer: !!session.runningRuntime && supportsSteer(session.runningRuntime.agent, resumableNativeSession(session, session.runningRuntime.agent)),
     model: session.runtime.model,
     thinking: session.runtime.thinking,
     from: session.range.from,
@@ -115,7 +120,7 @@ class InlineBlock extends WidgetType {
     // live segment/text changes still call updateDOM; updateDOM keeps inputs/IME mounted.
     return a.phase === b.phase && a.prompt === b.prompt && a.liveText === b.liveText &&
       a.expanded === b.expanded && a.error === b.error && a.agent === b.agent &&
-      a.model === b.model && a.thinking === b.thinking &&
+      a.selectedAgent === b.selectedAgent && a.supportsSteer === b.supportsSteer && a.model === b.model && a.thinking === b.thinking &&
       a.retrying === b.retrying && a.turnStartedAt === b.turnStartedAt &&
       a.segmentSig === b.segmentSig && a.editSig === b.editSig && a.current === b.current && a.proposed === b.proposed &&
       a.queue.length === b.queue.length &&
@@ -229,10 +234,10 @@ class InlineBlock extends WidgetType {
         host.className = "miao-inline-runtime-host";
         agent!.after(host);
       }
+      const sig = paint.selectedAgent + "/" + paint.model + "/" + paint.thinking;
+      if (host.dataset.runtimeSig === sig && host.childElementCount) return;
       const fork = this.actions.runtimeFork(paint.id);
       if (!fork) return;
-      const sig = paint.agent + "/" + paint.model + "/" + paint.thinking;
-      if (host.dataset.runtimeSig === sig && host.childElementCount) return;
       host.dataset.runtimeSig = sig;
       render(h(RuntimeSelector, { runtime: fork, compact: true }), host);
     };
@@ -330,10 +335,10 @@ class InlineBlock extends WidgetType {
     body?.remove();
     body = null;
     removeSel(".miao-inline-cancel, .miao-inline-hint, .miao-inline-retry");
-    syncRuntimeHost(false);
+    syncRuntimeHost(paint.phase === "running" || paint.phase === "writing");
 
     if (paint.phase === "running" || paint.phase === "writing") {
-      removeSel(".miao-inline-status, .miao-text-button:not(.miao-inline-steer):not(.miao-inline-queue-btn)");
+      removeSel(".miao-inline-status, .miao-text-button:not(.miao-inline-runtime)");
       ensureBtn("miao-inline-stop", "停止", event => {
         event.preventDefault();
         event.stopPropagation();
@@ -531,12 +536,15 @@ class InlineBlock extends WidgetType {
         follow.append(input, steer, queue);
       }
       const steer = follow.querySelector<HTMLButtonElement>(".miao-inline-steer")!;
-      steer.style.display = paint.agent === "agy" ? "none" : "";
+      const input = follow.querySelector("input")!;
+      steer.style.display = paint.supportsSteer ? "" : "none";
       steer.textContent = paint.agent === "claude" ? "停止并发送" : "补充";
-      steer.disabled = paint.phase === "writing" || paint.agent === "agy";
-      steer.title = paint.phase === "writing"
-        ? "正在写入正文，请加入队列等待下一轮"
-        : this.actions.canSteerLive(paint.id) ? "立即向当前任务补充说明" : "当前暂无法立即补充，可尝试重新发送或加入队列";
+      const refreshSteer = () => {
+        steer.disabled = paint.phase === "writing" || !this.actions.canSteerLive(paint.id, input.value);
+        steer.title = steer.disabled ? "请加入队列等待下一轮" : "立即向当前任务补充说明";
+      };
+      input.oninput = refreshSteer;
+      refreshSteer();
       if (follow.previousElementSibling !== progress) progress.after(follow);
       else if (!follow.isConnected) progress.after(follow);
     } else {
@@ -596,25 +604,20 @@ function actionsFor(bridge: InlineBridge): InlineActions {
     steer: (id, text) => bridge.inline.steer(id, text),
     cancelQueued: (id, key) => bridge.inline.cancelQueued(id, key),
     updatePrompt: (id, text) => bridge.inline.updateCompose(id, text),
-    setRuntime: (id, change) => bridge.inline.setRuntime(id, change),
     report: error => bridge.report(error),
     conflictSummary: id => bridge.inline.conflictSummary(id),
-    canSteerLive: id => {
-      // Best-effort: Claude can interrupt; Pi/Codex need an active steering hook.
-      const session = bridge.inline.sessions.get(id);
-      return !!session && (session.phase === "running");
-    },
+    canSteerLive: (id, text) => bridge.inline.canSteer(id, text),
     runtimeFork: id => {
       const session = bridge.inline.sessions.get(id);
       if (!session || !bridge.runtime) return undefined;
-      // Fork with a no-op save so compact picks stay session-local.
-      const fork = bridge.runtime.fork(session.runtime);
+      let expected = session.runtime;
+      const fork = bridge.runtime.fork(expected, next => {
+        // A catalog reply from an unmounted picker must not replace a newer choice.
+        if (session.runtime !== expected) return;
+        bridge.inline.setRuntime(id, next);
+        expected = session.runtime;
+      });
       fork.useScope(session);
-      const select = fork.select.bind(fork);
-      fork.select = (change) => {
-        select(change);
-        bridge.inline.setRuntime(id, fork.value);
-      };
       return fork;
     }
   };

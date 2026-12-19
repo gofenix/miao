@@ -1,14 +1,15 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { uid, type Attachment } from "../core/types";
-import { AGENT_DISPLAY, AGENT_LABELS, mentionedAgent, type AgentKind, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_LABELS, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { choiceEquals } from "../runtime/chatRuntimeBind";
 import { AgentIcon } from "./agentIcon";
 import { RuntimeSelector } from "./runtimeSelector";
 import { Draft, Icon, useObservable, type UIActions } from "./shared";
 
 export function Composer({ draft, actions, runtime, submit, placeholder, steer: requestedSteer, comment, leading, disabled = false, autofocus = false, stop, allowQueue = false, preserveHeightOnSubmit = false }: {
   draft: Draft; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
-  steer?: { agent: AgentKind; send: (text: string) => Promise<void> };
+  steer?: { runtime: RuntimeChoice; send: (text: string) => Promise<void> };
   placeholder: string; comment?: { toAgent: boolean; set: (value: boolean) => void }; leading?: ComponentChildren;
   disabled?: boolean; autofocus?: boolean; stop?: () => void; allowQueue?: boolean; preserveHeightOnSubmit?: boolean;
 }) {
@@ -46,9 +47,9 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer: 
     area.current.setSelectionRange(draft.text.length, draft.text.length);
   });
   const canSend = (!stop || (allowQueue && (!comment || comment.toAgent || !!mentioned))) && !disabled && !draft.pending && !sending && (!!draft.quotes.length || !!draft.text.trim() || !!draft.attachments.length);
-  const steer = requestedSteer?.agent === "agy" ? undefined : requestedSteer;
-  const canSteer = canSend && steer && !draft.attachments.length &&
-    (mentioned ?? runtime.value.agent) === steer.agent;
+  const steer = requestedSteer?.runtime.agent === "agy" ? undefined : requestedSteer;
+  const canSteer = canSend && steer && !draft.attachments.length && mentionedAnyAgent(draft.text) === mentioned &&
+    choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime);
   async function send(now = false) {
     if (!canSend) return;
     const text = draft.text, files = draft.attachments, quotes = draft.quotes, outgoing = draft.messageText();
@@ -127,8 +128,8 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer: 
     {stop && comment && !comment.toAgent && !mentioned && <small>本轮结束后可保存评论</small>}
     {stop && canSend && <div class="miao-follow-actions">
       {steer && <button type="button" class="miao-text-button" disabled={!canSteer}
-        title={canSteer ? "⌘/Ctrl + Enter 立即发送给 " + AGENT_LABELS[steer.agent] : "切换其他 Agent 或附带图片时，请加入队列"}
-        onClick={() => void send(true)}>{steer.agent === "claude" ? "停止并发送" : "补充"}</button>}
+        title={canSteer ? "⌘/Ctrl + Enter 立即发送给 " + AGENT_LABELS[steer.runtime.agent] : "切换引擎、模型、思考强度或附带图片时，请加入队列"}
+        onClick={() => void send(true)}>{steer.runtime.agent === "claude" ? "停止并发送" : "补充"}</button>}
       <button type="button" class="miao-text-button" onClick={() => void send()}>排队 ↵</button>
     </div>}
     <div class="miao-composer-tools">

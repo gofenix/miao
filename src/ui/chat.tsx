@@ -123,7 +123,7 @@ export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, 
         : <span>等待发送 · {items.length}</span>}{items.map(item =>
         <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" label="移除待发送消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
       <Composer draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "输入下一条消息（按回车加入队列）…" : "询问 " + agent + "…"}
-        steer={activeReply?.agent && active ? { agent: activeReply.agent, send: text => chat.steer(text) } : undefined}
+        steer={activeReply?.agent && active?.canSteer && active.item.runtime ? { runtime: active.item.runtime, send: text => chat.steer(text) } : undefined}
         stop={active && session?.id === active.chatId ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
           aria-label={chat.attachNote ? "已附带当前笔记：" + note.path + "（点击取消）" : "附带当前笔记：" + note.path}
@@ -145,7 +145,7 @@ export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, 
             const to = editor.posToOffset(editor.getCursor("to"));
             context = { ...context, editor: { anchor: { from, to, target: "body" }, snapshot: editor.getValue() } };
           }
-          chat.send(text, files, context, choice, runtime.value);
+          chat.send(text, files, context, choice, runtime.value, session ? undefined : runtime.choices);
           if (collapsed) setShape("expanded");
         }} />
     </footer>

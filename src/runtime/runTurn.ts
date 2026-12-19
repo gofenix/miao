@@ -1,12 +1,10 @@
 import type { LiveChatSegment, Message } from "../core/types";
 import { errorText } from "../core/types";
 import { LiveChatTimeline } from "./liveChatTimeline";
-import type { AgentKind, RuntimeChoice } from "./runtimeSelection";
+import type { RuntimeChoice } from "./runtimeSelection";
 import { PiFirstResponseTimeout, type RuntimeObserver } from "./types";
 export type TurnRequest = {
   history?: Message[];
-  summaryOnly?: boolean;
-  handoffFrom?: { agent: AgentKind; sessionId: string; summary?: Promise<string | undefined> };
   steering?: import("./types").Steering;
   prompt: string; handoff?: string; sessionId?: string; scratch?: boolean; signal: AbortSignal; images: string[];
   instructions?: string; runtime?: RuntimeChoice;

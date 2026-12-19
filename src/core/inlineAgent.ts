@@ -8,7 +8,8 @@ import { PresenceBoard } from "./presence";
 import { Serial } from "./storage";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range } from "./types";
-import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice } from "../runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
+import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 
 /** Incomplete / truncated agent output must never auto-merge into the note. */
@@ -32,10 +33,10 @@ export type InlineFollowUp = {
   text: string;
   runtime: RuntimeChoice;
   correction?: boolean;
-  oneShot?: boolean;
 };
 
-export type InlineSession = {
+export type InlineSession = RuntimeScope & {
+  runningRuntime?: RuntimeChoice;
   id: string;
   notePath: string;
   /** Exact selection or caret in the note. The widget and presence mark only use its start. */
@@ -84,7 +85,7 @@ export type InlineDraftStore = {
 };
 
 type ActiveRun = {
-  restoreRuntime?: RuntimeChoice;
+  canSteer: boolean;
   session: InlineSession;
   abort: AbortController;
   steering: import("../runtime/types").Steering;
@@ -185,12 +186,20 @@ export class InlineAgent extends Observable {
     this.publish();
   }
 
+  private choice(session: InlineSession, agent: AgentKind): RuntimeChoice {
+    if (session.runtime.agent === agent) return session.runtime;
+    const remembered = session.runtimeChoices?.[agent];
+    return remembered ? { agent, ...remembered } : this.choiceFor(agent);
+  }
+
   /** Session-local agent/model/thinking — does not mutate comment/float defaults. */
   setRuntime(id: string, change: Partial<RuntimeChoice>): void {
     const session = this.sessions.get(id);
-    if (!session || (session.phase !== "compose" && session.phase !== "stopped" && session.phase !== "error")) return;
+    if (!session || session.phase === "conflict" || session.phase === "done") return;
     if (change.agent && change.agent !== session.runtime.agent) {
-      const fallback = this.choiceFor(change.agent);
+      const { agent, model, thinking } = session.runtime;
+      (session.runtimeChoices ??= {})[agent] = { model, thinking };
+      const fallback = this.choice(session, change.agent);
       session.runtime = {
         agent: change.agent,
         model: change.model ?? fallback.model,
@@ -282,11 +291,10 @@ export class InlineAgent extends Observable {
       throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他 Agent 或在设置中启用。");
     }
     const mentioned = mentionedAgent(text, this.agents());
-    const turn = runtime ?? (mentioned ? this.choiceFor(mentioned) : this.active.get(id)?.restoreRuntime ?? session.runtime);
-    const oneShot = !!mentioned && !runtime;
+    const turn = { ...(runtime ?? (mentioned ? this.choice(session, mentioned) : session.runtime)) };
     if (this.active.has(id) || this.queues.has(id)) {
       if (!queue) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
-      this.queues.set(id, [...this.queues.get(id) ?? [], { id: uid(), text, runtime: turn, oneShot }]);
+      this.queues.set(id, [...this.queues.get(id) ?? [], { id: uid(), text, runtime: turn }]);
       this.publish();
       return;
     }
@@ -297,16 +305,25 @@ export class InlineAgent extends Observable {
       delete session.draft;
     }
     session.messages.push(message("user", text));
-    const work = this.dispatch(session, turn, false, !oneShot);
+    const work = this.dispatch(session, turn);
     if (queue) void work.catch(this.report);
     else await work;
+  }
+
+  canSteer(id: string, text: string): boolean {
+    const active = this.active.get(id);
+    if (!active?.canSteer || active.writing || active.abort.signal.aborted) return false;
+    const { session } = active;
+    const mentioned = mentionedAnyAgent(text);
+    if (mentioned && !this.agents().includes(mentioned)) return false;
+    return !!session.runningRuntime && choiceEquals(session.runningRuntime, mentioned ? this.choice(session, mentioned) : session.runtime);
   }
 
   async steer(id: string, text: string): Promise<void> {
     const active = this.active.get(id);
     const session = active?.session;
-    if (!active || !session || active.writing || active.abort.signal.aborted)
-      throw new Error("当前任务已结束或正在写入，请作为新消息发送。");
+    if (!active || !session?.runningRuntime || !this.canSteer(id, text))
+      throw new Error("当前无法补充说明，请作为新消息发送。");
     if (active.steering.send) {
       const reply = session.messages.at(-1)!;
       await active.steering.send(text);
@@ -314,8 +331,8 @@ export class InlineAgent extends Observable {
       this.publish();
       return;
     }
-    if (session.runtime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
-    const item = { id: uid(), text, runtime: session.runtime, correction: true, oneShot: !!active.restoreRuntime };
+    if (session.runningRuntime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    const item = { id: uid(), text, runtime: session.runningRuntime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
     active.abort.abort();
     this.publish();
@@ -516,17 +533,17 @@ export class InlineAgent extends Observable {
     this.publish();
   }
 
-  private async dispatch(session: InlineSession, runtime: RuntimeChoice, correction = false, persistRuntime = true): Promise<void> {
-    const active: ActiveRun = { session, abort: new AbortController(), steering: {}, writing: false, base: "" };
+  private async dispatch(session: InlineSession, runtime: RuntimeChoice, correction = false): Promise<void> {
+    const canSteer = supportsSteer(runtime.agent, resumableNativeSession(session, runtime.agent));
+    const active: ActiveRun = { session, canSteer, abort: new AbortController(), steering: {}, writing: false, base: "" };
     this.active.set(session.id, active);
-    if (!persistRuntime) active.restoreRuntime = session.runtime;
     // A new turn (including correction re-run) must not inherit a prior incomplete draft UI.
     if (session.draft) {
       delete session.draft;
       void this.clearDraft(session.id);
     }
     session.phase = "running";
-    session.runtime = runtime;
+    session.runningRuntime = runtime;
     session.error = undefined;
     session.retrying = undefined;
     session.turnStartedAt = Date.now();
@@ -538,7 +555,7 @@ export class InlineAgent extends Observable {
       await this.run(session, active, runtime, correction);
     } finally {
       this.active.delete(session.id);
-      if (active.restoreRuntime) session.runtime = active.restoreRuntime;
+      delete session.runningRuntime;
       this.publish();
     }
     const last = session.messages.at(-1);
@@ -552,7 +569,7 @@ export class InlineAgent extends Observable {
       queue.shift();
       if (!queue.length) this.queues.delete(session.id);
       session.messages.push(message("user", head.text));
-      await this.dispatch(session, head.runtime, !!head.correction, !head.oneShot);
+      await this.dispatch(session, head.runtime, !!head.correction);
     }
   }
 
@@ -761,14 +778,15 @@ export class InlineAgent extends Observable {
   private syncPresence(session: InlineSession): void {
     // Keep a zero-width collaborator mark while working so off-screen hints can jump back.
     if (session.phase === "running" || session.phase === "writing") {
+      const { agent } = session.runningRuntime ?? session.runtime;
       this.presence.upsert({
         id: session.id,
-        agent: session.runtime.agent,
+        agent,
         source: "slash",
         notePath: session.notePath,
         range: { from: session.range.from, to: session.range.from },
         approximate: session.approximate,
-        label: AGENT_DISPLAY[session.runtime.agent] + " · AI 写作",
+        label: AGENT_DISPLAY[agent] + " · AI 写作",
         phase: session.phase === "writing" ? "writing" : "working",
         taskId: session.id,
         startedAt: session.startedAt

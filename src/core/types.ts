@@ -1,5 +1,5 @@
 import type { LineChange } from "./lineDiff";
-import type { AgentKind, RuntimeChoice } from "../runtime/runtimeSelection";
+import type { AgentKind, RuntimeChoice, RuntimeScope } from "../runtime/runtimeSelection";
 export type Range = { from: number; to: number };
 export type AnchorStatus = "anchored" | "updatedByAgent" | "ambiguous" | "orphaned";
 export type AnchorTarget = "body" | "title" | "document";
@@ -26,7 +26,7 @@ export type Message = {
   agent?: AgentKind; sourcePath?: string; durationMs?: number; editRecord?: CommentEditRecord; fileUndo?: FileUndo[];
   status?: "done" | "stopped" | "error"; error?: string;
 };
-export type ChatSession = {
+export type ChatSession = RuntimeScope & {
   id: string; title: string; updatedAt: number; messages: Message[];
   /** Next-message selector for this chat — independent of the last runner `runtimeAgent`. */
   runtimeChoice?: RuntimeChoice;
@@ -35,7 +35,7 @@ export type ChatSession = {
   sessionProtocol?: number;
 };
 export type ChatEntry = Pick<ChatSession, "id" | "title" | "updatedAt">;
-export type CommentThread = {
+export type CommentThread = RuntimeScope & {
   runtimeChoice?: RuntimeChoice; personal?: boolean;
   id: string; anchor: TextAnchor; messages: Message[]; runtimeSession?: string; runtimeAgent?: AgentKind;
   /** Per-engine native IDs so switching agents and switching back can resume. */

@@ -23,7 +23,6 @@ import { VaultChat } from "./core/vaultChatRunner";
 import { docAgentRunner } from "./core/docAgentRunner";
 import type { NoteHistory, HistorySource } from "./core/noteHistory";
 import { moveFolderHistory, PendingDrafts, vaultHistory } from "./core/noteRecovery";
-import { summarizeHandoff } from "./core/handoff";
 import { AcpRouter } from "./runtime/acpAdapter";
 import { bindConversation, prepareHistoryBinding } from "./runtime/historyBinding";
 import type { AgentLocation } from "./core/agentLocation";
@@ -512,22 +511,9 @@ export default class MiaoObsidian extends Plugin {
     return prepareHistoryBinding(location, this.piHistoryExtension, undefined, { liveBody, snapshot: note.editor?.snapshot });
   }
   private async execute(cwd: string, input: TurnRequest, observer: RuntimeObserver): Promise<void> {
-    const { history, handoffFrom, ...request } = input;
-    if (handoffFrom && !request.summaryOnly) {
-      // A silent first-response retry shares this turn's source, not a second summary request.
-      handoffFrom.summary ??= summarizeHandoff((turn, sink) => this.executeRuntime(cwd, turn, sink),
-        handoffFrom, request.signal).then(summary => {
-          if (!summary) throw new Error("未收到摘要。");
-          return summary;
-        }).catch(error => {
-          request.signal.throwIfAborted();
-          this.report("交接摘要不可用，本轮将继续。详情可按需查询对话历史。" + errorText(error));
-          return undefined;
-        });
-      request.handoff = await handoffFrom.summary;
-    }
+    const { history, ...request } = input;
     request.signal.throwIfAborted();
-    const binding = history?.length && !request.summaryOnly
+    const binding = history?.length
       ? await bindConversation(request, history, this.historyTool, this.piHistoryExtension).catch(this.report)
       : undefined;
     try {

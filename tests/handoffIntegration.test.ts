@@ -42,10 +42,11 @@ function expectSwitches(requests: TurnRequest[]) {
   expect(requests.map(r => [r.prompt, r.sessionId])).toEqual([
     ["origin", undefined], ["other", undefined], ["back", "pi-id"], ["repeat", "pi-id"]
   ]);
-  expect(requests.map(r => r.handoffFrom)).toEqual([
-    undefined, { agent: "pi", sessionId: "pi-id" }, { agent: "codex", sessionId: "codex-id" }, undefined
-  ]);
-  expect(requests.every(r => !r.handoff)).toBe(true);
+  expect(requests[0]?.handoff).toBeUndefined();
+  expect(requests[1]?.handoff).toContain("answer-origin");
+  expect(requests[2]?.handoff).toContain("answer-other");
+  expect(requests[2]?.handoff).not.toContain("answer-origin");
+  expect(requests[3]?.handoff).toBeUndefined();
   expect(requests[2]?.history?.map(m => m.text)).toEqual(["origin", "answer-origin", "other", "answer-other"]);
 }
 
@@ -55,13 +56,13 @@ describe("cross-engine handoff at dispatch", () => {
     chat.send("origin", [], undefined, pi);
     chat.send("other", [], undefined, codex);
     chat.send("back", [], undefined, pi);
-    chat.send("repeat", [], undefined, pi);
+    chat.send("repeat", [], undefined, { ...pi, model: "another-model" });
     await idle();
     expectSwitches(requests);
     chat.newChat();
     chat.send("separate", [], undefined, codex);
     await idle();
-    expect(requests[4]?.handoffFrom).toBeUndefined();
+    expect(requests[4]?.handoff).toBeUndefined();
     expect(requests[4]?.history).toEqual([]);
     expect(requests[4]?.sessionId).toBeUndefined();
   });
@@ -77,10 +78,10 @@ describe("cross-engine handoff at dispatch", () => {
     chat.send("retry", [], undefined, pi);
     await idle();
     expect(requests[3]?.sessionId).toBe("pi-id");
-    expect(requests[3]?.handoffFrom).toEqual({ agent: "codex", sessionId: "codex-id" });
+    expect(requests[3]?.handoff).toBe(requests[2]?.handoff);
   });
 
-  it("includes annotation text on a queued engine switch, keeping historical images in scratch only", async () => {
+  it("keeps annotations tool-only and historical images in scratch on queued engine switches", async () => {
     const { execute, requests, contexts } = documents();
     const comments = new Comments({
       get: async () => undefined, save: async () => {}, rename: async () => {}, delete: async () => []
@@ -102,7 +103,7 @@ describe("cross-engine handoff at dispatch", () => {
     expect(contexts[1]).toContain("note.png");
     expect(contexts[2]).not.toContain("note.png");
     expect(requests[1]?.images).toEqual([]);
-    expect(requests[1]?.handoff).toBeUndefined();
+    expect(requests[1]?.handoff).not.toContain("personal-note");
   });
 
   it("does not advance a stopped inline turn even if the executor returns done", async () => {
@@ -118,7 +119,7 @@ describe("cross-engine handoff at dispatch", () => {
     await inline.send(id, "cancel", pi);
     expect(inline.sessions.get(id)?.runtimeSessions?.pi?.count).toBe(2);
     await inline.send(id, "retry", pi);
-    expect(requests[3]?.handoffFrom).toEqual({ agent: "codex", sessionId: "codex-id" });
+    expect(requests[3]?.handoff).toBe(requests[2]?.handoff);
     inline.dispose();
     board.dispose();
   });
@@ -142,6 +143,7 @@ describe("cross-engine handoff at dispatch", () => {
       await inline.resolveConflict(id, action);
       await inline.send(id, "other", codex);
       expect(requests[1]?.history?.at(-1)?.editRecord?.status).toBe(status);
+      expect(JSON.parse(requests[1]!.handoff!).messages.at(-1).edit.status).toBe(status);
       inline.dispose();
       board.dispose();
     }
@@ -159,7 +161,7 @@ describe("cross-engine handoff at dispatch", () => {
     expectSwitches(requests);
     const second = inline.beginCompose("n.md", { from: 6, to: 6 }, "two");
     await inline.send(second.id, "separate", codex);
-    expect(requests[4]?.handoffFrom).toBeUndefined();
+    expect(requests[4]?.handoff).toBeUndefined();
     expect(requests[4]?.history).toEqual([]);
     expect(requests[4]?.sessionId).toBeUndefined();
     inline.dispose();

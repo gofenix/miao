@@ -4,7 +4,7 @@ import { resolveAnchor } from "../core/anchorEngine";
 import { anchorHeading, canUndoEdit, commentPermalink, type Comments } from "../core/comments";
 import { noteTitle } from "../core/noteTitle";
 import type { Attachment, CommentEditRecord, CommentThread, Message } from "../core/types";
-import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { AgentIcon } from "./agentIcon";
 import { useQuote } from "./quote";
 import { Composer } from "./composer";
@@ -92,7 +92,7 @@ function EditCard({ edit, resolve, busy }: {
     </div>}
   </div>;
 }
-const targets = new WeakMap<Draft, { runtime: RuntimeSelection; enabled: boolean; lastChoice?: RuntimeChoice }>();
+const targets = new WeakMap<Draft, { runtime: RuntimeSelection; enabled: boolean; thread?: CommentThread }>();
 function QuoteThread({ ui, id, draft }: { ui: CommentUI; id?: string; draft: Draft }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -117,10 +117,10 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
   const [, refresh] = useState(0);
   let target = targets.get(draft);
   const preferred = thread?.runtimeChoice
-    ?? (thread?.runtimeAgent && ui.runtime.agents.includes(thread.runtimeAgent)
+    ?? (!thread?.personal && thread?.runtimeAgent && ui.runtime.agents.includes(thread.runtimeAgent)
       ? ui.runtime.choiceFor(thread.runtimeAgent)
       : ui.runtime.value);
-  if (!target || target.lastChoice !== thread?.runtimeChoice) {
+  if (!target || target.thread !== thread) {
     const enabled = thread
       ? !thread.personal && !!(thread.runtimeChoice || thread.runtimeAgent)
       : ui.sendToAgent;
@@ -128,8 +128,11 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
     const choice = thread?.runtimeChoice && !ui.runtime.agents.includes(thread.runtimeChoice.agent)
       ? ui.runtime.value
       : preferred;
-    target = { lastChoice: thread?.runtimeChoice, runtime: ui.runtime.fork(choice), enabled };
-    target.runtime.useScope(thread ?? draft);
+    const picker = ui.runtime.fork(choice, next => {
+      if (thread) comments.rememberRuntime(thread, next);
+    });
+    picker.useScope(thread);
+    target = { thread, runtime: picker, enabled };
     targets.set(draft, target);
   } else if (target.runtime.value.agent && !ui.runtime.agents.includes(target.runtime.value.agent)) {
     target.runtime.select(ui.runtime.value);
@@ -139,7 +142,7 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
   useObservable(runtime);
   const delivery = (text: string) => commentDelivery({ runtime, sendToAgent: enabled }, text);
   const queue = id ? comments.queues?.get(id) : undefined;
-  const current = thread?.runtimeChoice;
+  const active = id && comments.active.get(id);
   return <div class="miao-comment-footer">
     {queue?.length && id && <div class="miao-pending">
       {!busy && <button class="miao-text-button" type="button" onClick={() => comments.resumeQueue(id)}>继续发送 ({queue.length})</button>}
@@ -148,19 +151,19 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
     </div>}
     <Composer draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
       target.enabled = value;
-      if (value) runtime.select(ui.runtime.value);
       refresh(n => n + 1);
     } }} leading={<QuoteThread ui={ui} id={id} draft={draft} />}
       placeholder={busy ? "补充说明，或按回车加入队列…" : id ? "回复评论…" : "写下评论…"} autofocus={autofocus} disabled={!comments.ready}
-      allowQueue steer={busy && id && current && delivery(draft.text) ? { agent: current.agent, send: text => comments.steer(id, text) } : undefined}
+      allowQueue steer={busy && id && active && active.canSteer && delivery(draft.text) ? { runtime: active.runtime, send: text => comments.steer(id, text) } : undefined}
       stop={busy && id ? () => comments.stop(id) : undefined} submit={async (text, files) => {
         const any = mentionedAnyAgent(text, AGENT_ORDER);
         if (any && !runtime.agents.includes(any)) {
           throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他 Agent 或在设置中启用。");
         }
         const choice = delivery(text);
-        const oneShot = !!mentionedAgent(text, runtime.agents) && !enabled;
-        await comments.send(text, files, id, choice, true, { oneShot });
+        await comments.send(text, files, id, choice, true, {
+          oneShot: !enabled, selector: runtime.value, choices: id ? undefined : runtime.choices
+        });
       }} />
   </div>;
 }

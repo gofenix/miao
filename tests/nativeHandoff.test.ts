@@ -4,7 +4,7 @@ import { SESSION_PROTOCOL } from "../src/core/noteHistory";
 import { message, type Message } from "../src/core/types";
 import { runTurn } from "../src/runtime/runTurn";
 
-const pair = (agent: "pi" | "codex", text: string): Message[] => [
+const pair = (agent: "pi" | "codex" | "agy", text: string): Message[] => [
   message("user", text + "-ask"),
   { ...message("assistant", text + "-answer"), agent, status: "done" }
 ];
@@ -12,37 +12,47 @@ const pending = [message("user", "current-question"), message("assistant", "")];
 const messages = [...pair("pi", "first"), ...pair("codex", "second"), ...pending];
 
 const codex = { id: "x", count: 4, protocol: SESSION_PROTOCOL };
-const source = { agent: "codex", sessionId: "x" };
+const texts = (handoff?: string) => JSON.parse(handoff!).messages.map((row: Message) => row.text);
 
-it("offers prior messages to the tool and selects only the most recent foreign session", () => {
-  const record = { messages, runtimeSessions: { pi: { id: "p", count: 2, protocol: SESSION_PROTOCOL }, codex } };
-  expect(conversationContext(record, "pi")).toEqual({ history: messages.slice(0, -2), handoffFrom: source });
-  expect(conversationContext(record, "claude").handoffFrom).toEqual(source);
-  expect(conversationContext(record, "codex").handoffFrom).toBeUndefined();
-  expect(conversationContext({ messages }, "claude").handoffFrom).toBeUndefined();
-  const stale = { ...record, runtimeSessions: { ...record.runtimeSessions, codex: { ...codex, protocol: -1 } } };
-  expect(conversationContext(stale, "claude").handoffFrom).toBeUndefined();
+it("restores only external turns after the cursor, even when the other engines cannot resume", () => {
+  const history = [...messages.slice(0, -2), ...pair("agy", "third")];
+  const record = { messages: [...history, ...pending], runtimeSessions: {
+    pi: { id: "p", count: 2, protocol: SESSION_PROTOCOL }, codex: { ...codex, protocol: -1 }
+  } };
+  const context = conversationContext(record, "pi");
+  expect(context.history).toEqual(history);
+  expect(texts(context.handoff)).toEqual(history.slice(2).map(m => m.text));
+  expect(texts(conversationContext(record, "claude").handoff)).toEqual(history.map(m => m.text));
+  expect(texts(conversationContext({ messages }, "claude").handoff)).toEqual(messages.slice(0, -2).map(m => m.text));
+  expect(conversationContext({ messages, runtimeSessions: { codex } }, "codex").handoff).toBeUndefined();
 });
 
-it("offers personal annotations and legacy questions to the tool only", () => {
-  const thread = { anchor: {}, messages: [message("user", "personal-note"), ...messages] };
+it("keeps tool indices stable but excludes personal notes and the current turn from handoff", () => {
+  const thread = { messages: [message("user", "personal-note"), ...messages] };
   const context = conversationContext(thread, "claude");
-  expect(context.history?.map(item => item.text)).toContain("personal-note");
-  expect(context.history?.map(item => item.text)).toContain("first-ask");
-  expect(context.handoffFrom).toBeUndefined();
+  expect(context.history?.[0]?.text).toBe("personal-note");
+  expect(JSON.parse(context.handoff!).messages.map((m: { index: number }) => m.index)).toEqual([1, 2, 3, 4]);
+  expect(context.handoff).not.toContain("personal-note");
+  expect(context.handoff).not.toContain("current-question");
+});
+
+it("starts with the visible thread on explicit retry after losing the destination session", () => {
+  const record = { messages, runtimeSessions: { pi: { id: "p", count: 2, protocol: SESSION_PROTOCOL } } };
+  applyNativeSession(record, "pi", { sessionLost: true, status: "error" }, 6);
+  expect(texts(conversationContext(record, "pi").handoff)).toEqual(messages.slice(0, -2).map(m => m.text));
 });
 
 it.each([99, -1, 4, 2.5])("recovers cursor %s using the last successful matching reply", count => {
   const record = { messages, runtimeSessions: { pi: { id: "p", count, protocol: SESSION_PROTOCOL }, codex } };
-  expect(conversationContext(record, "pi").handoffFrom).toEqual(source);
+  expect(texts(conversationContext(record, "pi").handoff)).toEqual(["second-ask", "second-answer"]);
 });
 
 it("migrates a legacy binding without marking a later engine's turn delivered", () => {
   const record: NativeSessionRecord & { messages: Message[] } = {
     messages, runtimeAgent: "pi", runtimeSession: "p", sessionProtocol: SESSION_PROTOCOL
   };
-  expect(conversationContext({ ...record, messages: [...pair("pi", "first"), ...pending] }, "claude").handoffFrom)
-    .toEqual({ agent: "pi", sessionId: "p" });
+  expect(texts(conversationContext({ ...record, messages: [...pair("pi", "first"), ...pending] }, "claude").handoff))
+    .toEqual(["first-ask", "first-answer"]);
   applyNativeSession(record, "claude", { sessionId: "c", status: "done" }, messages.length);
   expect(record.runtimeSessions?.pi?.count).toBe(2);
   expect(record.runtimeSessions?.claude?.count).toBe(messages.length);

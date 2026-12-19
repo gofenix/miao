@@ -1,6 +1,7 @@
+import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
 import { VaultTurnEdits, undoVaultEdit, type VaultUndoAccess } from "./vaultUndo";
-import type { RuntimeChoice } from "../runtime/runtimeSelection";
+import type { RuntimeChoice, RuntimeDefaults } from "../runtime/runtimeSelection";
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
@@ -15,7 +16,7 @@ export interface ChatRepository {
   delete(id: string): Promise<string[]>;
 }
 type QueueItem = QueuedFollowUp & { chatId: string; correction?: boolean };
-type ActiveChat = { steering: import("../runtime/types").Steering; item: QueueItem; chatId: string; at: number; abort: AbortController; changes: Map<string, FileChange> };
+type ActiveChat = { canSteer: boolean; steering: import("../runtime/types").Steering; item: QueueItem; chatId: string; at: number; abort: AbortController; changes: Map<string, FileChange> };
 export type NoteEditInfo = {
   notePath: string;
   engine: RuntimeChoice["agent"];
@@ -58,9 +59,9 @@ export class VaultChat extends Observable {
     this.session = session;
     this.publish();
   }
-  newChat(runtimeChoice?: RuntimeChoice): void {
+  newChat(runtimeChoice?: RuntimeChoice, runtimeChoices?: RuntimeDefaults): void {
     this.generation++;
-    const session: ChatSession = { id: uid(), title: "新对话", updatedAt: Date.now(), messages: [], runtimeChoice };
+    const session: ChatSession = { id: uid(), title: "新对话", updatedAt: Date.now(), messages: [], runtimeChoice: runtimeChoice && { ...runtimeChoice }, runtimeChoices };
     this.sessions.set(session.id, session);
     this.session = session;
     this.touch(session);
@@ -95,13 +96,13 @@ export class VaultChat extends Observable {
     this.publish();
     await Promise.all(removed.map(this.cleanup));
   }
-  send(text: string, attachments: Attachment[], note?: NoteContext, runtime?: RuntimeChoice, selector = runtime): void {
+  send(text: string, attachments: Attachment[], note?: NoteContext, runtime?: RuntimeChoice, selector = runtime, choices?: RuntimeDefaults): void {
     if (this.closed || (!text.trim() && !attachments.length)) return;
-    if (!this.session) this.newChat(selector);
+    if (!this.session) this.newChat(selector, choices);
     else if (!this.session.runtimeChoice && selector) this.rememberRuntime(selector);
     if (this.deleting.has(this.session!.id)) throw new Error("正在删除当前对话，请切换到其他对话。");
     this.queue = [...this.queue, { id: uid(), chatId: this.session!.id, text: text.trim(), attachments,
-      note: this.attachNote ? note : undefined, sourcePath: note?.path, runtime }];
+      note: this.attachNote ? note : undefined, sourcePath: note?.path, runtime: runtime && { ...runtime } }];
     this.publish();
     this.drain();
   }
@@ -138,7 +139,7 @@ export class VaultChat extends Observable {
   async steer(text: string): Promise<void> {
     const active = this.active, session = this.session;
     const reply = session?.messages.at(-1);
-    if (!session || !active || active.chatId !== session.id || reply?.role !== "assistant" || reply.status || active.abort.signal.aborted)
+    if (!session || !active?.canSteer || active.chatId !== session.id || reply?.role !== "assistant" || reply.status || active.abort.signal.aborted)
       throw new Error("当前回复已结束，请作为新消息发送。");
     if (active.item.runtime?.agent === "claude") {
       const item = active.item;
@@ -191,7 +192,8 @@ export class VaultChat extends Observable {
     this.queue = this.queue.filter(entry => entry !== item);
     const session = this.sessions.get(item.chatId);
     if (!session) { void Promise.all(item.attachments.map(file => this.cleanup(file.path))).catch(this.report); this.drain(); return; }
-    const active: ActiveChat = { steering: {}, item, chatId: item.chatId, at: Date.now(), abort: new AbortController(), changes: new Map<string, FileChange>() };
+    const agent = item.runtime?.agent ?? "pi";
+    const active: ActiveChat = { canSteer: supportsSteer(agent, resumableNativeSession(session, agent)), steering: {}, item, chatId: item.chatId, at: Date.now(), abort: new AbortController(), changes: new Map<string, FileChange>() };
     this.active = active;
     void this.run(session, item, active).catch(this.report).finally(() => {
       this.active = undefined;

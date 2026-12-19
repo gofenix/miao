@@ -1,3 +1,4 @@
+import { buildHandoff } from "./handoff";
 import type { Message } from "./types";
 import { SESSION_PROTOCOL } from "./noteHistory";
 import type { AgentKind } from "../runtime/runtimeSelection";
@@ -30,12 +31,10 @@ function lastDelivered(messages: Message[], agent: AgentKind): number {
   return 0;
 }
 
-// Keep the transcript available to the per-turn history tool. Only the last
-// missing foreign turn can nominate a native session to supply a summary.
 export function conversationContext(record: NativeSessionRecord & { messages: Message[] }, agent: AgentKind):
-  Pick<TurnRequest, "history" | "handoffFrom"> {
+  Pick<TurnRequest, "history" | "handoff"> {
   const history = record.messages.slice(0, -2);
-  let start = 0;
+  let start: number | undefined;
   if (resumableNativeSession(record, agent)) {
     const mapped = record.runtimeSessions?.[agent];
     const count = mapped?.protocol === SESSION_PROTOCOL && mapped.id ? mapped.count : undefined;
@@ -44,14 +43,8 @@ export function conversationContext(record: NativeSessionRecord & { messages: Me
     start = count === 0 || (count !== undefined && Number.isInteger(count) && end?.role === "assistant"
       && end.agent === agent && end.status === "done") ? count : lastDelivered(history, agent);
   }
-  for (let i = history.length - 1; i >= start; i--) {
-    const item = history[i]!;
-    if (item.role !== "assistant" || !item.agent || item.agent === agent) continue;
-    const sessionId = resumableNativeSession(record, item.agent);
-    if (sessionId) return { history, handoffFrom: { agent: item.agent, sessionId } };
-    break;
-  }
-  return { history };
+  const handoff = buildHandoff(history, agent, start);
+  return handoff ? { history, handoff } : { history };
 }
 
 /**

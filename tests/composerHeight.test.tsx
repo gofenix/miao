@@ -3,6 +3,9 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { expect, it, vi } from "vitest";
 import { RuntimeSelection } from "../src/runtime/runtimeSelection";
+import { Comments } from "../src/core/comments";
+import { CommentCard } from "../src/ui/comments";
+import { documentAnchor } from "../src/core/anchorEngine";
 import { Composer } from "../src/ui/composer";
 import { Draft } from "../src/ui/shared";
 
@@ -54,7 +57,7 @@ it.each([true, false])("queues instead of steering Antigravity in comment=%s", a
   const actions = { attach: vi.fn(), remove: vi.fn(), report: vi.fn() };
   act(() => render(<Composer draft={draft} runtime={runtime} submit={submit} actions={actions}
     comment={comment ? { toAgent: true, set: vi.fn() } : undefined}
-    placeholder="继续" allowQueue stop={vi.fn()} steer={{ agent: "agy", send: steer }} />, host));
+    placeholder="继续" allowQueue stop={vi.fn()} steer={{ runtime: runtime.value, send: steer }} />, host));
   try {
     const controls = host.querySelectorAll(".miao-follow-actions button");
     expect(controls).toHaveLength(1);
@@ -65,4 +68,54 @@ it.each([true, false])("queues instead of steering Antigravity in comment=%s", a
     expect(steer).not.toHaveBeenCalled();
     expect(submit).toHaveBeenCalledWith("继续", []);
   } finally { act(() => render(null, host)); }
+});
+
+it.each([
+  ["same selection", "a", "low", true],
+  ["changed model", "b", "low", false],
+  ["changed effort", "a", "high", false]
+] as const)("checks the full turn selection before steering (%s)", async (_, model, thinking, immediate) => {
+  const active = { agent: "pi" as const, model: "a", thinking: "low" };
+  const runtime = new RuntimeSelection({ pi: async () => ({ models: [], defaultEfforts: [] }) }, active, vi.fn());
+  const host = document.createElement("div");
+  const submit = vi.fn(), send = vi.fn();
+  const actions = { attach: vi.fn(), remove: vi.fn(), report: vi.fn() };
+  act(() => render(<Composer draft={new Draft("@Pi 再看一眼")} runtime={runtime} submit={submit} actions={actions}
+    placeholder="继续" allowQueue stop={vi.fn()} steer={{ runtime: active, send }} />, host));
+  try {
+    act(() => runtime.select({ model, thinking }));
+    expect(host.querySelector<HTMLButtonElement>(".miao-follow-actions button")?.disabled).toBe(!immediate);
+    await act(async () => {
+      host.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+    });
+    expect(send).toHaveBeenCalledTimes(immediate ? 1 : 0);
+    expect(submit).toHaveBeenCalledTimes(immediate ? 0 : 1);
+  } finally { act(() => render(null, host)); }
+});
+
+it.each([true, false])("re-enables comment delivery with the thread selector, ignoring a one-shot agent (personal=%s)", async personal => {
+  const thread = {
+    id: "t", messages: [], anchor: documentAnchor(), personal, runtimeAgent: "claude" as const,
+    runtimeChoice: personal ? undefined : { agent: "codex" as const, model: "custom", thinking: "high" }
+  };
+  const comments = new Comments({
+    get: async () => ({ id: "n", threads: [thread] }), save: vi.fn(), rename: vi.fn(), delete: vi.fn()
+  }, { read: vi.fn(), update: vi.fn(), readTitle: vi.fn(), renameTitle: vi.fn() }, vi.fn(), vi.fn(), vi.fn());
+  await comments.open("n.md");
+  const runtime = new RuntimeSelection({ pi: vi.fn(), claude: vi.fn(), codex: vi.fn() },
+    { agent: "pi", model: "", thinking: "" }, vi.fn());
+  const draft = new Draft();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const ui = { runtime, comments, sendToAgent: true, remove: vi.fn(), quoteChat: vi.fn(), reveal: vi.fn(),
+    draftFor: () => draft, actions: { attach: vi.fn(), remove: vi.fn(), report: vi.fn() } };
+  act(() => render(<CommentCard ui={ui} thread={thread} source="" />, host));
+  try {
+    const toggle = host.querySelector<HTMLInputElement>(".miao-comment-target input")!;
+    if (!personal) act(() => toggle.click());
+    expect(toggle.checked).toBe(false);
+    act(() => toggle.click());
+    expect(host.querySelector(".miao-runtime-selector button")?.getAttribute("title"))
+      .toBe(personal ? "发送给 Pi · CLI 默认" : "发送给 Codex · custom · High");
+  } finally { act(() => render(null, host)); host.remove(); comments.dispose(); }
 });

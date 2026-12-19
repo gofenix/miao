@@ -112,7 +112,7 @@ describe("four-layer isolation", () => {
     expect(save).not.toHaveBeenCalled();
     expect(parent.value).toEqual({ agent: "pi", model: "p", thinking: "low" });
     expect(defaults.claude).toEqual({ model: "c", thinking: "high" });
-    expect(fork.choiceFor("claude")).toEqual({ agent: "claude", model: "c", thinking: "high" });
+    expect(fork.choiceFor("claude")).toEqual({ agent: "claude", model: "other", thinking: "max" });
   });
 
   it("comment @Agent one-shot uses choiceFor without flipping sendToAgent", () => {

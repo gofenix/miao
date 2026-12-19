@@ -213,3 +213,34 @@ describe("async catalog load does not clobber fork selection", () => {
     expect(parent.value).toEqual(pi);
   });
 });
+
+it("restores per-engine chat picks after a reload and isolates identical selectors across chats", async () => {
+  const rows = new Map<string, ChatSession>();
+  const store = {
+    list: async () => [], get: async (id: string) => structuredClone(rows.get(id)),
+    save: async (session: ChatSession) => { rows.set(session.id, structuredClone(session)); }, delete: async () => []
+  };
+  const load = async () => ({ models: [], defaultEfforts: ["medium", "high"] });
+  const root = new RuntimeSelection({ pi: load, claude: load, codex: load }, pi, vi.fn());
+  const chat = new VaultChat(store, vi.fn(), vi.fn(), vi.fn());
+  const picker = root.fork(pi, choice => chat.rememberRuntime(choice));
+  picker.select(claudeHigh);
+  picker.select(pi);
+  chat.newChat(pi, picker.choices);
+  const first = chat.session!.id;
+  picker.useScope(chat.session);
+  picker.select(codexMed);
+  picker.select(pi);
+  const reopened = new VaultChat(store, vi.fn(), vi.fn(), vi.fn());
+  await reopened.select(first);
+  const restored = root.fork(reopened.session!.runtimeChoice!);
+  restored.useScope(reopened.session);
+  expect(restored.choiceFor("claude")).toEqual(claudeHigh);
+  restored.select({ agent: "codex" });
+  expect(restored.value).toEqual(codexMed);
+  restored.select(pi);
+  reopened.newChat(pi);
+  restored.useScope(reopened.session);
+  expect(restored.choiceFor("codex")).toEqual({ agent: "codex", model: "", thinking: "" });
+  expect(restored.choiceFor("claude").model).toBe("");
+});

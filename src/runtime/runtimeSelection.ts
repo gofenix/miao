@@ -17,16 +17,15 @@ export const effortLabel = (level: string) => ({ xhigh: "XHigh" }[level] ?? leve
 const EMPTY: RuntimeCatalogSnapshot = { models: [], defaultEfforts: [] };
 type CatalogLoader = (refresh: boolean) => Promise<RuntimeCatalogSnapshot>;
 
-// A chat reuses its selector across sessions; inline widgets recreate theirs on redraw.
-const scopedChoices = new WeakMap<object, RuntimeDefaults>();
+export type RuntimeScope = { runtimeChoices?: RuntimeDefaults };
 
 export class RuntimeSelection extends Observable {
   private localChoices: RuntimeDefaults = {};
-  useScope(scope: object | undefined): void {
-    if (!scope) { this.localChoices = {}; return; }
-    this.localChoices = scopedChoices.get(scope) ?? {};
-    scopedChoices.set(scope, this.localChoices);
+  useScope(scope: RuntimeScope | undefined): void {
+    this.localChoices = scope ? scope.runtimeChoices ??= {} : {};
   }
+  /** Carry picks made before the first send into the newly created conversation. */
+  get choices(): RuntimeDefaults { return { ...this.localChoices }; }
   private enabledList: AgentKind[];
   readonly loading: Set<AgentKind>;
   private readonly catalogs: Map<AgentKind, RuntimeCatalogSnapshot>;
@@ -80,9 +79,9 @@ export class RuntimeSelection extends Observable {
     }
     this.publish();
   }
-  fork(choice: RuntimeChoice): RuntimeSelection {
+  fork(choice: RuntimeChoice, save: (choice: RuntimeChoice) => void = () => {}): RuntimeSelection {
     const root = this.root();
-    return new RuntimeSelection(this.loaders, choice, () => {}, this.defaults, {
+    return new RuntimeSelection(this.loaders, choice, save, this.defaults, {
       enabled: root.agents,
       persistDefaults: false,
       parent: root,
@@ -96,6 +95,9 @@ export class RuntimeSelection extends Observable {
   }
   get value(): RuntimeChoice { return { ...this.choice }; }
   choiceFor(agent: AgentKind): RuntimeChoice {
+    if (agent === this.choice.agent) return this.value;
+    const remembered = this.localChoices[agent];
+    if (remembered) return { agent, ...remembered };
     const source = this.root();
     return agent === source.choice.agent
       ? source.value
@@ -133,7 +135,7 @@ export class RuntimeSelection extends Observable {
     }
     this.choice = {
       ...(switching
-        ? { agent: change.agent!, model: "", thinking: "", ...(choices[change.agent!] ?? this.root().defaults[change.agent!]) }
+        ? this.choiceFor(change.agent!)
         : this.choice),
       ...change
     };
