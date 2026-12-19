@@ -2,7 +2,8 @@ import type { AgentKind } from "../runtime/runtimeSelection";
 
 export function AgentIcon({ agent, size = 20 }: { agent: AgentKind; size?: number }) {
   return <svg class="miao-agent-icon" aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none">
-    {agent === "pi" ? <path fill="currentColor" fill-rule="evenodd"
+    {agent === "agy" ? <path d="M2 18 C7 18 7 6 12 6 S17 18 22 18" stroke="currentColor" stroke-width="3" stroke-linecap="round" /> :
+      agent === "pi" ? <path fill="currentColor" fill-rule="evenodd"
       d="M2 3h20v18h-8V9h-4v12H2zm2 2v14h4V7h8v12h4V5z" /> :
       agent === "claude" ? <path fill="#D97757"
         d="m11 10-3-8 2-.6 2.3 8L14 1l2 .6-2.6 8.1L19 3l1.4 1.4-6.2 6.3 8-3.4.6 2-8.1 2.2 8.3 1-.4 2.1-8.4-1.9 7 5.2-1.4 1.6-6.4-6 3.3 8.2-2 .7-2.2-8.1-.9 8.7-2.1-.3 1.9-8.6-5 7-1.6-1.4 5.6-6.2-8 3.1-.6-2 8-2.2-8.7-1 .4-2.1 8.6 2L3 6l1.4-1.6z" /> :

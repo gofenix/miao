@@ -34,8 +34,8 @@ import { errorText, type FileChange, type NoteContext, type Range, type Shape } 
 import { ClaudeAdapter, claudeCatalog } from "./runtime/claudeAdapter";
 import { CodexAdapter } from "./runtime/codexAdapter";
 import { PiAdapter } from "./runtime/piAdapter";
-import { PiRuntimeCatalog } from "./runtime/runtimeCatalog";
-import { AGENT_DISPLAY, AGENT_LABELS, RuntimeSelection, type AgentKind, type RuntimeChoice } from "./runtime/runtimeSelection";
+import { CliRuntimeCatalog } from "./runtime/runtimeCatalog";
+import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, RuntimeSelection, type AgentKind, type RuntimeChoice } from "./runtime/runtimeSelection";
 import { ChatRuntimeBinder, choiceEquals, resolveSessionRuntimeChoice } from "./runtime/chatRuntimeBind";
 import { RuntimeDiscovery, type FoundRuntime } from "./runtime/runtimeDiscovery";
 import type { TurnRequest } from "./runtime/runTurn";
@@ -55,10 +55,13 @@ export default class MiaoObsidian extends Plugin {
   private readonly discovery = new RuntimeDiscovery();
   private readonly claude = new RuntimeDiscovery({ command: "claude" });
   private readonly codex = new RuntimeDiscovery({ command: "codex" });
-  private readonly acp = new AcpRouter();
+  private readonly agy = new RuntimeDiscovery({ command: "agy" });
+  private readonly acp = new AcpRouter((title, details) =>
+    globalThis.confirm(`Antigravity 请求执行以下操作，是否仅允许本次？\n\n${title}\n${details}`));
   private readonly codexAdapter = new CodexAdapter();
-  private readonly piCatalog = new PiRuntimeCatalog();
-  private readonly runtimes: Partial<Record<AgentKind, { adapter: RuntimeConnection; find: () => Promise<FoundRuntime>; catalog: (refresh: boolean) => ReturnType<PiRuntimeCatalog["load"]> }>> = {
+  private readonly piCatalog = new CliRuntimeCatalog("pi");
+  private readonly agyCatalog = new CliRuntimeCatalog("agy");
+  private readonly runtimes: Partial<Record<AgentKind, { adapter: RuntimeConnection; find: () => Promise<FoundRuntime>; catalog: (refresh: boolean) => ReturnType<CliRuntimeCatalog["load"]> }>> = {
     pi: {
       adapter: new PiAdapter(),
       find: () => this.discovery.detect(this.preferences.piPath),
@@ -69,14 +72,22 @@ export default class MiaoObsidian extends Plugin {
     },
     claude: { adapter: new ClaudeAdapter(), find: () => this.claude.detect(this.preferences.claudePath), catalog: claudeCatalog },
     codex: { adapter: this.codexAdapter, find: () => this.codex.detect(this.preferences.codexPath),
-      catalog: async refresh => this.codexAdapter.catalog(await this.codex.detect(this.preferences.codexPath, refresh)) }
+      catalog: async refresh => this.codexAdapter.catalog(await this.codex.detect(this.preferences.codexPath, refresh)) },
+    agy: {
+      adapter: this.acp.agy,
+      find: () => this.agy.detect(this.preferences.agyPath),
+      catalog: async refresh => {
+        const found = await this.agy.detect(this.preferences.agyPath, refresh);
+        return this.agyCatalog.load(found.binary, { env: found.env, refresh });
+      }
+    }
   };
   private runtimeSelection!: RuntimeSelection;
   private chatRuntime!: RuntimeSelection;
   private chatRuntimeBinder!: ChatRuntimeBinder;
   private commentRuntime!: RuntimeSelection;
   private readonly availability: Record<AgentKind, AgentAvailability> = {
-    pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" }
+    pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" }, agy: { status: "unknown" }
   };
   private storage!: PluginStorage;
   private adapter!: FileSystemAdapter;
@@ -103,7 +114,7 @@ export default class MiaoObsidian extends Plugin {
   private lastFile?: TFile;
   private readonly titleMoves = new Map<TFile, { from: string; migration?: Promise<void> }>();
   private disposed = false;
-  private pathSnapshot = { piPath: "", claudePath: "", codexPath: "" };
+  private pathSnapshot = { piPath: "", claudePath: "", codexPath: "", agyPath: "" };
   private dockRequest?: Promise<void>;
   private sidebarRequest?: Promise<void>;
   private readonly report = (error: unknown) => { if (!this.disposed) new Notice("MiaoObsidian · " + errorText(error), 7500); };
@@ -140,12 +151,13 @@ export default class MiaoObsidian extends Plugin {
     this.pathSnapshot = {
       piPath: this.preferences.piPath,
       claudePath: this.preferences.claudePath,
-      codexPath: this.preferences.codexPath
+      codexPath: this.preferences.codexPath,
+      agyPath: this.preferences.agyPath
     };
     this.shape = this.preferences.defaultShape;
     const loaders = Object.fromEntries(
       Object.entries(this.runtimes).map(([kind, runtime]) => [kind, runtime.catalog])
-    ) as Partial<Record<AgentKind, (refresh: boolean) => ReturnType<PiRuntimeCatalog["load"]>>>;
+    ) as Partial<Record<AgentKind, (refresh: boolean) => ReturnType<CliRuntimeCatalog["load"]>>>;
     const globalChoice = (): RuntimeChoice => {
       const agent = firstEnabled(this.preferences.enabled, this.preferences.agent);
       const def = this.preferences.defaults[agent];
@@ -360,9 +372,10 @@ export default class MiaoObsidian extends Plugin {
     this.inline?.dispose();
     this.presence.dispose();
     this.applied.dispose();
-    this.acp.stopAll();
     for (const runtime of Object.values(this.runtimes)) runtime.adapter.stopAll();
     this.piCatalog.dispose();
+    this.agyCatalog.dispose();
+    this.agy.dispose();
     this.discovery.dispose();
     this.codex.dispose();
     this.claude.dispose();
@@ -418,7 +431,7 @@ export default class MiaoObsidian extends Plugin {
   }
   private settingsChanged = () => {
     syncSettingMirrors(this.preferences);
-    for (const agent of ["pi", "claude", "codex"] as const) {
+    for (const agent of AGENT_ORDER) {
       const key = `${agent}Path` as const;
       if (this.pathSnapshot[key] !== this.preferences[key]) {
         this.pathSnapshot[key] = this.preferences[key];
@@ -461,7 +474,9 @@ export default class MiaoObsidian extends Plugin {
   };
   private invalidateAgent(agent: AgentKind): void {
     const discovery = agent === "pi" ? this.discovery : this[agent];
-    discovery.invalidate(this.preferences[`${agent}Path`]);
+    discovery.invalidate();
+    if (agent === "agy") this.agyCatalog.invalidate();
+    if (agent === "pi") this.piCatalog.invalidate();
     this.runtimeSelection.invalidate(agent);
     if (this.availability[agent].status !== "disabled") this.availability[agent] = { status: "unknown" };
   }

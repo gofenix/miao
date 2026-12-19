@@ -3,7 +3,7 @@ import { render } from "preact";
 import { h } from "preact";
 import type { FoundRuntime } from "./runtime/runtimeDiscovery";
 import {
-  AGENT_DISPLAY, type AgentKind, type RuntimeSelection
+  AGENT_DISPLAY, isAgentKind, type AgentKind, type RuntimeSelection
 } from "./runtime/runtimeSelection";
 import { SettingsAgentsPanel, type AgentAvailability, type SettingsAgentsHost } from "./ui/settingsAgents";
 import { errorText } from "./core/types";
@@ -56,7 +56,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
         }
         dropdown.setValue(prefs.agent);
         dropdown.onChange(value => {
-          if (value !== "pi" && value !== "claude" && value !== "codex") return;
+          if (!isAgentKind(value)) return;
           if (!prefs.enabled[value]) return;
           prefs.agent = value;
           const def = prefs.defaults[value];
@@ -111,7 +111,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
       dropdown.onChange(value => {
         if (key === "comment" && value === "personal") {
           prefs.entryAgents.comment = "personal";
-        } else if (value === "inherit" || value === "pi" || value === "claude" || value === "codex") {
+        } else if (value === "inherit" || isAgentKind(value)) {
           if (value !== "inherit" && !prefs.enabled[value]) return;
           if (key === "comment") prefs.entryAgents.comment = value;
           else if (key === "chat") prefs.entryAgents.chat = value;

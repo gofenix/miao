@@ -13,8 +13,12 @@ function recorder() {
 }
 
 describe("native engine routing", () => {
-  it("recognizes CC and both named agents without hijacking addresses", () => {
-    const agents: AgentKind[] = ["pi", "claude", "codex"];
+  it("recognizes agent names and aliases without hijacking addresses", () => {
+    const agents: AgentKind[] = ["pi", "claude", "codex", "agy"];
+    expect(mentionedAgent("@Agy 修改", agents)).toBe("agy");
+    expect(mentionedAgent("请 @Antigravity 处理", agents)).toBe("agy");
+    expect(mentionedAgent("@Antigravity 处理", ["pi"])).toBeUndefined();
+    expect(mentionedAgent("user@agy.test", agents)).toBeUndefined();
     expect(mentionedAgent("@CC 改写", agents)).toBe("claude");
     expect(mentionedAgent("请 @Claude 修改", agents)).toBe("claude");
     expect(mentionedAgent("@Codex", agents)).toBe("codex");

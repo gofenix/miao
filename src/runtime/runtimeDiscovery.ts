@@ -4,7 +4,7 @@ import { access, readdir, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { OwnedProcess } from "./ownedProcess";
 export type FoundRuntime = { binary: string; version: string; env: NodeJS.ProcessEnv };
-type DiscoveryOptions = { command?: "pi" | "codex" | "claude" | "node"; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
+type DiscoveryOptions = { command?: "pi" | "codex" | "claude" | "agy" | "node"; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
   executable?: (file: string) => Promise<boolean>; version?: (file: string, env: NodeJS.ProcessEnv) => Promise<string>;
   directories?: (root: string) => Promise<string[]> };
 async function executable(file: string): Promise<boolean> {

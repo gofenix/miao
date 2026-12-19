@@ -15,8 +15,30 @@ describe("normalizeSettings compatibility", () => {
     });
     expect(settings.agent).toBe("claude");
     expect(settings.defaults.claude).toEqual({ model: "sonnet", thinking: "high" });
-    expect(settings.enabled).toEqual({ pi: true, claude: true, codex: true });
+    expect(settings.enabled).toEqual({ pi: true, claude: true, codex: true, agy: true });
     expect(settings.entryAgents).toEqual({ chat: "inherit", comment: "inherit", slash: "inherit" });
+  });
+
+  it("enables Antigravity without changing the default in legacy all-off settings", () => {
+    const enabled = { pi: false, claude: false, codex: false };
+    const migrated = normalizeSettings({ enabled });
+    expect(migrated.agent).toBe("pi");
+    expect(enabledAgents(migrated.enabled)).toEqual(["pi", "agy"]);
+    expect(normalizeSettings({ agent: "codex", enabled }).agent).toBe("codex");
+    expect(normalizeSettings({ enabled: { ...enabled, agy: true } }).agent).toBe("agy");
+  });
+
+  it("restores Antigravity entry overrides and falls back when disabled", () => {
+    const entries = { chat: "agy", comment: "agy", slash: "agy" };
+    const raw = { agent: "agy", agyPath: "/opt/agy", entryAgents: entries, defaults: { agy: { model: "x", thinking: "" } } };
+    const enabled = normalizeSettings(raw);
+    expect(enabled.agent).toBe("agy");
+    expect(enabled.agyPath).toBe("/opt/agy");
+    expect(enabled.entryAgents).toEqual(entries);
+    expect(entrySummary(enabled, "inherit")).toBe("Antigravity · x");
+    const disabled = normalizeSettings({ ...raw, enabled: { agy: false } });
+    expect(disabled.agent).toBe("pi");
+    expect(disabled.entryAgents).toEqual({ chat: "inherit", comment: "inherit", slash: "inherit" });
   });
 
   it("maps commentToAgent:false to personal without wiping paths", () => {
@@ -59,7 +81,7 @@ describe("entry routing helpers", () => {
   it("resolves inherit to the global default", () => {
     expect(resolveEntryAgent("inherit", "codex")).toBe("codex");
     expect(resolveEntryAgent("pi", "codex")).toBe("pi");
-    expect(firstEnabled({ pi: false, claude: true, codex: true }, "pi")).toBe("claude");
+    expect(firstEnabled({ pi: false, claude: true, codex: true, agy: true }, "pi")).toBe("claude");
   });
 
   it("syncs legacy mirrors from defaults", () => {

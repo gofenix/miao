@@ -9,6 +9,7 @@ const { metafile } = await build({
   jsx: "automatic",
   jsxImportSource: "preact",
   platform: preview ? "browser" : "node",
+  alias: preview ? { "node:fs/promises": "./preview/node.ts", "node:crypto": "./preview/node.ts" } : undefined,
   format: preview ? "iife" : "cjs",
   target: "es2022",
   external: preview ? [] : ["obsidian", "electron", "@codemirror/*", "@lezer/*"],

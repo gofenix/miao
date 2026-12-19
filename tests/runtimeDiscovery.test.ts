@@ -42,3 +42,10 @@ it("skips broken auto candidates but reports failed explicit override", async ()
   expect((await discovery.detect()).binary).toBe("/usr/bin/pi");
   await expect(discovery.detect("/broken/pi")).rejects.toThrow("broken shim");
 });
+it("discovers agy under ~/.local/bin without a shell and supports a custom path", async () => {
+  const paths = ["/home/test/.local/bin/agy", "/custom/agy"];
+  const discovery = new RuntimeDiscovery({ command: "agy", platform: "darwin", home: "/home/test", env: { PATH: "/usr/bin" },
+    directories: async () => [], executable: async file => paths.includes(file), version: async () => "1.6.1" });
+  expect((await discovery.detect()).binary).toBe(paths[0]);
+  expect((await discovery.detect(paths[1])).binary).toBe(paths[1]);
+});

@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { PiRuntimeCatalog, parsePiModelList } from "../src/runtime/runtimeCatalog";
+import { CliRuntimeCatalog, parseAgyModelList, parsePiModelList } from "../src/runtime/runtimeCatalog";
 import { EMPTY_PI_CATALOG, PI_EFFORTS, RuntimeSelection } from "../src/runtime/runtimeSelection";
 
 function row(provider: string, model: string, context: string, max: string, thinking: string, images: string) {
@@ -26,7 +26,7 @@ describe("Pi model catalog", () => {
 
   const binary = fileURLToPath(new URL("./fixtures/pi-stub.cjs", import.meta.url));
   it("stops a probe that exceeds the combined 4 MiB stream limit", async () => {
-    const catalog = new PiRuntimeCatalog();
+    const catalog = new CliRuntimeCatalog("pi");
     try {
       const result = await catalog.load(binary, { env: { ...process.env, MIAO_TEST_CATALOG: "overflow" } });
       expect(result).toEqual(EMPTY_PI_CATALOG);
@@ -34,7 +34,7 @@ describe("Pi model catalog", () => {
   });
   it("degrades after exactly ten seconds without a response", async () => {
     vi.useFakeTimers();
-    const catalog = new PiRuntimeCatalog();
+    const catalog = new CliRuntimeCatalog("pi");
     try {
       const done = vi.fn();
       const result = catalog.load(binary, { env: { ...process.env, MIAO_TEST_CATALOG: "idle" } }).then(done);
@@ -47,7 +47,7 @@ describe("Pi model catalog", () => {
   });
   it("caches by binary for five minutes, forces refresh and gracefully degrades on probe failure", async () => {
     let now = 0;
-    const catalog = new PiRuntimeCatalog(() => now);
+    const catalog = new CliRuntimeCatalog("pi", () => now);
     try {
       const first = catalog.load("/path/that/does/not/exist");
       expect(catalog.load("/path/that/does/not/exist")).toBe(first);
@@ -73,4 +73,38 @@ it("keeps only registered harnesses and clears effort for a non-thinking model",
   expect(save).toHaveBeenLastCalledWith({ agent: "pi", model: "plain", thinking: "" });
   await runtime.load(true);
   expect(loader).toHaveBeenLastCalledWith(true);
+});
+
+describe("Antigravity model catalog", () => {
+  it("groups only advertised thought levels, preserving plain and orchestrator IDs", () => {
+    expect(parseAgyModelList([
+      "Fetching available models...",
+      "gemini-4-neon-xhigh\tGemini Neon (XHigh)",
+      "gemini-4-neon-low\tGemini Neon (Low)",
+      "gemini-4-neon-low\tGemini Neon (Low)",
+      "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+      "gemini-pro-orchestrator\tOrchestrator (Carbon)",
+      "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)",
+      "other-high\tOther High",
+      "custom-ultra\tCustom (Ultra)"
+    ].join("\r\n"))).toEqual([
+      { id: "gemini-4-neon", name: "Gemini Neon", efforts: ["low", "xhigh"] },
+      { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", efforts: [] },
+      { id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", efforts: [] },
+      { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["medium"] },
+      { id: "other-high", name: "Other High", efforts: [] },
+      { id: "custom-ultra", name: "Custom (Ultra)", efforts: [] }
+    ]);
+  });
+  it("invalidates pending probes on path changes and never falls back to Pi efforts", async () => {
+    const catalog = new CliRuntimeCatalog("agy");
+    const binary = "/path/that/does/not/exist";
+    const first = catalog.load(binary);
+    expect(catalog.load(binary)).toBe(first);
+    catalog.invalidate();
+    expect(catalog.load(binary)).not.toBe(first);
+    catalog.dispose();
+    expect(await first).toEqual({ models: [], defaultEfforts: [] });
+    expect(await catalog.load(binary)).toEqual({ models: [], defaultEfforts: [] });
+  });
 });

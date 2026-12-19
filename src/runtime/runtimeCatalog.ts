@@ -35,34 +35,58 @@ export function parsePiModelList(text: string): RuntimeModel[] {
   return [];
 }
 
+// agy models is TSV. ACP exposes the model family and its thought levels separately.
+export function parseAgyModelList(text: string): RuntimeModel[] {
+  const models = new Map<string, RuntimeModel>();
+  const levels = ["low", "medium", "high", "xhigh"];
+  for (const line of text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split(/\r?\n/)) {
+    const [id, name] = line.trim().split("\t");
+    if (!id || !name || /\s/.test(id)) continue;
+    const level = levels.find(value => id.endsWith("-" + value) && name.toLowerCase().endsWith(" (" + value + ")"));
+    const key = level ? id.slice(0, -level.length - 1) : id;
+    const model: RuntimeModel = models.get(key) ?? { id: key, name: level ? name.slice(0, -level.length - 3) : name, efforts: [] };
+    if (level && !model.efforts.includes(level)) model.efforts.push(level);
+    models.set(key, model);
+  }
+  for (const model of models.values()) model.efforts.sort((a, b) => levels.indexOf(a) - levels.indexOf(b));
+  return [...models.values()];
+}
+
 const TTL = 5 * 60_000;
 const MAX_OUTPUT = 4 * 1024 * 1024;
-export class PiRuntimeCatalog {
+export class CliRuntimeCatalog {
   private readonly cache = new Map<string, { expires: number; result: Promise<RuntimeCatalogSnapshot> }>();
   private readonly probes = new Map<string, () => void>();
   private closed = false;
-  constructor(private readonly now = Date.now) {}
+  constructor(private readonly agent: "pi" | "agy", private readonly now = Date.now) {}
+  private get empty(): RuntimeCatalogSnapshot {
+    return this.agent === "pi" ? EMPTY_PI_CATALOG : { models: [], defaultEfforts: [] };
+  }
   load(binary: string, options: { env?: NodeJS.ProcessEnv; refresh?: boolean } = {}): Promise<RuntimeCatalogSnapshot> {
-    if (this.closed) return Promise.resolve(EMPTY_PI_CATALOG);
+    if (this.closed) return Promise.resolve(this.empty);
     const cached = this.cache.get(binary);
     if (!options.refresh && cached && cached.expires > this.now()) return cached.result;
     this.probes.get(binary)?.();
     const result = this.capture(binary, options.env).then(text => {
+      if (this.agent === "agy") return { models: parseAgyModelList(text), defaultEfforts: [] };
       const models = parsePiModelList(text);
       // The listing does not identify the CLI default. A mixed catalog cannot confirm its capabilities.
       return { models, defaultEfforts: models.every(model => model.efforts.length > 0) ? [...PI_EFFORTS] : [] };
-    }, () => EMPTY_PI_CATALOG);
+    }, () => this.empty);
     this.cache.set(binary, { expires: this.now() + TTL, result });
     return result;
   }
   dispose(): void {
     this.closed = true;
+    this.invalidate();
+  }
+  invalidate(): void {
     for (const stop of this.probes.values()) stop();
     this.cache.clear();
   }
   private capture(binary: string, env?: NodeJS.ProcessEnv): Promise<string> {
     return new Promise((resolve, reject) => {
-      const owned = new OwnedProcess(binary, ["--list-models"], os.homedir(), env);
+      const owned = new OwnedProcess(binary, [this.agent === "agy" ? "models" : "--list-models"], os.homedir(), env);
       const stdout: Buffer[] = [];
       let size = 0, settled = false;
       const finish = (value?: string) => {
@@ -70,7 +94,7 @@ export class PiRuntimeCatalog {
         settled = true;
         clearTimeout(timer);
         this.probes.delete(binary);
-        if (value === undefined) { owned.stop(); reject(new Error("无法获取 Pi 模型列表。")); }
+        if (value === undefined) { owned.stop(); reject(new Error("无法获取模型列表。")); }
         else resolve(value);
       };
       const timer = setTimeout(() => finish(), 10_000);

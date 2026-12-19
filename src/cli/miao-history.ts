@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Shared note-history tool for Pi / Claude / Codex.
+ * Shared note-history tool for agent sessions.
  * Modes: CLI (list|show|restore|conversation) and MCP stdio (mcp).
  * No system-prompt text — engines discover tools via native MCP / argv.
  * History records are written only by the plugin after a successful land.

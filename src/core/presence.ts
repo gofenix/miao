@@ -26,7 +26,8 @@ export type AgentPresence = {
 export const AGENT_COLORS: Record<AgentKind, string> = {
   pi: "#2a9d8f",
   claude: "#d97706",
-  codex: "#6366f1"
+  codex: "#6366f1",
+  agy: "#4285f4"
 };
 
 export function agentLabel(agent: AgentKind): string {

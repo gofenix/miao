@@ -1,9 +1,12 @@
 import { Observable } from "../core/observable";
 
-export const AGENT_LABELS = { pi: "Pi", claude: "Claude", codex: "Codex" } as const;
-export const AGENT_DISPLAY = { pi: "Pi", claude: "Claude Code", codex: "Codex" } as const;
+export const AGENT_LABELS = { pi: "Pi", claude: "Claude", codex: "Codex", agy: "Agy" } as const;
+export const AGENT_DISPLAY = { pi: "Pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity" } as const;
 export type AgentKind = keyof typeof AGENT_LABELS;
-export const AGENT_ORDER: AgentKind[] = ["pi", "claude", "codex"];
+export const AGENT_ORDER: AgentKind[] = ["pi", "claude", "codex", "agy"];
+export function isAgentKind(value: unknown): value is AgentKind {
+  return typeof value === "string" && Object.hasOwn(AGENT_LABELS, value);
+}
 export type RuntimeModel = { id: string; name: string; provider?: string; efforts: string[] };
 export type RuntimeCatalogSnapshot = { models: RuntimeModel[]; defaultEfforts: string[] };
 export type RuntimeChoice = { agent: AgentKind; model: string; thinking: string };
@@ -185,7 +188,7 @@ export class RuntimeSelection extends Observable {
 export function mentionedAgent(text: string, agents: AgentKind[]): AgentKind | undefined {
   for (const match of text.replace(/^ {0,3}>.*$/gm, "").matchAll(/(?:^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_]+)/giu)) {
     const name = match[1]?.toLowerCase();
-    const agent = name === "cc" ? "claude" : name as AgentKind;
+    const agent = name === "cc" ? "claude" : name === "antigravity" ? "agy" : name as AgentKind;
     if (agents.includes(agent)) return agent;
   }
 }

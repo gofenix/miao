@@ -85,7 +85,7 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
       <div class="miao-runtime-header">
         <div class="miao-runtime-agents" role="listbox" aria-orientation="vertical" aria-label="引擎">
           {runtime.agents.map(kind => {
-            const label = kind === "claude" ? AGENT_DISPLAY.claude : AGENT_LABELS[kind];
+            const label = AGENT_DISPLAY[kind];
             const active = kind === agent;
             return <button key={kind} type="button" role="option" class={"miao-runtime-agent" + (active ? " is-active" : "")}
               aria-selected={active} aria-label={label} title={label}

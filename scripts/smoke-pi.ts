@@ -1,6 +1,6 @@
 import path from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
-import { PiRuntimeCatalog } from "../src/runtime/runtimeCatalog";
+import { CliRuntimeCatalog } from "../src/runtime/runtimeCatalog";
 import { PiAdapter } from "../src/runtime/piAdapter";
 import { RuntimeDiscovery } from "../src/runtime/runtimeDiscovery";
 import { runTurn } from "../src/runtime/runTurn";
@@ -8,7 +8,7 @@ import { errorText } from "../src/core/types";
 import type { RuntimeEvent, RuntimeObserver } from "../src/runtime/types";
 export async function smoke(): Promise<void> {
   const cli = new RuntimeDiscovery();
-  const catalog = new PiRuntimeCatalog();
+  const catalog = new CliRuntimeCatalog("pi");
   const cwd = path.resolve(".smoke/vault");
   const nextCwd = path.resolve(".smoke/other-vault");
   const sessionDir = path.resolve(".smoke/pi-sessions");

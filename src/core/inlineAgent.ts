@@ -127,7 +127,7 @@ export class InlineAgent extends Observable {
     private readonly report: (error: unknown) => void,
     private readonly runtimeOf: () => RuntimeChoice,
     private readonly onApplied?: (notice: InlineAppliedNotice) => void,
-    private readonly agents: () => import("../runtime/runtimeSelection").AgentKind[] = () => ["pi", "claude", "codex"],
+    private readonly agents: () => AgentKind[] = () => AGENT_ORDER,
     private readonly choiceFor: (agent: import("../runtime/runtimeSelection").AgentKind) => RuntimeChoice = agent => ({ agent, model: "", thinking: "" }),
     private readonly drafts?: InlineDraftStore
   ) { super(); }

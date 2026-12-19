@@ -44,3 +44,25 @@ it.each([true, false])("skips placeholder measurements and honors preserveHeight
     act(() => render(null, host));
   }
 });
+
+it.each([true, false])("queues instead of steering Antigravity in comment=%s", async comment => {
+  const draft = new Draft("继续");
+  const runtime = new RuntimeSelection({ agy: async () => ({ models: [], defaultEfforts: [] }) },
+    { agent: "agy", model: "", thinking: "" }, vi.fn());
+  const host = document.createElement("div");
+  const submit = vi.fn(), steer = vi.fn();
+  const actions = { attach: vi.fn(), remove: vi.fn(), report: vi.fn() };
+  act(() => render(<Composer draft={draft} runtime={runtime} submit={submit} actions={actions}
+    comment={comment ? { toAgent: true, set: vi.fn() } : undefined}
+    placeholder="继续" allowQueue stop={vi.fn()} steer={{ agent: "agy", send: steer }} />, host));
+  try {
+    const controls = host.querySelectorAll(".miao-follow-actions button");
+    expect(controls).toHaveLength(1);
+    expect(controls[0]?.textContent).toContain("排队");
+    await act(async () => {
+      host.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    });
+    expect(steer).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledWith("继续", []);
+  } finally { act(() => render(null, host)); }
+});

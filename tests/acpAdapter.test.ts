@@ -25,14 +25,14 @@ afterEach(async () => {
   await rm(cwd, { recursive: true, force: true });
 });
 
-function exchange(caps: Frame, run: (send: (frame: Frame) => void, calls: Frame[]) => void) {
+function exchange(caps: Frame, run: (send: (frame: Frame) => void, calls: Frame[]) => void, agyVersion?: string) {
   vi.spyOn(Stdio.prototype, "exchange").mockImplementation(async (_, args, initial, handle) => {
-    expect(args).toEqual([]);
+    expect(args).toEqual(agyVersion ? ["acp"] : []);
     expect(initial).toMatchObject({ method: "initialize", params: { protocolVersion: 1 } });
     const calls: Frame[] = [];
     const channel = { send: (frame: Frame) => calls.push(frame), done: vi.fn() };
     const receive = (frame: Frame) => handle(frame, channel);
-    receive({ id: 1, result: { protocolVersion: 1, agentCapabilities: caps } });
+    receive({ id: 1, result: { protocolVersion: 1, agentCapabilities: caps, agentInfo: { version: agyVersion } } });
     run(receive, calls);
     expect(channel.done).toHaveBeenCalledOnce();
     return channel.done.mock.calls[0]![0];
@@ -206,3 +206,120 @@ it.each(["pi v1.6.0\n---\n\n## Skills\n- /private/skill\n\n## Extensions\n- /pri
       [{ type: "text", delta: startupInfo }], [{ type: "completed" }]]);
   }
 );
+
+it("starts agy acp directly, configures the advertised model and effort, and persists only the returned session", async () => {
+  const mcpConfigFile = path.join(cwd, "mcp.json");
+  await writeFile(mcpConfigFile, JSON.stringify({ mcpServers: { "miao-history": { command: "node" } } }));
+  const binary = path.join(cwd, "custom-agy");
+  const input = { ...request, sessionId: undefined, mcpConfigFile, binary, model: "gemini-4-carbon", thinking: "low" };
+  exchange({ sessionCapabilities: { resume: {} } }, (receive, calls) => {
+    expect(calls[0]).toMatchObject({ method: "session/new", params: { cwd, mcpServers: [{ name: "miao-history" }],
+      _meta: { antigravity: { eagerMcpServers: ["miao-history"] } } } });
+    expect(calls[0]!.params).not.toHaveProperty("sessionId");
+    const option = (id: string, value: string) => ({ id, category: id, type: "select", options: [{ value }] });
+    receive({ id: 2, result: { sessionId: "fresh", configOptions: [option("model", input.model)] } });
+    expect(calls[1]).toMatchObject({ method: "session/set_config_option", params: { sessionId: "fresh", configId: "model", value: input.model } });
+    receive({ id: 3, result: { configOptions: [option("thought_level", input.thinking)] } });
+    expect(calls[2]).toMatchObject({ method: "session/set_config_option", params: { configId: "thought_level", value: "low" } });
+    receive({ id: 4, result: {} });
+    expect(calls[3]).toMatchObject({ method: "session/prompt", params: { sessionId: "fresh", prompt: [{ text: promptWithHandoff(input) }] } });
+    receive({ id: 200, method: "session/request_permission" });
+    expect(calls[4]).toMatchObject({ id: 200, result: { outcome: { outcome: "cancelled" } } });
+    receive({ id: 5, result: { stopReason: "end_turn" } });
+  }, "1.6.1");
+  expect(router.agy.acceptsSteering).toBe(false);
+  await router.run(router.agy, input, observer);
+  expect(vi.mocked(Stdio.prototype.exchange).mock.calls[0]![0].binary).toBe(binary);
+  expect(observer.session).toHaveBeenCalledWith("acp:fresh");
+});
+
+it.each([
+  ["1.5.25", "load", false],
+  ["1.5.26", "resume", true],
+  ["1.6.1", "load", true]
+] as const)("gates eager history loading on agy %s during %s", async (version, method, eager) => {
+  const mcpConfigFile = path.join(cwd, "mcp.json");
+  await writeFile(mcpConfigFile, JSON.stringify({ mcpServers: { "miao-history": { command: "node" } } }));
+  exchange(method === "resume" ? { sessionCapabilities: { resume: {} } } : { loadSession: true }, (receive, calls) => {
+    expect(calls[0]).toMatchObject({ method: "session/" + method, params: { sessionId: "x" } });
+    if (eager) expect(calls[0]!.params).toMatchObject({ _meta: { antigravity: { eagerMcpServers: ["miao-history"] } } });
+    else expect(calls[0]!.params).not.toHaveProperty("_meta");
+    receive({ id: 2, result: {} });
+    expect(calls[1]).toMatchObject({ method: "session/prompt", params: { sessionId: "x" } });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, version);
+  await router.run(router.agy, { ...request, mcpConfigFile }, observer);
+  expect(observer.session).toHaveBeenCalledWith("acp:x");
+});
+
+it("never loads tools for an agy handoff summary or starts a new session on a failed resume", async () => {
+  exchange({ loadSession: true }, (receive, calls) => {
+    expect(calls[0]!.params).toEqual({ sessionId: "x", cwd, mcpServers: [] });
+    receive({ id: 2, error: { code: -32000, message: "Authentication required" } });
+  }, "1.6.1");
+  await expect(router.run(router.agy, { ...request, summaryOnly: true, mcpConfigFile: "missing" }, observer)).rejects.toThrow("认证");
+  expect(Stdio.prototype.exchange).toHaveBeenCalledOnce();
+  expect(observer.session).not.toHaveBeenCalled();
+});
+
+it("rejects foreign agy IDs and missing new session IDs before prompting", async () => {
+  exchange({}, (receive, calls) => {
+    expect(calls[0]).toMatchObject({ method: "session/new", params: { cwd, mcpServers: [] } });
+    expect(calls[0]!.params).not.toHaveProperty("_meta");
+    receive({ id: 2, result: {} });
+  }, "1.6.1");
+  await expect(router.run(router.agy, { ...request, sessionId: "old" }, observer)).rejects.toThrow("格式无效");
+  expect(Stdio.prototype.exchange).not.toHaveBeenCalled();
+  await expect(router.run(router.agy, { ...request, sessionId: undefined }, observer)).rejects.toThrow("会话 ID");
+  expect(observer.session).not.toHaveBeenCalled();
+});
+
+const permission = {
+  id: 201, method: "session/request_permission",
+  params: { sessionId: "x", toolCall: { name: "read", title: "Run read", rawInput: { file: "a.md" },
+    args: { lines: 4 }, locations: [{ path: "a.md" }] },
+    options: [{ kind: "allow_always", optionId: "always" }, { kind: "allow_once", optionId: "single" }] }
+};
+const cancelled = { result: { outcome: { outcome: "cancelled" } } };
+
+it("asks once per active agy tool request and preserves the answer after a later denial", async () => {
+  const confirm = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+  const acp = new AcpRouter(confirm);
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive(permission);
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    receive({ id: 2, result: {} });
+    receive({ ...permission, params: { ...permission.params, sessionId: "other" } });
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    receive({ ...permission, params: { ...permission.params, options: permission.params.options.slice(0, 1) } });
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    receive(permission);
+    expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "single" } } });
+    receive({ ...permission, id: 202 });
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    receive({ method: "session/update", params: { sessionId: "x",
+      update: { sessionUpdate: "agent_message_chunk", content: { text: "已停止读取" } } } });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, "1.6.1");
+  await acp.run(acp.agy, request, observer);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(confirm.mock.calls[0]![0]).toBe("Run read");
+  expect(JSON.parse(confirm.mock.calls[0]![1])).toEqual({ ...permission.params.toolCall, title: undefined });
+});
+
+it.each(["denied", "missing", "summary", "legacy"])("cancels %s permission without silently completing an empty agy reply", async mode => {
+  const confirm = vi.fn(() => false);
+  const acp = new AcpRouter(mode === "missing" ? undefined : confirm);
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive({ id: 2, result: {} });
+    receive(permission);
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    receive({ method: "session/update", params: { sessionId: "x",
+      update: { sessionUpdate: "agent_thought_chunk", content: { text: "thinking" } } } });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, mode === "legacy" ? undefined : "1.6.1");
+  const turn = acp.run(mode === "legacy" ? native : acp.agy, { ...request, summaryOnly: mode === "summary" }, observer);
+  if (mode === "legacy") await turn;
+  else await expect(turn).rejects.toThrow("未授权 Antigravity 工具调用");
+  expect(confirm).toHaveBeenCalledTimes(mode === "denied" ? 1 : 0);
+});

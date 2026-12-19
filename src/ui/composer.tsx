@@ -1,12 +1,12 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { uid, type Attachment } from "../core/types";
-import { AGENT_LABELS, mentionedAgent, type AgentKind, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_LABELS, mentionedAgent, type AgentKind, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { AgentIcon } from "./agentIcon";
 import { RuntimeSelector } from "./runtimeSelector";
 import { Draft, Icon, useObservable, type UIActions } from "./shared";
 
-export function Composer({ draft, actions, runtime, submit, placeholder, steer, comment, leading, disabled = false, autofocus = false, stop, allowQueue = false, preserveHeightOnSubmit = false }: {
+export function Composer({ draft, actions, runtime, submit, placeholder, steer: requestedSteer, comment, leading, disabled = false, autofocus = false, stop, allowQueue = false, preserveHeightOnSubmit = false }: {
   draft: Draft; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
   steer?: { agent: AgentKind; send: (text: string) => Promise<void> };
   placeholder: string; comment?: { toAgent: boolean; set: (value: boolean) => void }; leading?: ComponentChildren;
@@ -25,7 +25,8 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer, 
   const inputLabelId = id + "-input-label";
   const targetLabelId = id + "-target-label";
   const mentioned = mentionedAgent(draft.text, runtime.agents);
-  const matches = menu ? runtime.agents.filter(agent => agent.startsWith(menu.query) || (agent === "claude" && menu.query === "cc")) : [];
+  const matches = menu ? runtime.agents.filter(agent => agent.startsWith(menu.query) ||
+    AGENT_DISPLAY[agent].toLowerCase().startsWith(menu.query) || (agent === "claude" && menu.query === "cc")) : [];
   useLayoutEffect(() => {
     if (!autofocus || disabled || !area.current) return;
     area.current.focus({ preventScroll: true });
@@ -45,6 +46,7 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer, 
     area.current.setSelectionRange(draft.text.length, draft.text.length);
   });
   const canSend = (!stop || (allowQueue && (!comment || comment.toAgent || !!mentioned))) && !disabled && !draft.pending && !sending && (!!draft.quotes.length || !!draft.text.trim() || !!draft.attachments.length);
+  const steer = requestedSteer?.agent === "agy" ? undefined : requestedSteer;
   const canSteer = canSend && steer && !draft.attachments.length &&
     (mentioned ?? runtime.value.agent) === steer.agent;
   async function send(now = false) {

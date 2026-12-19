@@ -4,7 +4,7 @@ import { h, render } from "preact";
 import type { InlineAgent, InlineFollowUp, InlinePhase, InlineSession } from "../core/inlineAgent";
 import { AGENT_COLORS } from "../core/presence";
 import { conflictRegions } from "../core/threeWayMerge";
-import { AGENT_LABELS, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AGENT_LABELS, AGENT_ORDER, type RuntimeSelection } from "../runtime/runtimeSelection";
 import type { LiveChatSegment } from "../core/types";
 import { RuntimeSelector } from "../ui/runtimeSelector";
 import { destroyInlineProgress, syncInlineProgress } from "./inlineProgress";
@@ -289,7 +289,7 @@ class InlineBlock extends WidgetType {
         const area = document.createElement("textarea");
         area.className = "miao-inline-input";
         area.rows = 2;
-        area.placeholder = "描述需要 AI 完成的内容… 可用 @Pi / @Claude / @Codex";
+        area.placeholder = "描述需要 AI 完成的内容… 可用 " + AGENT_ORDER.map(kind => "@" + AGENT_LABELS[kind]).join(" / ");
         area.value = paint.prompt;
         area.oninput = () => {
           area.style.height = "auto";
@@ -501,15 +501,6 @@ class InlineBlock extends WidgetType {
         queue.className = "miao-text-button miao-inline-queue-btn";
         queue.textContent = "排队";
         const take = () => input.value.trim();
-        const refreshSteer = () => {
-          const live = this.actions.canSteerLive(paint.id);
-          steer.textContent = paint.agent === "claude" ? "停止并发送" : "补充";
-          steer.disabled = paint.phase === "writing";
-          steer.title = paint.phase === "writing"
-            ? "正在写入正文，请加入队列等待下一轮"
-            : live ? "立即向当前任务补充说明" : "当前暂无法立即补充，可尝试重新发送或加入队列";
-        };
-        refreshSteer();
         steer.onclick = event => {
           event.preventDefault();
           const text = take();
@@ -538,10 +529,14 @@ class InlineBlock extends WidgetType {
           } catch (error) { this.actions.report(error); }
         };
         follow.append(input, steer, queue);
-        (follow as HTMLElement & { refreshSteer?: () => void }).refreshSteer = refreshSteer;
       }
-      const refresh = (follow as HTMLElement & { refreshSteer?: () => void }).refreshSteer;
-      refresh?.();
+      const steer = follow.querySelector<HTMLButtonElement>(".miao-inline-steer")!;
+      steer.style.display = paint.agent === "agy" ? "none" : "";
+      steer.textContent = paint.agent === "claude" ? "停止并发送" : "补充";
+      steer.disabled = paint.phase === "writing" || paint.agent === "agy";
+      steer.title = paint.phase === "writing"
+        ? "正在写入正文，请加入队列等待下一轮"
+        : this.actions.canSteerLive(paint.id) ? "立即向当前任务补充说明" : "当前暂无法立即补充，可尝试重新发送或加入队列";
       if (follow.previousElementSibling !== progress) progress.after(follow);
       else if (!follow.isConnected) progress.after(follow);
     } else {

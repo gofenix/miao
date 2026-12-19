@@ -10,7 +10,7 @@ const claudeHigh = { agent: "claude" as const, model: "sonnet", thinking: "high"
 const codexMed = { agent: "codex" as const, model: "gpt", thinking: "medium" };
 
 function enabled(all = true): Partial<Record<AgentKind, boolean>> {
-  return { pi: all, claude: all, codex: all };
+  return { pi: all, claude: all, codex: all, agy: all };
 }
 
 describe("resolveSessionRuntimeChoice", () => {

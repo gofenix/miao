@@ -84,10 +84,14 @@ const models = [
   ...["gemini-3.5-flash", "gemini-3.5-pro"].map(id => ({ id, name: id, provider: "google", efforts: PI_EFFORTS })),
   { id: "fast-text", name: "fast-text", provider: "local", efforts: [] }
 ];
-const runtime = new RuntimeSelection({ pi: async refresh => {
+const previewCatalog = async (refresh: boolean) => {
   if (refresh) await pause(new AbortController().signal, 280);
   return { models, defaultEfforts: PI_EFFORTS };
-}}, { agent: "pi", model: "", thinking: "" }, () => {});
+};
+const runtime = new RuntimeSelection({
+  pi: previewCatalog, claude: previewCatalog, codex: previewCatalog,
+  agy: async () => ({ models: [{ id: "preview", name: "模拟模型", efforts: [] }], defaultEfforts: [] })
+}, { agent: "pi", model: "", thinking: "" }, () => {});
 const attachmentUrls = new Map<string, string>();
 function Preview() {
   const [path, setPath] = useState(home);

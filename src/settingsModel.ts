@@ -1,5 +1,5 @@
 import {
-  AGENT_DISPLAY, AGENT_ORDER, effortLabel, type AgentKind, type RuntimeDefaults
+  AGENT_DISPLAY, AGENT_ORDER, effortLabel, isAgentKind, type AgentKind, type RuntimeDefaults
 } from "./runtime/runtimeSelection";
 import { modelPathParts } from "./ui/modelLabels";
 
@@ -9,6 +9,7 @@ export type CommentEntryAgent = EntryAgent | "personal";
 export type Settings = {
   claudePath: string;
   codexPath: string;
+  agyPath: string;
   piPath: string;
   agent: AgentKind;
   enabled: Record<AgentKind, boolean>;
@@ -26,9 +27,10 @@ export type Settings = {
 export const DEFAULT_SETTINGS: Settings = {
   claudePath: "",
   codexPath: "",
+  agyPath: "",
   piPath: "",
   agent: "pi",
-  enabled: { pi: true, claude: true, codex: true },
+  enabled: { pi: true, claude: true, codex: true, agy: true },
   entryAgents: { chat: "inherit", comment: "inherit", slash: "inherit" },
   defaults: {},
   commentToAgent: true,
@@ -86,10 +88,12 @@ export function normalizeSettings(data: unknown): Settings {
   const enabled: Record<AgentKind, boolean> = {
     pi: raw.enabled?.pi !== false,
     claude: raw.enabled?.claude !== false,
-    codex: raw.enabled?.codex !== false
+    codex: raw.enabled?.codex !== false,
+    agy: raw.enabled?.agy !== false
   };
-  let agent: AgentKind = raw.agent === "claude" || raw.agent === "codex" ? raw.agent : "pi";
-  if (!enabledAgents(enabled).length) {
+  let agent: AgentKind = isAgentKind(raw.agent) ? raw.agent : "pi";
+  // Preserve the previous fallback when migrating an all-disabled three-agent setup.
+  if (!enabledAgents(enabled).length || (raw.enabled?.agy == null && !enabled.pi && !enabled.claude && !enabled.codex)) {
     enabled[agent] = true;
   }
   if (!enabled[agent]) agent = firstEnabled(enabled);
@@ -108,7 +112,7 @@ export function normalizeSettings(data: unknown): Settings {
   }
 
   function parseEntry(value: unknown): EntryAgent {
-    if (value === "pi" || value === "claude" || value === "codex") {
+    if (isAgentKind(value)) {
       return enabled[value] ? value : "inherit";
     }
     return "inherit";
@@ -129,6 +133,7 @@ export function normalizeSettings(data: unknown): Settings {
   const settings: Settings = {
     claudePath: typeof raw.claudePath === "string" ? raw.claudePath : "",
     codexPath: typeof raw.codexPath === "string" ? raw.codexPath : "",
+    agyPath: typeof raw.agyPath === "string" ? raw.agyPath : "",
     piPath: typeof raw.piPath === "string" ? raw.piPath : "",
     agent,
     enabled,
