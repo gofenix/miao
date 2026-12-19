@@ -37,6 +37,10 @@ export type InlineSession = RuntimeScope & {
   approximate: boolean;
   phase: InlinePhase;
   prompt: string;
+  /** Unsent follow-up, independent of the submitted prompt and the writeback draft. */
+  inputDraft?: string;
+  /** Survives CM6 unmounting an offscreen editor while a queue item is being edited. */
+  editingDraft?: { id: string; text: string };
   runtime: RuntimeChoice;
   startedAt: number;
   /** Reset on every actual send/dispatch — used for live elapsed, not compose time. */
@@ -79,6 +83,7 @@ export type InlineDraftStore = {
 type ActiveRun = QueueTurn & {
   session: InlineSession;
   writing: boolean;
+  directInput?: { text: string; edited: boolean };
   base: string;
 };
 
@@ -151,27 +156,31 @@ export class InlineAgent extends Observable {
   openCompose(notePath: string, at: number | Range, prompt = ""): InlineSession {
     const range = composeRange(at);
     const hit = this.list(notePath).find(item => item.range.from === range.from);
-    if (hit) {
-      if (hit.phase === "compose" || hit.phase === "running" || hit.phase === "writing" || hit.phase === "conflict") {
-        if (hit.phase === "compose" && typeof at !== "number") hit.range = range;
-        this.publish();
-        return hit;
-      }
-      // Terminal chrome still occupying the slot — drop it so a fresh compose can open.
-      this.drop(hit.id);
+    if (!hit) return this.beginCompose(notePath, range, prompt);
+    if (typeof at !== "number" && !this.active.has(hit.id) && !hit.draft && !this.queues.has(hit.id)) {
+      hit.range = range;
+      hit.approximate = false;
     }
-    return this.beginCompose(notePath, range, prompt);
+    if (hit.quiet) this.resumeCompose(hit.id);
+    else this.publish();
+    return hit;
   }
 
   updateCompose(id: string, prompt: string, range?: Range): void {
     const session = this.sessions.get(id);
-    if (!session || (session.phase !== "compose" && session.phase !== "stopped" && session.phase !== "error")) return;
-    session.prompt = prompt;
+    if (!session) return;
+    if (session.phase === "compose") session.prompt = prompt;
+    else {
+      const pending = this.active.get(id)?.directInput;
+      if (pending && session.inputDraft !== prompt) pending.edited = true;
+      session.inputDraft = prompt || undefined;
+      // The editor already owns the input. Do not repaint the stream on every keystroke.
+      if (session.phase === "running" || session.phase === "writing" || session.phase === "conflict") return;
+    }
     if (range) {
       session.range = composeRange(range);
       session.approximate = false;
     }
-    this.syncPresence(session);
     this.publish();
   }
 
@@ -184,7 +193,7 @@ export class InlineAgent extends Observable {
   /** Session-local agent/model/thinking — does not mutate comment/float defaults. */
   setRuntime(id: string, change: Partial<RuntimeChoice>): void {
     const session = this.sessions.get(id);
-    if (!session || session.phase === "conflict" || session.phase === "done") return;
+    if (!session || session.phase === "conflict") return;
     if (change.agent && change.agent !== session.runtime.agent) {
       const { agent, model, thinking } = session.runtime;
       (session.runtimeChoices ??= {})[agent] = { model, thinking };
@@ -205,6 +214,7 @@ export class InlineAgent extends Observable {
   quiet(id: string): void {
     const session = this.sessions.get(id);
     if (!session || session.phase === "running" || session.phase === "writing") return;
+    if (session.inputDraft || session.editingDraft || session.draft || this.queues.has(id)) return;
     session.quiet = true;
     this.presence.remove(id);
     this.publish();
@@ -273,7 +283,8 @@ export class InlineAgent extends Observable {
   async send(id: string, text: string, runtime?: RuntimeChoice, queue = false): Promise<void> {
     const session = this.sessions.get(id);
     if (!session || this.closed || !text.trim()) return;
-    session.quiet = false;
+    if (session.draft || session.phase === "conflict") throw new Error("请先确认待处理的正文修改。");
+    if (this.active.get(id)?.directInput?.text === text.trim()) throw new Error("这条补充说明正在发送。");
     // Per-message @Agent routing — does not mutate the session selector or settings.
     const any = mentionedAnyAgent(text, AGENT_ORDER);
     if (any && !this.agents().includes(any)) {
@@ -281,18 +292,15 @@ export class InlineAgent extends Observable {
     }
     const mentioned = mentionedAgent(text, this.agents());
     const turn = { ...(runtime ?? (mentioned ? this.choice(session, mentioned) : session.runtime)) };
-    if (this.active.has(id) || this.queues.has(id)) {
-      if (!queue) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
+    const pending = this.active.has(id) || this.queues.has(id);
+    if (pending && !queue) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
+    if (session.inputDraft?.trim() === text.trim()) delete session.inputDraft;
+    if (pending) {
       this.queues.set(id, [...this.queues.get(id) ?? [], { id: uid(), text, runtime: turn }]);
       this.publish();
       return;
     }
-    if (session.phase === "compose" || session.phase === "stopped" || session.phase === "error" || session.phase === "done") {
-      session.prompt = text;
-      session.error = undefined;
-      session.editRecord = undefined;
-      delete session.draft;
-    }
+    session.prompt = text;
     session.messages.push(message("user", text));
     const work = this.dispatch(session, turn);
     if (queue) void work.catch(this.report);
@@ -301,7 +309,7 @@ export class InlineAgent extends Observable {
 
   canSteer(id: string, text: string): boolean {
     const active = this.active.get(id);
-    if (!active?.canSteer || active.writing || active.abort.signal.aborted) return false;
+    if (!active?.canSteer || active.promoting || active.writing || active.abort.signal.aborted) return false;
     const { session } = active;
     const mentioned = mentionedAnyAgent(text);
     if (mentioned && !this.agents().includes(mentioned)) return false;
@@ -311,27 +319,35 @@ export class InlineAgent extends Observable {
   async steer(id: string, text: string): Promise<void> {
     const active = this.active.get(id);
     const session = active?.session;
-    if (!active || !session?.runningRuntime || !this.canSteer(id, text))
+    if (!text.trim() || !active || !session?.runningRuntime || !this.canSteer(id, text))
       throw new Error("当前无法补充说明，请作为新消息发送。");
-    await this.steerTurn(active, text);
-  }
-
-  private async steerTurn(active: ActiveRun, text: string): Promise<void> {
-    const { session } = active;
-    const { id } = session;
     if (active.steering.send) {
-      const reply = session.messages.at(-1)!;
-      await active.steering.send(text);
-      session.messages.splice(session.messages.indexOf(reply), 0, message("user", text));
-      this.publish();
+      const input = { text: text.trim(), edited: false };
+      active.directInput = input;
+      // Reuse the queue receipt gate so the turn cannot finish before this message lands.
+      try {
+        await promoteSteer(active, { id: uid(), text }, () => this.steerTurn(active, text), () => {
+          if (!input.edited && session.inputDraft?.trim() === input.text) delete session.inputDraft;
+        }, () => this.publish());
+      } finally {
+        delete active.directInput;
+      }
       return;
     }
-    if (session.runningRuntime?.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    if (session.runningRuntime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    if (session.inputDraft?.trim() === text.trim()) delete session.inputDraft;
     const item = { id: uid(), text, runtime: session.runningRuntime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
     active.restartKey = item.id;
     active.abort.abort();
     this.publish();
+  }
+
+  private async steerTurn(active: ActiveRun, text: string): Promise<void> {
+    const { session } = active;
+    const reply = session.messages.at(-1)!;
+    await active.steering.send!(text);
+    session.messages.splice(session.messages.indexOf(reply), 0, message("user", text));
   }
 
   queuedAction(id: string, key: string | InlineFollowUp): QueuedAction {
@@ -408,6 +424,7 @@ export class InlineAgent extends Observable {
     };
     if (action === "keep") {
       session.phase = "done";
+      session.error = undefined;
       setEdit(editRecord(draft.base, draft.proposed, "kept", draft.current, draft.current));
       delete session.draft;
       void this.clearDraft(session.id);
@@ -444,6 +461,7 @@ export class InlineAgent extends Observable {
     });
     if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");
     session.phase = "done";
+    session.error = undefined;
     const applied = {
       ...editRecord(draft.base, draft.proposed, "applied", draft.current, next),
       autoMerged: true
@@ -462,9 +480,8 @@ export class InlineAgent extends Observable {
     this.scheduleQuiet(session.id);
   }
 
-  async undo(id: string): Promise<void> {
+  async undo(id: string, edit = this.sessions.get(id)?.editRecord): Promise<void> {
     const session = this.sessions.get(id);
-    const edit = session?.editRecord;
     if (!session || !edit || edit.status !== "applied" || edit.reverted) return;
     const before = edit.beforeApply ?? edit.base;
     const applied = edit.appliedText;
@@ -485,12 +502,15 @@ export class InlineAgent extends Observable {
     this.drop(id);
   }
 
-  /** Collapse a finished/conflict session back into an editable compose prompt. */
+  /** Continue in this session without resending the previous instruction. */
   resumeCompose(id: string): void {
     const session = this.sessions.get(id);
-    if (!session || session.phase === "running" || session.phase === "writing") return;
+    if (!session || this.active.has(id) || this.queues.has(id) || session.draft || session.phase === "conflict" || session.phase === "compose") return;
     clearTimeout(this.dropTimers.get(id));
     this.dropTimers.delete(id);
+    session.prompt = session.inputDraft ?? "";
+    delete session.inputDraft;
+    delete session.turnStartedAt;
     session.phase = "compose";
     session.quiet = false;
     session.liveText = "";
@@ -499,7 +519,6 @@ export class InlineAgent extends Observable {
     session.retrying = undefined;
     session.editRecord = undefined;
     session.expanded = false;
-    delete session.draft;
     this.syncPresence(session);
     this.publish();
   }
@@ -510,12 +529,14 @@ export class InlineAgent extends Observable {
    */
   scheduleQuiet(id: string, hideMs = 0, dropMs = 30 * 60 * 1000): void {
     clearTimeout(this.dropTimers.get(id));
-    if (this.queues.has(id)) return;
+    this.dropTimers.delete(id);
+    const current = this.sessions.get(id);
+    if (this.queues.has(id) || current?.inputDraft || current?.editingDraft) return;
     const armDrop = () => {
       const drop = setTimeout(() => {
         this.dropTimers.delete(id);
         const still = this.sessions.get(id);
-        if (still?.phase === "done" && still.quiet) this.drop(id);
+        if (still?.phase === "done" && still.quiet && !still.inputDraft && !still.editingDraft && !this.queues.has(id)) this.drop(id);
       }, Math.max(0, dropMs - hideMs));
       this.dropTimers.set(id, drop);
     };
@@ -575,11 +596,12 @@ export class InlineAgent extends Observable {
     const canSteer = supportsSteer(runtime.agent, resumableNativeSession(session, runtime.agent));
     const active: ActiveRun = { session, canSteer, abort: new AbortController(), steering: {}, writing: false, base: "" };
     this.active.set(session.id, active);
-    // A new turn (including correction re-run) must not inherit a prior incomplete draft UI.
-    if (session.draft) {
-      delete session.draft;
-      void this.clearDraft(session.id);
-    }
+    clearTimeout(this.dropTimers.get(session.id));
+    this.dropTimers.delete(session.id);
+    session.quiet = false;
+    session.editRecord = undefined;
+    session.liveText = "";
+    session.segments = undefined;
     session.phase = "running";
     session.runningRuntime = runtime;
     session.error = undefined;
@@ -605,7 +627,7 @@ export class InlineAgent extends Observable {
     const failed = this.queues.get(session.id)?.some(item => active.failedKeys?.has(item.id));
     const advance = !failed && !active.abort.signal.aborted && last?.status === "done" &&
       last.editRecord?.status !== "conflict" && phaseAfter === "done";
-    if (head && !this.closed && (head.correction || advance)) {
+    if (head && !this.closed && !session.draft && (head.correction || advance)) {
       await this.next(session);
     }
   }
@@ -623,9 +645,6 @@ export class InlineAgent extends Observable {
     const reply = message("assistant", "");
     reply.agent = runtime.agent;
     session.messages.push(reply);
-    session.liveText = "";
-    session.segments = undefined;
-    session.retrying = undefined;
     // Align reply.at with the turn clock so durationMs matches the progress row.
     reply.at = session.turnStartedAt ?? reply.at;
     this.publish();
@@ -835,7 +854,7 @@ export class InlineAgent extends Observable {
         label: AGENT_DISPLAY[agent] + " · AI 写作",
         phase: session.phase === "writing" ? "writing" : "working",
         taskId: session.id,
-        startedAt: session.startedAt
+        startedAt: session.turnStartedAt ?? session.startedAt
       });
       return;
     }

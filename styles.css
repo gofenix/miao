@@ -869,97 +869,101 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 
 /* Inline writing */
 .cm-editor .miao-inline-block {
-  margin: 4px 0 10px; padding: 10px; border-radius: 10px; white-space: normal; overflow-wrap: anywhere;
-  border: 1px solid var(--miao-input-border); background: var(--miao-panel); box-shadow: var(--miao-input-shadow);
-  color: var(--text-muted); font: 12px/1.45 var(--font-interface, system-ui); pointer-events: auto;
+  /* CM6 excludes widget margins from its height map. Count the outer gap as transparent border. */
+  position: relative; isolation: isolate; box-sizing: border-box; min-width: 0; max-width: 100%;
+  margin: 0; padding: 13px; border-block: 9px solid transparent;
+  white-space: normal; overflow-wrap: anywhere; color: var(--text-muted);
+  font: 12px/1.55 var(--font-interface, system-ui); pointer-events: auto;
 }
-.cm-editor .miao-inline-block:focus-within { border-color: color-mix(in srgb, var(--miao-accent) 35%, var(--miao-border)); }
-.cm-editor .miao-inline-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.cm-editor .miao-inline-block::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: 14px;
+  background: var(--background-primary); border: 1px solid var(--background-modifier-border); box-shadow: 0 2px 8px #00000008;
+}
+.cm-editor .miao-inline-block * { box-sizing: border-box; }
+.cm-editor .miao-inline-block [hidden] { display: none !important; }
+.cm-editor .miao-inline-block:focus-within::before { border-color: color-mix(in srgb, var(--text-muted) 48%, var(--background-modifier-border)); }
+.cm-editor .miao-inline-bar, .cm-editor .miao-inline-actions, .cm-editor .miao-inline-agent {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.cm-editor .miao-inline-bar { margin-bottom: 8px; }
+.cm-editor .phase-compose .miao-inline-bar { position: absolute; top: 12px; right: 12px; margin: 0; }
+.cm-editor .phase-compose .miao-inline-body textarea.miao-inline-input { padding-inline-end: 28px; }
 .cm-editor .miao-inline-agent { font-size: 13px; font-weight: 550; color: var(--text-normal); }
-.cm-editor .miao-inline-agent:has(+ .miao-inline-runtime-host:not(:empty)) { display: none; }
-.cm-editor .miao-inline-runtime-host { display: inline-flex; min-width: 0; max-width: calc(100% - 52px); }
-.cm-editor .miao-inline-runtime-host .miao-runtime-selector.is-compact { max-width: 100%; }
-.cm-editor .miao-inline-bar button.miao-inline-runtime {
-  height: 26px; padding: 0 6px; border-radius: 6px; background: transparent; border: 0;
-  max-width: 100%; font-size: 13px; font-weight: 550; color: var(--text-normal);
+.cm-editor .miao-inline-agent svg { width: 16px; height: 16px; }
+.cm-editor .miao-inline-block button:is(.miao-inline-cancel, .miao-text-button) {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 4px;
+  height: 24px; padding: 0 5px; border: 0; border-radius: 6px; box-shadow: none;
+  background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; white-space: nowrap;
 }
-.cm-editor .miao-inline-runtime > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cm-editor .miao-inline-hint { color: var(--text-muted); flex: 1 1 12em; }
-.cm-editor .miao-inline-status.is-error { color: var(--miao-error-text); }
-.cm-editor .miao-inline-bar button:is(.miao-inline-stop, .miao-inline-cancel) {
-  margin-inline-start: auto; height: 26px; padding: 0 6px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--text-muted); font: inherit; cursor: pointer;
+.cm-editor .miao-inline-bar button.miao-inline-cancel { margin-left: auto; padding: 0; width: 22px; height: 22px; }
+.cm-editor .miao-inline-asked, .cm-editor .miao-inline-history-entry > div {
+  white-space: pre-wrap; max-height: 112px; overflow: auto; overscroll-behavior: contain; font-size: 13px;
 }
-.cm-editor .miao-inline-body { display: block; }
+.cm-editor .miao-inline-history { margin: 0 0 8px; }
+.cm-editor .miao-inline-history > summary { cursor: pointer; }
+.cm-editor .miao-inline-history-content { max-height: 184px; overflow: auto; overscroll-behavior: contain; }
+.cm-editor .miao-inline-history-entry { margin: 6px 0; }
+.cm-editor .miao-inline-history-entry > strong { font-weight: 550; color: var(--text-normal); }
+.cm-editor .miao-inline-block:not(.phase-compose) .miao-inline-body {
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--background-modifier-border);
+}
 .cm-editor .miao-inline-block textarea.miao-inline-input {
-  display: block; width: 100%; min-height: 44px; max-height: 160px; resize: none;
-  box-sizing: border-box; margin: 0; padding: 0; border: 0; background: transparent;
-  color: var(--text-normal); font: 14px/1.55 var(--font-text, var(--font-interface));
-  outline: none; box-shadow: none;
+  display: block; width: 100%; min-height: 22px; max-height: 144px; resize: none;
+  margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent;
+  color: var(--text-normal); font: 14px/1.55 var(--font-text, var(--font-interface, system-ui));
+  outline: none !important; box-shadow: none !important; overflow-wrap: anywhere;
 }
-.cm-editor .miao-inline-asked {
-  margin: 0 0 6px; color: var(--text-muted); white-space: pre-wrap; word-break: break-word;
+.cm-editor .miao-inline-input::placeholder { color: var(--text-muted); }
+.cm-editor .miao-inline-actions { margin-top: 8px; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.cm-editor .miao-inline-runtime-host, .cm-editor .miao-inline-edit-label {
+  display: flex; min-width: 0; flex: 1 1 64px; margin-right: auto;
 }
-.cm-editor .miao-inline-follow {
-  display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0;
+.cm-editor .miao-inline-runtime-host .miao-runtime-selector.is-compact { max-width: 100%; }
+.cm-editor .miao-inline-block button.miao-inline-runtime { max-width: 100%; padding: 0 4px; }
+.cm-editor .miao-inline-runtime > svg { flex: none; }
+.cm-editor .miao-inline-runtime > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-editor .miao-inline-actions button:is(.miao-inline-send, .miao-inline-stop) {
+  display: grid; place-items: center; flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border-radius: 50%;
+  border: 0; box-shadow: none; background: var(--miao-send); color: var(--miao-send-icon); cursor: pointer;
 }
-.cm-editor .miao-inline-follow-input {
-  flex: 1; min-width: min(10em, 100%); height: 28px; padding: 0 8px; border-radius: 5px;
-  border: 1px solid var(--miao-border);
-  background: var(--miao-panel); color: var(--text-normal); font: inherit;
+.cm-editor .miao-inline-actions button:is(.miao-inline-send, .miao-inline-stop):hover:not(:disabled) {
+  color: var(--miao-send-icon); background: color-mix(in srgb, var(--miao-send) 84%, var(--background-primary));
 }
-.cm-editor .miao-inline-queue { display: grid; gap: 4px; margin: 4px 0; }
-.cm-editor .miao-queue-item > input.miao-inline-follow-input { min-width: 0; height: 24px; font-size: 12px; }
-.cm-editor .miao-inline-progress { margin: 4px 0 2px; }
+.cm-editor .miao-inline-block button:disabled { opacity: .45; cursor: default; }
+.cm-editor .miao-inline-queue:not(:empty) { margin-top: 10px; }
+.cm-editor .miao-inline-queue .miao-queue { margin: 0; padding: 0; }
+.cm-editor .miao-inline-progress { margin: 4px 0 0; }
 .cm-editor .miao-inline-progress .miao-work-toggle {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
-  height: auto; min-height: 22px; padding: 0; border: 0; border-radius: 0;
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; white-space: nowrap; vertical-align: top;
+  height: auto; min-height: 22px; padding: 0; border: 0; border-radius: 4px; box-shadow: none;
   background: transparent; color: var(--text-muted); font: inherit; cursor: pointer;
 }
-.cm-editor .miao-inline-progress .miao-work-toggle:hover { color: var(--text-normal); }
-.cm-editor .miao-inline-progress-label { color: var(--text-normal); font-weight: 550; }
-.cm-editor .miao-inline-progress-hint {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-faint); font-weight: 400;
-}
+.cm-editor .miao-inline-progress .miao-work-toggle:disabled { opacity: 1; cursor: default; }
+.cm-editor .miao-inline-progress .miao-work-toggle:disabled > svg { display: none; }
+.cm-editor .miao-inline-progress .miao-work-toggle > :not(.miao-inline-progress-hint) { flex: none; }
+.cm-editor .miao-inline-progress-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cm-editor .miao-inline-work-content {
-  margin-top: 6px;
-  /* Cap + internal scroll; running turns also ratchet min-height in JS so tool churn cannot shrink the note. */
-  max-height: 260px; overflow: auto; overscroll-behavior: contain; box-sizing: border-box;
+  margin-top: 6px; max-height: 260px; overflow: auto; overscroll-behavior: contain;
 }
 .cm-editor .miao-inline-live {
-  position: relative; margin: 6px 0 0; max-height: 200px; overflow: auto; padding: 8px 10px 28px;
-  white-space: pre-wrap; word-break: break-word; box-sizing: border-box;
-  background: var(--miao-surface);
-  border-radius: 6px; font: 13px/1.55 var(--font-text, var(--font-interface));
-  color: var(--text-normal);
+  position: relative; margin: 6px 0 0; color: var(--text-normal);
+  font: 14px/1.6 var(--font-text, var(--font-interface, system-ui));
 }
-.cm-editor .miao-inline-live-body { white-space: pre-wrap; word-break: break-word; }
-.cm-editor .miao-inline-copy {
-  position: absolute; right: 6px; bottom: 4px; height: 20px; padding: 0 6px;
+.cm-editor .miao-inline-live-body {
+  white-space: pre-wrap; max-height: 200px; overflow: auto; overscroll-behavior: contain; padding-right: 26px;
 }
+.cm-editor .miao-inline-live button.miao-inline-copy { position: absolute; right: 0; top: 0; width: 22px; height: 22px; padding: 0; }
 @media (hover: hover) and (pointer: fine) {
   .cm-editor .miao-inline-live:not(:hover, :focus-within) .miao-inline-copy { opacity: 0; pointer-events: none; }
 }
-.cm-editor .miao-inline-steps {
-  margin: 6px 0 0; max-height: 220px; overflow: auto; padding: 8px 10px;
-  white-space: pre-wrap; word-break: break-word;
-  background: var(--miao-surface);
-  border-radius: 6px; font: 12px/1.45 var(--font-monospace, ui-monospace, monospace);
-  color: var(--text-muted);
-}
-.cm-editor .miao-inline-steps.is-empty { font: 12px/1.45 var(--font-interface, system-ui); }
 .cm-editor .miao-inline-block .miao-tool-step > summary {
   display: flex; align-items: center; gap: 7px; list-style: none; cursor: pointer;
 }
+.cm-editor .miao-inline-block .miao-step-name { flex: 1; min-width: 0; max-width: none; }
 .cm-editor .miao-inline-block .miao-tool-step > summary::-webkit-details-marker { display: none; }
 .cm-editor .miao-inline-block .miao-step-detail pre {
   max-height: 180px; overflow: auto; overscroll-behavior: contain;
   user-select: text; white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.cm-editor .miao-inline-block button.miao-text-button:not(.miao-inline-runtime) {
-  height: 22px; padding: 0 6px; border: 0; border-radius: 5px;
-  background: transparent; color: var(--text-normal); font: inherit; cursor: pointer;
 }
 
 /* Agent collaborator presence — zero-width caret + floating nameplate (never shifts wrap). */
@@ -1027,8 +1031,9 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
   cursor: default; opacity: .85;
 }
 .cm-editor .miao-inline-conflict {
-  margin: 4px 0 6px; display: grid; gap: 6px;
+  margin: 6px 0; display: flex; flex-wrap: wrap; gap: 6px;
 }
+.cm-editor .miao-inline-conflict > :is(details, .miao-inline-status) { flex: 0 0 100%; min-width: 0; }
 .cm-editor .miao-inline-conflict-hunk > summary {
   cursor: pointer; font: 12px/1.4 var(--font-interface, system-ui); color: var(--text-muted);
 }

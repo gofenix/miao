@@ -1,5 +1,5 @@
-import { elapsedText } from "../ui/toolSummary";
-import type { LiveChatSegment, ToolStep } from "../core/types";
+import { elapsedText, toolSummary } from "../ui/toolSummary";
+import type { CommentEditRecord, LiveChatSegment, ToolStep } from "../core/types";
 import type { InlinePhase } from "../core/inlineAgent";
 
 export type InlineProgressState = {
@@ -12,6 +12,9 @@ export type InlineProgressState = {
   retrying?: boolean;
   /** Wall clock when the current send/turn began (not compose draft time). */
   turnStartedAt?: number;
+  durationMs?: number;
+  editRecord?: Pick<CommentEditRecord, "status" | "reverted">;
+  hasDraft?: boolean;
   error?: string;
 };
 
@@ -39,12 +42,16 @@ export function processLength(segments: LiveChatSegment[]): number {
   return 0;
 }
 
-export function statusLabel(state: Pick<InlineProgressState, "phase" | "retrying" | "liveText" | "segments">): string {
+export function statusLabel(state: Pick<InlineProgressState, "phase" | "retrying" | "liveText" | "segments" | "editRecord" | "hasDraft" | "error">): string {
   if (state.phase === "writing") return "写入中";
-  if (state.phase === "done") return "已写入";
+  if (state.phase === "done") {
+    if (state.editRecord?.reverted) return "已撤销";
+    if (state.editRecord?.status === "kept") return "已保留原文";
+    return state.editRecord?.status === "applied" ? "已写入" : "已完成";
+  }
   if (state.phase === "stopped") return "已停止";
   if (state.phase === "error") return "运行失败";
-  if (state.phase === "conflict") return "正文冲突";
+  if (state.phase === "conflict") return state.hasDraft && state.error ? "已保留草稿" : "正文冲突";
   if (state.phase !== "running") return "";
   if (state.retrying) return "重试中";
   const pending = latestPendingTool(state.segments);
@@ -53,27 +60,22 @@ export function statusLabel(state: Pick<InlineProgressState, "phase" | "retrying
   return "等待响应";
 }
 
-/** Latest in-flight tool name + target preferred; else last tool; else trailing stream text. */
-export function latestActivity(segments: LiveChatSegment[] | undefined, liveText: string): string {
-  const pending = latestPendingTool(segments);
-  if (pending) return pending.name + (pending.target ? " " + pending.target : "");
-  if (segments?.length) {
-    for (let i = segments.length - 1; i >= 0; i--) {
-      const seg = segments[i]!;
-      if (seg.type === "tools" && seg.steps.length) {
-        const step = seg.steps[seg.steps.length - 1]!;
-        return step.name + (step.target ? " " + step.target : "");
-      }
-      if ((seg.type === "thinking" || seg.type === "text") && seg.text.trim()) {
-        const line = seg.text.trim().split("\n").pop()!.trim();
-        return line.length > 120 ? line.slice(0, 120) + "…" : line;
-      }
+// The reply itself lives below the progress row. Never echo text or tool arguments here.
+export function latestActivity(segments: LiveChatSegment[] | undefined, finished = false): string {
+  if (!segments?.length) return "";
+  const pending = !finished && latestPendingTool(segments);
+  if (pending) {
+    switch (pending.name.toLowerCase()) {
+      case "bash": case "commandexecution": case "shell": return "运行命令";
+      case "read": case "read_file": return "读取文件";
+      case "grep": case "glob": case "find": case "websearch": return "搜索";
+      case "edit": case "write": case "multiedit": case "filechange": return "修改文件";
+      default: return "调用工具";
     }
   }
-  const prose = liveText.trim();
-  if (!prose) return "";
-  const line = prose.split("\n").pop()!.trim();
-  return line.length > 120 ? line.slice(0, 120) + "…" : line;
+  const steps = segments.flatMap(segment => segment.type === "tools" ? segment.steps : []);
+  const summary = toolSummary(steps, finished);
+  return /[a-z]/i.test(summary.label) ? "工具调用 " + steps.length + " 次" : summary.label;
 }
 
 function latestPendingTool(segments: LiveChatSegment[] | undefined): ToolStep | undefined {
@@ -159,11 +161,7 @@ function renderToolStep(step: ToolStep, finished: boolean, key: string, open: Se
   name.className = "miao-step-name";
   name.textContent = step.name + (step.target ? " " + step.target : "");
 
-  const inputPreview = document.createElement("span");
-  inputPreview.className = "miao-step-input";
-  inputPreview.textContent = step.input;
-
-  summary.append(status, name, inputPreview);
+  summary.append(status, name);
   if (step.durationMs != null) {
     const dur = document.createElement("small");
     dur.textContent = (step.durationMs / 1000).toFixed(1) + "s";
@@ -210,8 +208,7 @@ export const INLINE_LIVE_MAX_HEIGHT = 200;
 
 /**
  * While a turn is running, keep the progress pane from changing outer height
- * between stream patches. `mode: "reserve"` pins to maxPx immediately (tool
- * churn stays inside overflow); `mode: "ratchet"` only grows from measured.
+ * between stream patches. Grow only up to the measured content height.
  * Clear the lock when collapsed or the turn finishes so exit can settle.
  */
 export function ratchetMinHeight(prevLock: number, measured: number, maxPx: number): number {
@@ -223,8 +220,7 @@ export function ratchetMinHeight(prevLock: number, measured: number, maxPx: numb
 function applyHeightLock(
   el: HTMLElement | null | undefined,
   lock: boolean,
-  maxPx: number,
-  mode: "reserve" | "ratchet" = "ratchet"
+  maxPx: number
 ): void {
   if (!el) return;
   if (!lock) {
@@ -233,9 +229,7 @@ function applyHeightLock(
     return;
   }
   const prev = Number(el.dataset.miaoHeightLock || 0) || 0;
-  const measured = mode === "reserve"
-    ? maxPx
-    : Math.max(el.offsetHeight, Math.min(maxPx, el.scrollHeight));
+  const measured = Math.max(el.offsetHeight, Math.min(maxPx, el.scrollHeight));
   const next = ratchetMinHeight(prev, measured, maxPx);
   if (next > 0) {
     el.dataset.miaoHeightLock = String(next);
@@ -275,16 +269,10 @@ function renderWorkContent(segments: LiveChatSegment[], count: number, finished:
       content.append(prose);
     }
   }
-  if (!content.childElementCount) {
-    const empty = document.createElement("div");
-    empty.className = "miao-inline-steps is-empty";
-    empty.textContent = "暂无执行步骤，收到工具调用或输出后会按顺序显示在这里。";
-    content.append(empty);
-  }
   return content;
 }
 
-function replyProse(segments: LiveChatSegment[] | undefined, liveText: string): string {
+export function replyProse(segments: LiveChatSegment[] | undefined, liveText: string): string {
   if (segments?.length) {
     const count = processLength(segments);
     const parts: string[] = [];
@@ -312,7 +300,7 @@ function ensureToggleSkeleton(host: HTMLElement): HTMLButtonElement {
   elapsed.className = "miao-elapsed";
   const hint = document.createElement("span");
   hint.className = "miao-inline-progress-hint";
-  toggle.append(pulse, status, elapsed, hint, svg("chevron", 14));
+  toggle.append(pulse, status, hint, elapsed, svg("chevron", 14));
   host.prepend(toggle);
   return toggle;
 }
@@ -324,40 +312,48 @@ function ensureToggleSkeleton(host: HTMLElement): HTMLButtonElement {
 export function syncInlineProgress(host: HTMLElement, state: InlineProgressState, handlers: InlineProgressHandlers): void {
   host.className = "miao-inline-progress miao-work";
   const finished = state.phase !== "running" && state.phase !== "writing";
-  const label = statusLabel(state);
-  const activity = latestActivity(state.segments, state.liveText);
+  const statusText = statusLabel(state);
+  const count = processLength(state.segments ?? []);
+  const expanded = count > 0 && state.expanded;
+  const activity = expanded ? "" : latestActivity(state.segments, finished);
+  const label = statusText === "执行中" && activity ? "" : statusText;
+  const hintText = !label && activity ? "正在" + activity : activity;
   const open = openSteps.get(host) ?? new Set<string>();
   openSteps.set(host, open);
 
   const toggle = ensureToggleSkeleton(host);
-  toggle.setAttribute("aria-expanded", state.expanded ? "true" : "false");
-  toggle.title = state.expanded ? "收起工作过程" : "展开工作过程";
-  toggle.onclick = event => {
+  toggle.disabled = !count;
+  if (count) {
+    toggle.setAttribute("aria-expanded", String(expanded));
+    toggle.title = expanded ? "收起工作过程" : "展开工作过程";
+  } else {
+    toggle.removeAttribute("aria-expanded");
+    toggle.removeAttribute("title");
+  }
+  toggle.onclick = count ? event => {
     event.preventDefault();
     event.stopPropagation();
-    handlers.setExpanded(!state.expanded);
-  };
+    handlers.setExpanded(!expanded);
+  } : null;
 
   const pulse = toggle.querySelector(".miao-pulse") as HTMLElement | null;
   if (pulse) pulse.hidden = finished;
   const status = toggle.querySelector(".miao-inline-progress-label") as HTMLElement;
   if (status.textContent !== label) status.textContent = label;
+  status.hidden = !label;
 
   const elapsed = toggle.querySelector(".miao-elapsed") as HTMLElement;
   const activeClock = state.phase === "running" || state.phase === "writing";
   // Restart the 1 Hz ticker only when the turn clock or active bit changes.
-  const clockKey = activeClock ? String(state.turnStartedAt ?? "") : "";
+  const clockKey = [state.turnStartedAt, activeClock ? "running" : "finished", state.durationMs].join(":");
   if (host.dataset.miaoClock !== clockKey) {
     host.dataset.miaoClock = clockKey;
     ensureElapsed(host, elapsed, state.turnStartedAt, activeClock);
-  } else if (!activeClock) {
-    elapsed.textContent = state.turnStartedAt != null
-      ? elapsedText(Date.now() - state.turnStartedAt)
-      : "";
+    if (finished && (state.durationMs != null || state.turnStartedAt != null))
+      elapsed.textContent = elapsedText(state.durationMs ?? Date.now() - state.turnStartedAt!);
   }
 
   const hint = toggle.querySelector(".miao-inline-progress-hint") as HTMLElement;
-  const hintText = !state.expanded ? activity : "";
   if (hint.textContent !== hintText) {
     hint.textContent = hintText;
     hint.title = hintText;
@@ -365,13 +361,13 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
   hint.hidden = !hintText;
 
   // Running+expanded: keep outer height stable so stream tool churn cannot shove the note.
-  const lockHeight = state.expanded && (state.phase === "running" || state.phase === "writing");
+  const lockHeight = expanded && (state.phase === "running" || state.phase === "writing");
 
   let content = host.querySelector(".miao-inline-work-content") as HTMLElement | null;
-  if (state.expanded) {
+  if (expanded) {
     const sig = state.segmentSig + "|" + (finished ? "1" : "0");
     if (!content) {
-      content = renderWorkContent(state.segments ?? [], processLength(state.segments ?? []), finished, open, handlers.report);
+      content = renderWorkContent(state.segments ?? [], count, finished, open, handlers.report);
       content.dataset.miaoProgressSig = sig;
       toggle.after(content);
     } else if (content.dataset.miaoProgressSig !== sig) {
@@ -382,7 +378,7 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
         // Keep the user's selection — defer structural rebuild until they clear it.
         content.dataset.miaoProgressPending = sig;
       } else {
-        const next = renderWorkContent(state.segments ?? [], processLength(state.segments ?? []), finished, open, handlers.report);
+        const next = renderWorkContent(state.segments ?? [], count, finished, open, handlers.report);
         next.dataset.miaoProgressSig = sig;
         transferHeightLock(content, next);
         content.replaceWith(next);
@@ -390,15 +386,15 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
         content = next;
       }
     }
-    // Reserve the CSS max box up front — measuring after first paint is too late
-    // when the stream immediately replaces a fat tool list with a thin one.
-    applyHeightLock(content, lockHeight, INLINE_WORK_MAX_HEIGHT, "reserve");
+    applyHeightLock(content, lockHeight, INLINE_WORK_MAX_HEIGHT);
   } else {
     content?.remove();
     content = null;
   }
 
-  const prose = replyProse(state.segments, state.liveText);
+  // Before a tool finishes, the live prose may already be in the expanded timeline.
+  const prose = expanded && count === state.segments?.length && state.segments.some(item => item.type === "text")
+    ? "" : replyProse(state.segments, state.liveText);
   let live = host.querySelector(".miao-inline-live") as HTMLElement | null;
   if (prose) {
     if (!live) {
@@ -409,7 +405,9 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       const copy = document.createElement("button");
       copy.type = "button";
       copy.className = "miao-text-button miao-inline-copy";
-      copy.textContent = "复制";
+      copy.setAttribute("aria-label", "复制回复");
+      copy.title = "复制回复";
+      copy.append(svg("copy", 14));
       live.append(body, copy);
       (content ?? toggle).after(live);
     }
@@ -422,7 +420,7 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       void copyText(prose, handlers.report);
     };
     // Live prose is usually short; ratchet avoids a tall empty box.
-    applyHeightLock(live, lockHeight, INLINE_LIVE_MAX_HEIGHT, "ratchet");
+    applyHeightLock(live, lockHeight, INLINE_LIVE_MAX_HEIGHT);
   } else {
     live?.remove();
   }

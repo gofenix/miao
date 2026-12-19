@@ -244,7 +244,7 @@ export default class MiaoObsidian extends Plugin {
         const after = notice.edit.appliedText ?? before;
         const session = this.inline.sessions.get(notice.sessionId);
         void this.recordHistory(notice.notePath, "slash", {
-          engine: session?.runtime.agent ?? "pi",
+          engine: session?.messages.at(-1)?.agent ?? session?.runtime.agent ?? "pi",
           prompt: session?.prompt ?? "",
           before, after, title: notice.edit.title,
           location: session ? { from: session.range.from, to: session.range.to, target: "body" } : undefined
@@ -709,7 +709,7 @@ export default class MiaoObsidian extends Plugin {
     if (this.disposed) return;
     const { sessionId, notePath, edit, changed } = notice;
     const session = this.inline?.sessions.get(sessionId);
-    const agent = session?.runtime.agent ?? "pi";
+    const agent = session?.messages.at(-1)?.agent ?? session?.runtime.agent ?? "pi";
     const author = AGENT_LABELS[agent];
     const ranges = changed?.length ? changed : [];
     const appliedId = "slash:" + sessionId;
@@ -736,11 +736,11 @@ export default class MiaoObsidian extends Plugin {
         },
         undo: canUndoEdit(edit) ? () => {
           this.applied.remove(appliedId);
-          return this.inline?.undo(sessionId).catch(this.report);
+          return this.inline?.undo(sessionId, edit).catch(this.report);
         } : undefined,
         continueAdjust: () => {
           this.applied.remove(appliedId);
-          this.inline?.resumeCompose(sessionId);
+          if (session?.editRecord === edit) this.inline?.resumeCompose(sessionId);
           focusInlineCompose(sessionId);
         }
       }
@@ -751,7 +751,7 @@ export default class MiaoObsidian extends Plugin {
       source: "slash",
       notePath,
       ranges,
-      startedAt: session?.startedAt ?? Date.now()
+      startedAt: session?.turnStartedAt ?? session?.startedAt ?? Date.now()
     });
   }
   private showCommentEdit(id: string, messageId: string): void {

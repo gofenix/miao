@@ -124,7 +124,8 @@ describe("inline conflict resolvePrefer", () => {
     expect(session.prompt).toBe("make one loud");
     inline.resumeCompose(session.id);
     expect(session.phase).toBe("compose");
-    expect(session.prompt).toBe("make one loud");
+    expect(session.prompt).toBe("");
+    expect(session.messages[0]?.text).toBe("make one loud");
 
     const execute2: DocExecutor = async ({ onLive }) => {
       onLive({ text: "ok", segments: [] });
@@ -343,6 +344,7 @@ describe("inline conflict resolvePrefer", () => {
     expect(queued.text).toBe("纠正：只要 A-fixed");
     expect(inline.queuedAction(session.id, queued.id)).toBeUndefined();
     await inline.resolveConflict(session.id, "keep");
+    expect(session.error).toBeUndefined();
     await inline.promoteQueued(session.id, queued.id);
     await vi.waitFor(() => expect(session.phase).toBe("done"), { interval: 1 });
     expect(notes.doc).toBe("A-fixed\n");
@@ -505,5 +507,124 @@ it("keeps inline steering, one-shot mentions, queued turns and later selector ch
     await first;
     expect(seen).toEqual([pi, { ...pi, thinking: "high" }, claude]);
     expect(inline.sessions.get(id)?.runtime).toEqual({ ...pi, model: "later", thinking: "high" });
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it("keeps an unsent follow-up across streaming, a queued write, and a model change after an answer", async () => {
+  const notes = memoryNotes("A");
+  const board = new PresenceBoard();
+  const calls: Parameters<DocExecutor>[0][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const inline = new InlineAgent(notes, async job => {
+    calls.push(job);
+    if (calls.length === 1) await gate;
+    return { status: "done", text: "reply", segments: [], proposed: "B", sessionId: "native" };
+  }, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+  try {
+    const session = inline.openCompose("n.md", 0);
+    const { id } = session;
+    const first = inline.send(id, "write");
+    const paint = vi.fn();
+    inline.subscribe(paint);
+    inline.updateCompose(id, "a");
+    inline.updateCompose(id, "ask");
+    expect(paint).not.toHaveBeenCalled();
+    expect(session.prompt).toBe("write");
+    await inline.send(id, "ask", undefined, true);
+    expect(session.inputDraft).toBeUndefined();
+    inline.updateCompose(id, "another");
+    release();
+    await first;
+    expect(session.messages[1]?.editRecord?.status).toBe("applied");
+    expect(session.editRecord).toBeUndefined();
+    expect(session.quiet).toBeFalsy();
+    expect(session.prompt).toBe("ask");
+    expect(inline.openCompose("n.md", 0)).toBe(session);
+    expect(session.inputDraft).toBe("another");
+    inline.setRuntime(id, { model: "next" });
+    await inline.send(id, "another");
+    expect(calls[2]?.request).toMatchObject({ sessionId: "native", prompt: "another", runtime: { model: "next" } });
+    expect(session.inputDraft).toBeUndefined();
+    expect(session.messages).toHaveLength(6);
+    await inline.undo(id, session.messages[1]?.editRecord);
+    expect(notes.doc).toBe("A");
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it.each(["ack", "edited", "failed"] as const)("waits for direct steering and protects newer inputs (%s)", async outcome => {
+  const board = new PresenceBoard();
+  let finish!: () => void, ack!: () => void, ready!: () => void;
+  const started = new Promise<void>(resolve => { ready = resolve; });
+  const turn = new Promise<void>(resolve => { finish = resolve; });
+  const receipt = new Promise<void>(resolve => { ack = resolve; });
+  const deliver = vi.fn(async () => {
+    await receipt;
+    if (outcome === "failed") throw new Error("rejected");
+  });
+  const inline = new InlineAgent(memoryNotes("A"), async ({ request }) => {
+    request.steering!.send = deliver;
+    ready();
+    await turn;
+    return { status: "done", text: "reply", segments: [], sessionId: "pi-id" };
+  }, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+  try {
+    const session = inline.openCompose("n.md", 0);
+    const { id } = session;
+    const pending = inline.send(id, "ask");
+    await started;
+    inline.updateCompose(id, "extra");
+    const sending = inline.steer(id, "extra");
+    await expect(inline.steer(id, "extra")).rejects.toThrow();
+    await expect(inline.send(id, "extra", undefined, true)).rejects.toThrow();
+    if (outcome === "edited") {
+      inline.updateCompose(id, "other");
+      inline.updateCompose(id, "extra");
+    }
+    finish();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(session.phase).toBe("running");
+    ack();
+    if (outcome === "failed") await expect(sending).rejects.toThrow("rejected");
+    else await sending;
+    await pending;
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(session.inputDraft).toBe(outcome === "ack" ? undefined : "extra");
+    expect(session.runtimeSessions?.pi?.count).toBe(outcome === "failed" ? 2 : 3);
+    expect(session.messages.at(-1)?.role).toBe("assistant");
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it("does not hide a write with a follow-up, or drop a conflict on reopen or retry", async () => {
+  const board = new PresenceBoard();
+  const inline = new InlineAgent(memoryNotes("A"), async ({ request }) => ({
+    status: request.prompt === "write" ? "done" : "stopped", text: "", segments: [],
+    proposed: request.prompt === "write" ? "B" : "C"
+  }), board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+  try {
+    const session = inline.openCompose("n.md", 0);
+    const { id } = session;
+    const first = inline.send(id, "write");
+    inline.updateCompose(id, "change again");
+    await first;
+    expect(session.quiet).toBeFalsy();
+    inline.resumeCompose(id);
+    expect(session.prompt).toBe("change again");
+    expect(session.turnStartedAt).toBeUndefined();
+    const second = inline.send(id, session.prompt);
+    await inline.send(id, "later", undefined, true);
+    inline.updateCompose(id, "unsent");
+    await second;
+    expect(inline.openCompose("n.md", 0)).toBe(session);
+    inline.resumeCompose(id);
+    await expect(inline.send(id, "unsent")).rejects.toThrow("确认");
+    expect(session.phase).toBe("conflict");
+    expect(session.inputDraft).toBe("unsent");
+    expect(session.draft?.proposed).toBe("C");
+    expect(inline.queueOf(id)[0]?.text).toBe("later");
+    await inline.resolveConflict(id, "overwrite");
+    expect(session.error).toBeUndefined();
+    expect(session.quiet).toBeFalsy();
+    expect(session.inputDraft).toBe("unsent");
   } finally { inline.dispose(); board.dispose(); }
 });

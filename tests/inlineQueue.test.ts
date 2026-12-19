@@ -4,10 +4,15 @@ import { expect, it, vi } from "vitest";
 import { InlineAgent } from "../src/core/inlineAgent";
 import { PresenceBoard } from "../src/core/presence";
 import type { DocJob, DocResult } from "../src/core/comments";
-import { inlineAiEditorExtension } from "../src/editor/inlineAiExtension";
+import { focusInlineCompose, inlineAiEditorExtension } from "../src/editor/inlineAiExtension";
 
 const key = (input: HTMLElement, key: string, options: KeyboardEventInit = {}) =>
   input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+
+function type(input: HTMLTextAreaElement, value: string) {
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
 
 it("edits in place during streaming, steers, and keeps queued items accessible after stopping", async () => {
   const board = new PresenceBoard(), report = vi.fn(), steer = vi.fn(async (_: string) => {});
@@ -23,15 +28,22 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
   );
   const view = new EditorView({ doc: "text", parent: document.body,
     extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report })] });
-  const input = (selector: string) => view.dom.querySelector<HTMLInputElement>(selector)!;
+  const input = (selector: string) => view.dom.querySelector<HTMLTextAreaElement>(selector)!;
   const button = (selector: string) => view.dom.querySelector<HTMLButtonElement>(selector)!;
   const session = inline.openCompose("n.md", 0);
   const texts = () => inline.queueOf(session.id).map(item => item.text);
   try {
-    const running = inline.send(session.id, "start");
-    await vi.waitFor(() => expect(input(".miao-inline-follow-input")).toBeTruthy());
-    const follow = input(".miao-inline-follow-input");
-    follow.value = "one";
+    await vi.waitFor(() => expect(input(".miao-inline-input")).toBeTruthy());
+    const follow = input(".miao-inline-input");
+    type(follow, "start");
+    key(follow, "Enter", { shiftKey: true });
+    expect(execute).not.toHaveBeenCalled();
+    key(follow, "Enter");
+    await vi.waitFor(() => expect(button(".miao-inline-stop")).toBeTruthy());
+    expect(button(".miao-inline-cancel").disabled).toBe(true);
+    expect(input(".miao-inline-input")).toBe(follow);
+    expect(follow.value).toBe("");
+    type(follow, "one");
     key(follow, "Enter", { isComposing: true });
     expect(texts()).toEqual([]);
     key(follow, "Enter");
@@ -39,24 +51,24 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     key(follow, "Enter", { ctrlKey: true });
     await vi.waitFor(() => expect(texts()).toEqual([]));
     expect(steer).toHaveBeenCalledWith("one");
-    follow.value = "front";
+    type(follow, "front");
     key(follow, "Enter");
     inline.setRuntime(session.id, { agent: "agy" });
     for (const text of ["queued-a", "queued-b", "two"]) {
-      follow.value = text;
-      follow.dispatchEvent(new Event("input"));
+      type(follow, text);
       key(follow, "Enter", { metaKey: true });
     }
     expect(texts()).toEqual(["front", "queued-a", "queued-b", "two"]);
     await vi.waitFor(() => expect(view.dom.querySelectorAll(".miao-queue-item")).toHaveLength(2));
     expect(button(".miao-queue-send").title).toBe("立即补充到当前轮");
-    follow.value = "pending";
+    type(follow, "pending");
     follow.setSelectionRange(0, 0);
     key(follow, "ArrowUp", { altKey: true });
-    await vi.waitFor(() => expect(input(".miao-queue input")).toBeTruthy());
-    const editing = input(".miao-queue input");
+    await vi.waitFor(() => expect(button(".miao-inline-edit-save")).toBeTruthy());
+    const editing = input(".miao-inline-input");
+    expect(editing).toBe(follow);
     expect(editing.value).toBe("two");
-    editing.value = "changed";
+    type(editing, "changed");
     editing.setSelectionRange(1, 1);
     live({ text: "new", segments: [{ type: "text", text: "new" }] });
     await new Promise(resolve => setTimeout(resolve, 80));
@@ -66,7 +78,7 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     expect(texts()).toEqual(["front", "queued-a", "queued-b", "two"]);
     key(editing, "Enter");
     expect(texts()).toEqual(["front", "queued-a", "queued-b", "changed"]);
-    await vi.waitFor(() => expect(input(".miao-queue input")).toBeNull());
+    await vi.waitFor(() => expect(follow.value).toBe("pending"));
     for (const text of ["queued-a", "queued-b"]) {
       await vi.waitFor(() => expect(view.dom.querySelectorAll(".miao-queue-item")[1]?.textContent).toContain(text));
       expect(view.dom.querySelectorAll<HTMLButtonElement>(".miao-queue-send")[1]?.disabled).toBe(true);
@@ -75,27 +87,26 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     inline.setRuntime(session.id, { agent: "pi" });
     await vi.waitFor(() => expect(view.dom.querySelectorAll(".miao-queue-item")[1]?.textContent).toContain("changed"));
     button('[aria-label="编辑待发送消息"]').click();
-    await vi.waitFor(() => expect(input(".miao-queue input")).toBeTruthy());
-    input(".miao-queue input").value = "discard";
-    key(input(".miao-queue input"), "Escape");
-    await vi.waitFor(() => expect(input(".miao-queue input")).toBeNull());
+    await vi.waitFor(() => expect(button(".miao-inline-edit-save")).toBeTruthy());
+    type(follow, "discard");
+    key(follow, "Escape");
+    await vi.waitFor(() => expect(follow.value).toBe("pending"));
     key(follow, "Enter", { metaKey: true, shiftKey: true });
     await vi.waitFor(() => expect(texts()).toEqual(["changed"]));
     expect(follow.value).toBe("pending");
-    follow.dispatchEvent(new Event("input"));
+
     key(follow, "Enter", { metaKey: true });
     await vi.waitFor(() => expect(follow.value).toBe(""));
     expect(steer.mock.calls).toEqual([["one"], ["front"], ["pending"]]);
-    key(follow, "Enter", { ctrlKey: true });
-    expect(texts()).toEqual(["changed"]);
+    await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-asked")?.textContent).toContain("pending"));
     inline.stop(session.id);
-    await running;
+    expect(input(".miao-inline-input")).toBe(follow);
     await vi.waitFor(() => expect(button(".miao-queue-send").title).toBe("立即发送"));
     session.draft = { base: "a", current: "b", proposed: "c" };
-    inline.updateCompose(session.id, "retry");
+    inline.setExpanded(session.id, true);
     await vi.waitFor(() => expect(button(".miao-queue-send").disabled).toBe(true));
     delete session.draft;
-    inline.updateCompose(session.id, "");
+    inline.setExpanded(session.id, false);
     await vi.waitFor(() => expect(button(".miao-queue-send").disabled).toBe(false));
     button(".miao-queue-send").click();
     await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
@@ -108,4 +119,119 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     inline.dispose();
     board.dispose();
   }
+});
+
+function mountInline() {
+  const board = new PresenceBoard(), report = vi.fn();
+  let note = "text";
+  let finish!: (result: DocResult) => void;
+  const execute = vi.fn((_job: DocJob) => new Promise<DocResult>(resolve => { finish = resolve; }));
+  const inline = new InlineAgent({
+    read: async () => note, update: async (_, change) => { note = change(note); },
+    readTitle: async () => "n", renameTitle: vi.fn()
+  }, execute, board, report, () => ({ agent: "pi", model: "", thinking: "" }), undefined, () => ["pi"]);
+  const mount = () => new EditorView({ doc: note, parent: document.body,
+    extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report })] });
+  let view = mount();
+  const session = inline.openCompose("n.md", 0);
+  const find = <T extends HTMLElement = HTMLButtonElement>(selector: string) => view.dom.querySelector<T>(selector)!;
+  return {
+    inline, session, execute, report, find, input: () => find<HTMLTextAreaElement>(".miao-inline-input"),
+    finish: (result: DocResult) => finish(result), note: () => note,
+    remount: () => { view.destroy(); view.dom.remove(); view = mount(); },
+    dispose: () => { view.destroy(); view.dom.remove(); inline.dispose(); board.dispose(); }
+  };
+}
+
+it("retains unsent text and a stale queue edit across remounts and automatic dispatch, and lazily shows previous answers", async () => {
+  const app = mountInline();
+  const { inline, session, execute, find, input, finish } = app;
+  try {
+    await vi.waitFor(() => expect(input()).toBeTruthy());
+    expect(document.activeElement).not.toBe(input());
+    focusInlineCompose(session.id);
+    expect(document.activeElement).toBe(input());
+    type(input(), "first");
+    key(input(), "Enter");
+    await vi.waitFor(() => expect(find(".miao-inline-stop")).toBeTruthy());
+    type(input(), "second");
+    key(input(), "Enter");
+    await vi.waitFor(() => expect(find(".miao-queue-item")).toBeTruthy());
+    type(input(), "original draft");
+    find('[aria-label="编辑待发送消息"]').click();
+    await vi.waitFor(() => expect(input().value).toBe("second"));
+    type(input(), "edited while running");
+    app.remount();
+    await vi.waitFor(() => expect(input()?.value).toBe("edited while running"));
+    expect(document.activeElement).not.toBe(input());
+    finish({ status: "done", text: "first answer", segments: [
+      { type: "thinking", text: "internal" }, { type: "text", text: "first answer" }
+    ] });
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(find(".miao-inline-edit-save")?.disabled).toBe(true));
+    expect(input().value).toBe("edited while running");
+    key(input(), "Enter");
+    expect(inline.queueOf(session.id)).toHaveLength(0);
+    key(input(), "Escape");
+    await vi.waitFor(() => expect(input().value).toBe("original draft"));
+    const history = find<HTMLDetailsElement>(".miao-inline-history");
+    expect(history.open).toBe(false);
+    expect(find(".miao-inline-history-content")).toBeNull();
+    history.open = true;
+    history.dispatchEvent(new Event("toggle"));
+    await vi.waitFor(() => expect(history.textContent).toContain("first answer"));
+    expect(history.textContent).not.toContain("internal");
+    expect(history.textContent).not.toContain("second");
+    const entry = find(".miao-inline-history-entry");
+    const area = input();
+    finish({ status: "done", text: "second answer", segments: [] });
+    await vi.waitFor(() => expect(find(".miao-inline-live-body")?.textContent).toBe("second answer"));
+    expect(find(".miao-inline-block").textContent).not.toContain("已写入");
+    expect(find(".miao-inline-history-entry")).toBe(entry);
+    expect(input()).toBe(area);
+    expect(input().value).toBe("original draft");
+    focusInlineCompose(inline.openCompose("n.md", 0).id);
+    expect(document.activeElement).toBe(area);
+    expect(app.report).not.toHaveBeenCalled();
+  } finally { app.dispose(); }
+});
+
+it("preserves rejected input, keeps a pending conflict read-only and offers undo only after a real write", async () => {
+  const app = mountInline();
+  const { input, find, execute, finish } = app;
+  try {
+    await vi.waitFor(() => expect(input()).toBeTruthy());
+    const area = input();
+    type(area, "@Codex disabled");
+    key(area, "Enter");
+    await vi.waitFor(() => expect(app.report).toHaveBeenCalledTimes(1));
+    expect(area.value).toBe("@Codex disabled");
+    type(area, "change");
+    key(area, "Enter");
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+    type(area, "next");
+    finish({ status: "stopped", text: "partial", proposed: "another", segments: [] });
+    await vi.waitFor(() => expect(find(".miao-inline-keep")).toBeTruthy());
+    expect(input()).toBe(area);
+    expect(area.readOnly).toBe(true);
+    expect(find(".miao-inline-cancel").disabled).toBe(true);
+    expect(find(".miao-inline-send").disabled).toBe(true);
+    key(area, "Enter");
+    expect(execute).toHaveBeenCalledTimes(1);
+    find(".miao-inline-keep").click();
+    await vi.waitFor(() => expect(area.readOnly).toBe(false));
+    expect(find(".miao-inline-undo")).toBeNull();
+    expect(area.value).toBe("next");
+    key(area, "Enter");
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+    type(area, "still drafting");
+    finish({ status: "done", text: "written", proposed: "changed", segments: [] });
+    await vi.waitFor(() => expect(find(".miao-inline-undo")).toBeTruthy());
+    expect(app.note()).toBe("changed");
+    expect(area.value).toBe("still drafting");
+    find(".miao-inline-undo").click();
+    await vi.waitFor(() => expect(find(".miao-inline-undo")).toBeNull());
+    expect(app.note()).toBe("text");
+    expect(input()).toBe(area);
+  } finally { app.dispose(); }
 });
