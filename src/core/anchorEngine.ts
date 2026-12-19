@@ -2,12 +2,31 @@ import { editsWithOffsets } from "./lineDiff";
 import type { AnchorStatus, AnchorTarget, Range, TextAnchor } from "./types";
 const CONTEXT = 64;
 export type ResolvedAnchor = { status: AnchorStatus; range?: Range };
+export function documentAnchor(): TextAnchor {
+  return { quote: "", prefix: "", suffix: "", offsetHint: 0, status: "anchored", target: "document" };
+}
 export function makeAnchor(text: string, { from, to }: Range, target?: AnchorTarget): TextAnchor | undefined {
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to > text.length || from >= to) return;
   const boundary = (i: number) => /[\uDC00-\uDFFF]/.test(text.charAt(i));
   if (boundary(from) || boundary(to)) return;
   return { ...(target ? { target } : {}), quote: text.slice(from, to), prefix: Array.from(text.slice(Math.max(0, from - CONTEXT * 2), from)).slice(-CONTEXT).join(""),
     suffix: Array.from(text.slice(to, to + CONTEXT * 2)).slice(0, CONTEXT).join(""), offsetHint: from, status: "anchored" };
+}
+
+/**
+ * Zero-width slash / caret insertion: empty quote with nearby prefix/suffix so
+ * scratch context.json resolves to a concrete point instead of orphaned EOF drift.
+ */
+export function insertionAnchor(text: string, at: number, target: AnchorTarget = "body"): TextAnchor {
+  const pos = Math.min(Math.max(0, Math.floor(at)), Math.max(0, text.length));
+  return {
+    ...(target ? { target } : {}),
+    quote: "",
+    prefix: Array.from(text.slice(Math.max(0, pos - CONTEXT * 2), pos)).slice(-CONTEXT).join(""),
+    suffix: Array.from(text.slice(pos, pos + CONTEXT * 2)).slice(0, CONTEXT).join(""),
+    offsetHint: pos,
+    status: "anchored"
+  };
 }
 
 type PlainProjection = { text: string; offsets: number[]; ends: number[] };
@@ -104,9 +123,22 @@ export function makeAnchorFromPlainSelection(markdown: string, quote: string, pr
   return exact && makeAnchor(markdown, exact);
 }
 export function resolveAnchor(anchor: TextAnchor, text: string): ResolvedAnchor {
+  if (anchor.target === "document") return { status: "anchored" };
   const preferred = anchor.updatedQuote ? [anchor.updatedQuote, anchor.quote] : [anchor.quote];
   for (const quote of preferred) {
-    if (!quote) continue;
+    if (!quote) {
+      // Empty quote = zero-width insertion (slash / EOF / blank line). Prefer a
+      // prefix+suffix-validated caret; fall back to a clamped offsetHint so
+      // context.json never reports orphaned for a legitimate insert point.
+      const hint = Math.min(Math.max(0, anchor.offsetHint), text.length);
+      const prefixOk = !anchor.prefix || text.slice(Math.max(0, hint - anchor.prefix.length), hint) === anchor.prefix
+        || text.endsWith(anchor.prefix, hint);
+      const suffixOk = !anchor.suffix || text.startsWith(anchor.suffix, hint);
+      if (prefixOk && suffixOk) return { status: "anchored", range: { from: hint, to: hint } };
+      // Soft recover: still expose the hint so agents edit at the caret, not doc start.
+      if (Number.isFinite(anchor.offsetHint)) return { status: "anchored", range: { from: hint, to: hint } };
+      continue;
+    }
     let best: { from: number; score: number; distance: number } | undefined;
     let tied = false;
     for (let from = text.indexOf(quote); from >= 0; from = text.indexOf(quote, from + 1)) {

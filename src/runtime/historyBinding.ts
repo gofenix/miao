@@ -1,0 +1,126 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { agentLocationJson, type AgentLocation } from "../core/agentLocation";
+import { resolveNodeCommand } from "./nodeBinary";
+
+export type HistoryBinding = {
+  location: AgentLocation;
+  locationFile: string;
+  mcpConfigFile: string;
+  piExtension: string;
+  /** Only MIAO_* keys — merge onto found.env so CLI PATH is never replaced by lean GUI PATH. */
+  env: NodeJS.ProcessEnv;
+  root: string;
+  /** Absolute vault body when `location.files.body` is a controlled staging copy. */
+  liveBody?: string;
+  /** Body text at bind time (staging snapshot). */
+  snapshot: string;
+  nodeCommand: string;
+  dispose(): Promise<void>;
+};
+
+export type PrepareHistoryOptions = {
+  /**
+   * When set, copy this live vault path into a controlled staging body.
+   * Restore tools write only the staging file; the plugin applies via three-way merge.
+   */
+  liveBody?: string;
+};
+
+export type McpServerOptions = {
+  liveBody?: string;
+  /** Absolute path to location.json — Codex strips process env; pass via mcp env + --location. */
+  locationFile?: string;
+};
+
+export function mcpServerConfig(location: AgentLocation, nodeCommand: string, options?: string | McpServerOptions) {
+  // Legacy callers passed liveBody as the third positional string.
+  const opts: McpServerOptions = typeof options === "string" ? { liveBody: options } : (options ?? {});
+  const args = [
+    location.tools.history,
+    "mcp",
+    "--root", location.historyRoot,
+    "--note", location.note,
+    "--body", path.resolve(location.files.body)
+  ];
+  if (opts.liveBody) args.push("--live", path.resolve(opts.liveBody));
+  if (opts.locationFile) args.push("--location", path.resolve(opts.locationFile));
+  const locationFile = opts.locationFile ? path.resolve(opts.locationFile) : undefined;
+  return {
+    command: nodeCommand,
+    args,
+    // Literal env overlay survives Codex's MCP env whitelist filter (process MIAO_* is dropped).
+    ...(locationFile ? { env: { MIAO_LOCATION: locationFile } } : {})
+  };
+}
+
+export function mcpConfigDocument(location: AgentLocation, nodeCommand: string, options?: string | McpServerOptions) {
+  return {
+    mcpServers: {
+      "miao-history": mcpServerConfig(location, nodeCommand, options)
+    }
+  };
+}
+
+/** Prepare ephemeral location + MCP config files for one turn (no global config writes). */
+export async function prepareHistoryBinding(
+  location: AgentLocation,
+  piExtensionPath: string,
+  baseEnv?: NodeJS.ProcessEnv,
+  options?: PrepareHistoryOptions
+): Promise<HistoryBinding> {
+  // Resolve node before allocating temp dirs — fail closed if Electron has no system node.
+  const nodeCommand = await resolveNodeCommand(baseEnv ?? process.env);
+  const root = await mkdtemp(path.join(os.tmpdir(), "miao-obsidian-tools-"));
+  const dispose = async () => {
+    await rm(root, { recursive: true, force: true });
+  };
+  try {
+    const liveBody = options?.liveBody ? path.resolve(options.liveBody) : undefined;
+    let bodyPath = path.resolve(location.files.body);
+    let snapshot = "";
+    if (liveBody) {
+      snapshot = await readFile(liveBody, "utf8");
+      bodyPath = path.join(root, "body.md");
+      await writeFile(bodyPath, snapshot);
+    } else {
+      try { snapshot = await readFile(bodyPath, "utf8"); }
+      catch { snapshot = ""; }
+    }
+    const bound: AgentLocation = {
+      ...location,
+      files: { ...location.files, body: bodyPath }
+    };
+    const locationFile = path.join(root, "location.json");
+    const mcpConfigFile = path.join(root, "mcp.json");
+    await Promise.all([
+      writeFile(locationFile, agentLocationJson(bound)),
+      writeFile(mcpConfigFile, JSON.stringify(mcpConfigDocument(bound, nodeCommand, { liveBody, locationFile }), null, 2))
+    ]);
+    // Only MIAO_* — do not prepend plugin dir to PATH, do not clobber found.env.PATH.
+    const env: NodeJS.ProcessEnv = {
+      MIAO_LOCATION: locationFile,
+      MIAO_HISTORY_CLI: bound.tools.history,
+      MIAO_HISTORY_ROOT: bound.historyRoot,
+      MIAO_NOTE: bound.note,
+      MIAO_BODY: bodyPath,
+      ...(liveBody ? { MIAO_LIVE_BODY: liveBody } : {})
+    };
+    return {
+      location: bound,
+      locationFile,
+      mcpConfigFile,
+      piExtension: piExtensionPath,
+      env,
+      root,
+      liveBody,
+      snapshot,
+      nodeCommand,
+      dispose
+    };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}

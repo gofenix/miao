@@ -26,25 +26,23 @@ it("prepares an isolated note snapshot and attachment copies, then removes the w
       expect(await readFile(path.join(cwd, "title.txt"), "utf8")).toBe("Original");
       const context = JSON.parse(await readFile(path.join(cwd, "context.json"), "utf8"));
       expect(context).toMatchObject({
-        note: { path: "original.md", title: "Original" }, titleFile: "title.txt", anchor: { quote: "select me", target: "body" },
-        resolved: { range: { from: 7, to: 16 } }, messages: [
-          { attachments: [{ path: "old.png" }] },
-          { attachments: [{ path: "new.png" }] }
-        ]
+        note: "original.md",
+        files: { body: "target.md", title: "title.txt", source: "before.md" },
+        anchor: { from: 7, to: 16, target: "body" }
       });
+      expect(context).not.toHaveProperty("messages");
+      expect(request.prompt).toBe("@Pi edit");
+      expect(request.instructions).toBeUndefined();
       expect((await readdir(cwd)).sort()).toEqual(["before.md", "context.json", "new.png", "old.png", "target.md", "title.txt"]);
       expect(request.images).toEqual([path.join(cwd, "new.png")]);
-      expect(request.instructions).toContain("Do not fake the title with a # heading in target.md.");
-      expect(request.instructions).toContain("Never mention internal scratch filenames (before.md, target.md, title.txt, context.json) or the scratch directory in your user-facing reply.");
-      expect(request.instructions).toContain("Refer naturally to the note’s body and title in the user’s language.");
       await writeFile(path.join(cwd, "target.md"), base.replace("select me", "a better line"));
       observer.session("pi-session");
       observer.event({ type: "text", delta: "updated" });
     }, relative => path.join(root, path.basename(relative)));
     expect(await run({
       note: { path: "original.md", title: "Original" }, base, thread: { id: "thread", anchor,
-        messages: [message("user", "old image", [old]), message("user", "@Pi edit", [image])] },
-      request: { prompt: "@Pi edit", instructions: "", signal: new AbortController().signal, images: [image.path] }, onLive: vi.fn()
+        messages: [{ ...message("user", "old image", [old]), segments: [{ type: "thinking", text: "trace" }] }, message("user", "@Pi edit", [image])] },
+      request: { prompt: "@Pi edit", signal: new AbortController().signal, images: [image.path] }, onLive: vi.fn()
     })).toMatchObject({ status: "done", proposed: "before\na better line\nafter\n", sessionId: "pi-session", text: "updated" });
     await expect(readdir(scratch)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
@@ -59,18 +57,19 @@ it("resolves a title anchor only against title.txt and reads the title edit inde
     expect(await readFile(path.join(cwd, "title.txt"), "utf8")).toBe(before);
     const context = JSON.parse(await readFile(path.join(cwd, "context.json"), "utf8"));
     expect(context).toMatchObject({
-      note: { title: before },
-      anchor: { target: "title", quote: "交付", prefix: "项目", suffix: "手册", offsetHint: 2 },
-      resolved: { range: { from: 2, to: 4 }, status: "anchored" }
+      note: before + ".md",
+      files: { title: "title.txt" },
+      anchor: { from: 2, to: 4, target: "title" }
     });
-    expect(request.instructions).toContain('anchor with target "title"');
+    expect(request.prompt).toBe("改标题");
+    expect(request.instructions).toBeUndefined();
     await writeFile(path.join(cwd, "title.txt"), "  项目验收手册\r\n");
     observer.event({ type: "text", delta: "标题已改" });
   }, relative => relative);
   expect(await run({
     note: { path: before + ".md", title: before }, base: body,
     thread: { id: "title", anchor: makeAnchor(before, { from: 2, to: 4 }, "title")!, messages: [message("user", "改标题")] },
-    request: { prompt: "改标题", instructions: "", signal: new AbortController().signal, images: [] }, onLive: vi.fn()
+    request: { prompt: "改标题", signal: new AbortController().signal, images: [] }, onLive: vi.fn()
   })).toMatchObject({ status: "done", proposed: body, proposedTitle: "项目验收手册" });
 });
 
@@ -84,3 +83,181 @@ it.each(["", "  \n", "two\nlines", ".", "..", ...[...'/\\:*?"<>|'].map(char => "
     expect(() => proposedTitle(title, "原标题")).toThrow("合法");
   }
 );
+
+it("recreates a clean thread directory and restores the native session with current edit outcomes", async () => {
+  const paths: string[] = [];
+  const runner = docAgentRunner(async (cwd, req, observer) => {
+    paths.push(cwd);
+    expect(req.scratch).toBe(false);
+    expect(req.sessionId).toBe(paths.length === 1 ? undefined : "native");
+    const ctx = JSON.parse(await readFile(path.join(cwd, "context.json"), "utf8"));
+    expect(ctx).not.toHaveProperty("messages");
+    expect(req.prompt).toBe("continue");
+    expect(await readFile(path.join(cwd, "target.md"), "utf8")).toBe("version " + paths.length);
+    observer.session("native");
+  }, x => x);
+  const id = crypto.randomUUID();
+  let sessionId: string | undefined;
+  for (const base of ["version 1", "version 2"]) {
+    const reply = message("assistant", "earlier reply");
+    reply.editRecord = { status: "applied", reverted: true, base: "", addedLines: 0, removedLines: 0, autoMerged: false, diffLines: [] };
+    const result = await runner({
+      base, note: { path: "doc.md", title: "doc" },
+      thread: { id, anchor: makeAnchor(base, { from: 0, to: 7 })!, messages: [reply, message("user", "continue")] },
+      request: { prompt: "continue", runtime: { agent: "codex", model: "", thinking: "" }, sessionId,
+        signal: new AbortController().signal, images: [] }, onLive: vi.fn()
+    });
+    expect(result.status).toBe("done");
+    sessionId = result.sessionId;
+    await expect(readdir(paths.at(-1)!)).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  expect(paths[0]).toEqual(paths[1]);
+});
+
+it("falls back to an independent mkdtemp on EEXIST without touching the leftover directory", async () => {
+  const testRoot = path.resolve(".smoke");
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(path.join(testRoot, "doc-eexist-"));
+  const tmp = vi.spyOn(os, "tmpdir").mockReturnValue(root);
+  const id = crypto.randomUUID();
+  const leftover = path.join(root, "miao-obsidian-run-" + id);
+  await mkdir(leftover, { mode: 0o700 });
+  await writeFile(path.join(leftover, "sentinel.txt"), "do-not-touch");
+  let used = "";
+  try {
+    const run = docAgentRunner(async (cwd, req, observer) => {
+      used = cwd;
+      expect(cwd).not.toBe(leftover);
+      expect(path.basename(cwd)).toMatch(/^miao-obsidian-run-/);
+      expect(req.scratch).toBe(true);
+      expect(req.sessionId).toBeUndefined();
+      expect(await readFile(path.join(leftover, "sentinel.txt"), "utf8")).toBe("do-not-touch");
+      observer.session("ephemeral-should-drop");
+      observer.event({ type: "text", delta: "ok" });
+    }, x => x);
+    const result = await run({
+      note: { path: "doc.md", title: "doc" }, base: "body\n",
+      thread: { id, anchor: makeAnchor("body\n", { from: 0, to: 4 })!, messages: [message("user", "hi")] },
+      request: { prompt: "hi", signal: new AbortController().signal, images: [] },
+      onLive: vi.fn()
+    });
+    expect(result).toMatchObject({ status: "done", text: "ok", sessionId: undefined });
+    expect(await readFile(path.join(leftover, "sentinel.txt"), "utf8")).toBe("do-not-touch");
+    await expect(readdir(used)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readdir(leftover)).sort()).toEqual(["sentinel.txt"]);
+  } finally {
+    tmp.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("lets one concurrent UUID turn keep the stable cwd while the other falls back safely", async () => {
+  const testRoot = path.resolve(".smoke");
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(path.join(testRoot, "doc-race-"));
+  const tmp = vi.spyOn(os, "tmpdir").mockReturnValue(root);
+  const id = crypto.randomUUID();
+  const preferred = path.join(root, "miao-obsidian-run-" + id);
+  const gate = { release: () => {}, ready: Promise.resolve() };
+  gate.ready = new Promise<void>(resolve => { gate.release = resolve; });
+  const seen: { cwd: string; scratch?: boolean; sessionId?: string }[] = [];
+  try {
+    const run = docAgentRunner(async (cwd, req, observer) => {
+      seen.push({ cwd, scratch: req.scratch, sessionId: req.sessionId });
+      if (cwd === preferred) {
+        gate.release();
+        await new Promise(resolve => setTimeout(resolve, 40));
+      } else await gate.ready;
+      observer.session(cwd === preferred ? "stable-session" : "fallback-session");
+      observer.event({ type: "text", delta: cwd === preferred ? "stable" : "fallback" });
+    }, x => x);
+    const input = {
+      note: { path: "doc.md", title: "doc" }, base: "race\n",
+      thread: { id, anchor: makeAnchor("race\n", { from: 0, to: 4 })!, messages: [message("user", "go")] },
+      request: { prompt: "go", signal: new AbortController().signal, images: [] },
+      onLive: vi.fn()
+    };
+    const [first, second] = await Promise.all([run(input), run(input)]);
+    expect(seen).toHaveLength(2);
+    const stable = seen.find(item => item.cwd === preferred)!;
+    const other = seen.find(item => item.cwd !== preferred)!;
+    expect(stable).toMatchObject({ scratch: false, sessionId: undefined });
+    expect(other.scratch).toBe(true);
+    expect(other.sessionId).toBeUndefined();
+    expect(other.cwd).toMatch(new RegExp("^" + root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/miao-obsidian-run-"));
+    expect(new Set([first.sessionId, second.sessionId])).toEqual(new Set(["stable-session", undefined]));
+    expect(new Set([first.text, second.text])).toEqual(new Set(["fallback", "stable"]));
+    await expect(readdir(preferred)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readdir(other.cwd)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    tmp.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("still harvests target.md after stop/error so staged edits are not deleted with the scratch", async () => {
+  const testRoot = path.resolve(".smoke");
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(path.join(testRoot, "doc-harvest-"));
+  const tmp = vi.spyOn(os, "tmpdir").mockReturnValue(root);
+  let scratch = "";
+  try {
+    const run = docAgentRunner(async (cwd, _req, observer) => {
+      scratch = cwd;
+      await writeFile(path.join(cwd, "target.md"), "before\nedited body\n");
+      observer.event({ type: "text", delta: "working" });
+      throw new DOMException("已停止", "AbortError");
+    }, x => x);
+    const result = await run({
+      note: { path: "doc.md", title: "doc" }, base: "before\n",
+      thread: { id: "harvest", anchor: makeAnchor("before\n", { from: 0, to: 6 })!, messages: [message("user", "edit")] },
+      request: { prompt: "edit", signal: new AbortController().signal, images: [] },
+      onLive: vi.fn()
+    });
+    expect(result.status).toBe("stopped");
+    expect(result.proposed).toBe("before\nedited body\n");
+    await expect(readdir(scratch)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    tmp.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("resumes the native session again after an EEXIST fallback once the stable path is free", async () => {
+  const testRoot = path.resolve(".smoke");
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(path.join(testRoot, "doc-resume-"));
+  const tmp = vi.spyOn(os, "tmpdir").mockReturnValue(root);
+  const id = crypto.randomUUID();
+  const preferred = path.join(root, "miao-obsidian-run-" + id);
+  await mkdir(preferred, { mode: 0o700 });
+  await writeFile(path.join(preferred, "sentinel.txt"), "keep");
+  const turns: { cwd: string; scratch?: boolean; sessionId?: string }[] = [];
+  try {
+    const run = docAgentRunner(async (cwd, req, observer) => {
+      turns.push({ cwd, scratch: req.scratch, sessionId: req.sessionId });
+      observer.session(cwd === preferred ? "native" : "temp");
+      observer.event({ type: "text", delta: "turn" });
+    }, x => x);
+    const reply = message("assistant", "earlier");
+    const ask = async (sessionId?: string) => run({
+      note: { path: "doc.md", title: "doc" }, base: "body\n",
+      thread: { id, anchor: makeAnchor("body\n", { from: 0, to: 4 })!, messages: [reply, message("user", "next")] },
+      request: { prompt: "next", sessionId, signal: new AbortController().signal, images: [] },
+      onLive: vi.fn()
+    });
+    await expect(ask("prior-native")).rejects.toThrow("未发送消息");
+    expect(turns).toHaveLength(0);
+    expect(await readFile(path.join(preferred, "sentinel.txt"), "utf8")).toBe("keep");
+    await rm(preferred, { recursive: true, force: true });
+    const resumed = await ask("prior-native");
+    expect(resumed).toMatchObject({ status: "done", sessionId: "native" });
+    expect(turns[0]).toMatchObject({ cwd: preferred, scratch: false, sessionId: "prior-native" });
+    const continued = await ask("native");
+    expect(continued).toMatchObject({ status: "done", sessionId: "native" });
+    expect(turns[1]).toMatchObject({ cwd: preferred, scratch: false, sessionId: "native" });
+  } finally {
+    tmp.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});

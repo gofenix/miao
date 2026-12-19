@@ -4,7 +4,7 @@ import { access, readdir, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { OwnedProcess } from "./ownedProcess";
 export type FoundRuntime = { binary: string; version: string; env: NodeJS.ProcessEnv };
-type DiscoveryOptions = { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
+type DiscoveryOptions = { command?: "pi" | "codex" | "claude" | "node"; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
   executable?: (file: string) => Promise<boolean>; version?: (file: string, env: NodeJS.ProcessEnv) => Promise<string>;
   directories?: (root: string) => Promise<string[]> };
 async function executable(file: string): Promise<boolean> {
@@ -25,11 +25,11 @@ function version(file: string, env: NodeJS.ProcessEnv, probes: Set<() => void>):
       if (failure) { owned.stop(); reject(failure); } else resolve(stdout.trim());
     };
     const cancel = () => finish(new DOMException("已停止", "AbortError"));
-    const timer = setTimeout(() => finish(new Error("Pi 版本探测超时。")), 4000);
+    const timer = setTimeout(() => finish(new Error(path.basename(file) + " 版本检测超时，请稍后重试。")), 4000);
     probes.add(cancel);
     owned.child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = (stdout + chunk).slice(0, 1024); });
     owned.child.on("error", error => finish(error));
-    owned.child.on("close", code => finish(code === 0 && stdout.trim() ? undefined : new Error("pi --version 未成功（" + code + "）。")));
+    owned.child.on("close", code => finish(code === 0 && stdout.trim() ? undefined : new Error(path.basename(file) + " 版本检测失败（退出码 " + code + "）。")));
   });
 }
 export class RuntimeDiscovery {
@@ -41,6 +41,10 @@ export class RuntimeDiscovery {
     this.closed = true;
     for (const stop of [...this.probes]) stop();
   }
+  /** Drop cached detect result without spawning a process. */
+  invalidate(override?: string): void {
+    if (override === undefined || this.cache?.override === override.trim()) this.cache = undefined;
+  }
   detect(override = "", refresh = false): Promise<FoundRuntime> {
     if (this.closed) return Promise.reject(new DOMException("已停止", "AbortError"));
     override = override.trim();
@@ -51,7 +55,7 @@ export class RuntimeDiscovery {
     return result;
   }
   private async search(override: string): Promise<FoundRuntime> {
-    const { platform = process.platform, env = process.env, home = os.homedir() } = this.options;
+    const { command = "pi", platform = process.platform, env = process.env, home = os.homedir() } = this.options;
     const windows = platform === "win32";
     const paths = windows ? path.win32 : path.posix;
     const pathKey = Object.keys(env).find(key => key.toUpperCase() === "PATH") ?? "PATH";
@@ -77,9 +81,9 @@ export class RuntimeDiscovery {
         for (const entry of (await versions(root)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) dirs.push(paths.join(root, entry, ...suffix));
       }
     }
-    if (override && !paths.isAbsolute(override)) throw new Error("请填写 Pi CLI 的绝对路径。");
+    if (override && !paths.isAbsolute(override)) throw new Error("请填写 CLI 的绝对路径。");
     const unique = [...new Set(dirs)];
-    const candidates = override ? [override] : unique.flatMap(dir => (windows ? ["pi.exe", "pi.cmd"] : ["pi"]).map(name => paths.join(dir, name)));
+    const candidates = override ? [override] : unique.flatMap(dir => (windows ? [command + ".exe", command + ".cmd"] : [command]).map(name => paths.join(dir, name)));
     let failure: unknown;
     for (const binary of candidates) {
       if (!(await (this.options.executable ?? executable)(binary))) continue;
@@ -88,6 +92,6 @@ export class RuntimeDiscovery {
       try { return { binary, version: await (this.options.version?.(binary, launchEnv) ?? version(binary, launchEnv, this.probes)), env: launchEnv }; }
       catch (error) { failure = error; }
     }
-    throw failure ?? new Error(override ? "Pi CLI 不存在或不可执行。" : "未找到 Pi CLI。请安装 Pi 或在设置中填写绝对路径。");
+    throw failure ?? new Error(override ? "指定路径的 CLI 不存在或无执行权限，请检查路径。" : "未找到 " + command + " CLI，请确认已安装或手动指定绝对路径。");
   }
 }

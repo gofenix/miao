@@ -16,8 +16,9 @@ export function offscreenComment(anchors: readonly CommentAnchorBox[], viewport:
   if (nearest) return { id: nearest.id, direction: nearest.direction };
 }
 
-export function documentCommentOrder(targets: readonly { id: string; offset: number; title?: boolean }[]): string[] {
-  return [...targets].sort((a, b) => Number(!!b.title) - Number(!!a.title) || a.offset - b.offset).map(({ id }) => id);
+export function documentCommentOrder(targets: readonly { id: string; offset: number; title?: boolean; document?: boolean }[]): string[] {
+  const rank = (item: { title?: boolean; document?: boolean }) => item.document ? 2 : item.title ? 1 : 0;
+  return [...targets].sort((a, b) => rank(b) - rank(a) || a.offset - b.offset).map(({ id }) => id);
 }
 
 export function adjacentComment(ids: readonly string[], id: string, direction: -1 | 1): string | undefined {
@@ -27,6 +28,15 @@ export function adjacentComment(ids: readonly string[], id: string, direction: -
 
 export function cardHeightLimit(selected: boolean, min: number, max: number): number {
   return Math.max(0, Math.min(selected ? 460 : 220, max - min));
+}
+
+/** Layer-relative Y for an absolute comment box, matching floating/reading rail coords. */
+export function railRelativeAnchor(box: { top: number }, viewport: { top: number }, min: number): number {
+  return box.top - viewport.top + min - 4;
+}
+
+export function cardOverlapsRail(anchor: number, height: number, min: number, max: number): boolean {
+  return height > 0 && anchor < max && anchor + height > min;
 }
 
 export function layoutBadges<T extends { anchor: number }>(targets: readonly T[], min: number, max: number) {
@@ -47,17 +57,22 @@ export function layoutCards(targets: readonly CardTarget[], min: number, max: nu
   const capacity = max - min;
   const ordered = [...targets].sort((a, b) => a.anchor - b.anchor);
   const fits = ({ height }: CardTarget) => height > 0 && height <= capacity;
-  const selected = ordered.findIndex(target => target.selected && fits(target));
-  const center = selected === -1 ? ordered.findIndex(fits) : selected;
-  if (center === -1) return [];
+  const inRail = (target: CardTarget) => fits(target) && cardOverlapsRail(target.anchor, target.height, min, max);
+  // Prefer an on-screen selection as the capacity center. Offscreen selection must not pin itself.
+  const selected = ordered.findIndex(target => target.selected && inRail(target));
+  const center = selected === -1 ? ordered.findIndex(inRail) : selected;
+  // Fully offscreen cards follow their anchors and never consume rail capacity.
+  const away = ordered.filter(target => fits(target) && !cardOverlapsRail(target.anchor, target.height, min, max))
+    .map(target => ({ ...target, top: target.anchor }));
+  if (center === -1) return away;
 
   const keep = new Set([center]);
   let remaining = capacity - ordered[center]!.height;
-  // Visit equally distant neighbors in document order, leaving oversized cards for badges.
+  // Visit equally distant in-rail neighbors, leaving oversized or offscreen cards alone.
   for (let distance = 1; distance <= Math.max(center, ordered.length - center - 1); distance++) {
     for (const index of [center - distance, center + distance]) {
       const target = ordered[index];
-      if (target && target.height > 0 && target.height + gap <= remaining) {
+      if (target && inRail(target) && target.height + gap <= remaining) {
         keep.add(index);
         remaining -= target.height + gap;
       }
@@ -65,41 +80,27 @@ export function layoutCards(targets: readonly CardTarget[], min: number, max: nu
   }
   const placed = ordered.filter((_, index) => keep.has(index)).map(target => ({ ...target, top: target.anchor }));
   if (selected === -1) {
-    let cursor = min;
-    for (const card of placed) {
-      card.top = Math.max(cursor, card.anchor);
-      cursor = card.top + card.height + gap;
+    // Document order: earlier cards keep their anchors, later ones push down on collision.
+    for (let i = 1; i < placed.length; i++) {
+      const previous = placed[i - 1]!, card = placed[i]!;
+      card.top = Math.max(card.anchor, previous.top + previous.height + gap);
     }
-    if (cursor - gap > max) {
-      let end = max;
-      for (let i = placed.length - 1; i >= 0; i--) {
-        const card = placed[i]!;
-        card.top = Math.min(card.top, end - card.height);
-        end = card.top - gap;
-      }
-    }
-    return placed;
+    return [...away, ...placed].sort((a, b) => a.anchor - b.anchor || a.top - b.top);
   }
 
   const pivot = placed.findIndex(card => card.selected);
-  // Packed offsets bound each card so the remaining neighbors still fit on both sides.
-  const offsets: number[] = [];
-  let packed = 0;
-  for (const card of placed) {
-    offsets.push(packed);
-    packed += card.height + gap;
-  }
-  const slack = capacity - (packed - gap);
+  // Keep the selected card on its anchor; nudge neighbors away without edge clamping.
   const card = placed[pivot]!;
-  const earliest = min + offsets[pivot]!;
-  card.top = Math.max(earliest, Math.min(card.anchor, earliest + slack));
+  card.top = card.anchor;
   for (let i = pivot - 1; i >= 0; i--) {
     const previous = placed[i]!;
-    previous.top = Math.max(min + offsets[i]!, Math.min(previous.anchor, placed[i + 1]!.top - gap - previous.height));
+    const limit = placed[i + 1]!.top - gap - previous.height;
+    previous.top = previous.anchor + previous.height + gap <= placed[i + 1]!.top
+      ? previous.anchor : Math.min(previous.anchor, limit);
   }
   for (let i = pivot + 1; i < placed.length; i++) {
     const next = placed[i]!, previous = placed[i - 1]!;
-    next.top = Math.min(min + offsets[i]! + slack, Math.max(next.anchor, previous.top + previous.height + gap));
+    next.top = Math.max(next.anchor, previous.top + previous.height + gap);
   }
-  return placed;
+  return [...away, ...placed].sort((a, b) => a.anchor - b.anchor || a.top - b.top);
 }

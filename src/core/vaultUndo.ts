@@ -1,3 +1,4 @@
+import { applyPatch } from "diff";
 import type { NoteAccess } from "./comments";
 import { threeWayMerge } from "./threeWayMerge";
 import type { FileUndo } from "./types";
@@ -12,14 +13,30 @@ export interface VaultUndoAccess extends Pick<NoteAccess, "update"> {
 }
 type ToolStart = Extract<RuntimeEvent, { type: "tool-start" }>;
 
-// Only undo writes whose exact result can be attributed to Pi, never just a vault
-// event that happened while Pi was running (the user or Sync could have made it).
+// Only undo writes whose exact result can be attributed to the agent, never just a vault
+// event that happened during the turn (the user or Sync could have made it).
 export class VaultTurnEdits {
   private readonly tools = new Map<string, ToolStart>();
   private readonly expected = new Map<string, string | undefined>();
   constructor(private readonly baseline: Map<string, string | undefined>, private readonly access: VaultUndoAccess) {}
   push(event: RuntimeEvent): void {
     if (event.type === "tool-start" && event.target && event.mutation) this.tools.set(event.id, event);
+    if (event.type === "file-change") {
+      const path = this.access.resolveTarget(event.target);
+      if (!path) return;
+      const before = this.expected.has(path) ? this.expected.get(path) : this.baseline.get(path);
+      const change = event.mutation;
+      let after: string | undefined;
+      if ("content" in change) after = change.content;
+      else if (before !== undefined) {
+        try {
+          const result = applyPatch(before, change.patch);
+          if (result !== false) after = result;
+        } catch { /* A malformed patch cannot prove ownership. */ }
+      }
+      this.expected.set(path, after);
+      return;
+    }
     if (event.type !== "tool-end") return;
     const tool = this.tools.get(event.id);
     this.tools.delete(event.id);
@@ -53,7 +70,7 @@ export async function undoVaultEdit(access: VaultUndoAccess, edit: FileUndo): Pr
   const before = edit.before;
   await access.update(edit.path, current => {
     const merge = threeWayMerge(edit.after, current, before);
-    if (merge.kind === "conflict") throw new Error("后来又改过，未撤销");
+    if (merge.kind === "conflict") throw new Error("文件内容此后已被修改，未撤销。");
     return merge.text;
   });
 }
