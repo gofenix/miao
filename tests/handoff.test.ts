@@ -65,3 +65,14 @@ it("reports fully omitted turns without clipping the original text", () => {
   const huge = "字".repeat(100_000);
   expect(JSON.parse(buildHandoff(pair(huge, huge), "pi")!)).toEqual({ omitted: 2, messages: [] });
 });
+
+it("excludes marked personal notes without hiding subsequent steering or changing history indices", () => {
+  const history = [
+    { ...message("user", "P"), personal: true as const },
+    { ...message("user", "urgent"), at: 101 },
+    { ...message("assistant", "R"), at: 100, agent: "codex" as const }
+  ];
+  const { messages } = JSON.parse(buildHandoff(history, "pi")!);
+  expect(messages.map((m: { index: number }) => m.index)).toEqual([1, 2]);
+  expect(buildHandoff([history[0]!, history[2]!], "pi")).toBeUndefined();
+});

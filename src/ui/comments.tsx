@@ -64,7 +64,8 @@ export async function reopenComment({ comments, reveal }: Pick<CommentUI, "comme
   else if (comments.selected === id) reveal(id);
 }
 
-function EditCard({ edit, resolve, busy }: {
+function EditCard({ edit, resolve, busy, incomplete }: {
+  incomplete: boolean;
   edit: CommentEditRecord; resolve: (action: "retry" | "overwrite" | "keep" | "undo") => Promise<void>; busy: boolean;
 }) {
   const [pending, setPending] = useState(false);
@@ -73,7 +74,8 @@ function EditCard({ edit, resolve, busy }: {
     setPending(true);
     try { await resolve(action); } finally { setPending(false); }
   };
-  const status = edit.reverted ? "已撤销" : edit.status === "conflict" ? "有冲突" : edit.status === "kept" ? "已保留当前版本" : edit.autoMerged ? "已自动合并" : "已应用";
+  const conflictLabel = incomplete ? "草稿待确认" : "有冲突";
+  const status = edit.reverted ? "已撤销" : edit.status === "conflict" ? conflictLabel : edit.status === "kept" ? "已保留当前版本" : edit.autoMerged ? "已自动合并" : "已应用";
   const body = edit.addedLines > 0 || edit.removedLines > 0;
   const title = edit.title && <span>标题：{edit.title.before} → {edit.title.after}</span>;
   return <div class={"miao-edit-card " + edit.status}>
@@ -152,7 +154,7 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       queue={id && queue?.length ? {
         items: queue, action: key => comments.queuedAction(id, key), promote: key => comments.promoteQueued(id, key),
         edit: (key, text) => comments.editQueued(id, key, text), remove: key => comments.cancelQueued(id, key),
-        resume: !busy ? () => comments.resumeQueue(id) : undefined
+        resume: comments.canResumeQueue(id) ? () => comments.resumeQueue(id) : undefined
       } : undefined}
       allowQueue steer={busy && id && active && active.canSteer && delivery(draft.text) ? { runtime: active.runtime, send: text => comments.steer(id, text) } : undefined}
       stop={busy && id ? () => comments.stop(id) : undefined} submit={async (text, files) => {
@@ -226,7 +228,7 @@ function CommentMessage({ ui, thread, item, source, busy }: {
         <button type="button" class="miao-text-button" onClick={() => { setEditing(false); setText(item.text); }}>取消</button>
       </div>
     </div> : <ReplyBody message={item} streaming={busy && item === thread.messages.at(-1)} actions={actions} source={comments.path ?? ""} />}
-    {item.editRecord && <EditCard edit={item.editRecord} busy={busy}
+    {item.editRecord && <EditCard edit={item.editRecord} busy={busy} incomplete={item.status === "error" || item.status === "stopped"}
       resolve={action => comments.resolveEdit(thread.id, item.id, action, source).catch(actions.report)} />}
     <div class="miao-reactions" aria-label="表情回应">
       {item.reactions?.map(reaction => <button type="button" class="is-on" key={reaction.emoji} aria-pressed="true"

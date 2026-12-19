@@ -1,3 +1,4 @@
+import { isAgyModel, rejectAgyModel } from "./agyModel";
 import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
@@ -6,18 +7,45 @@ import { list, obj, str, Stdio, type Frame } from "./stdio";
 import type { RuntimeConnection, RuntimeObserver, RuntimeRequest } from "./types";
 import type { RuntimeCatalogSnapshot } from "./runtimeSelection";
 
-export async function claudeCatalog(): Promise<RuntimeCatalogSnapshot> {
-  const root = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+const aliases = ["sonnet", "opus", "haiku"];
+async function claudeModels(env = process.env) {
+  const root = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
   const settings = obj(JSON.parse(await readFile(path.join(root, "settings.json"), "utf8").catch(() => "{}")));
+  const picker = obj(settings.modelPicker);
+  // Claude receives only --model, so an ambiguous bare ID cannot select a safe provider.
+  const agyIds = new Set<string>();
+  for (const option of list(picker.options)) {
+    const id = str(option.model).trim();
+    if (id && isAgyModel(id, str(option.provider))) agyIds.add(id);
+  }
+  const variable = (key: string) => env[key] || str(obj(settings.env)[key]);
+  const family = (alias: string) => variable("ANTHROPIC_DEFAULT_" + alias.toUpperCase() + "_MODEL");
+  const resolve = (id: string) => {
+    const alias = id.trim().toLowerCase();
+    return aliases.includes(alias) ? family(alias) || id : id;
+  };
+  const providerFor = (id: string) => agyIds.has(id.trim()) || agyIds.has(resolve(id).trim()) ? "agy" : undefined;
+  return { picker, providerFor, model: variable("ANTHROPIC_MODEL") || str(settings.model), family, resolve };
+}
+
+export async function checkClaudeModel(request: RuntimeRequest): Promise<void> {
+  const selected = request.model?.trim();
+  rejectAgyModel(selected);
+  const { model, resolve, providerFor } = await claudeModels(request.env);
+  const id = selected || model;
+  rejectAgyModel(resolve(id), providerFor(id));
+}
+
+export async function claudeCatalog(): Promise<RuntimeCatalogSnapshot> {
+  const { picker, model, family, resolve, providerFor } = await claudeModels();
   const choices = new Map<string, string>();
   const add = (id: string, label = id) => {
-    if (id && !/^agy-cli\//i.test(id) && !choices.has(id)) choices.set(id, label || id);
+    if (id && !isAgyModel(resolve(id), providerFor(id)) && !choices.has(id)) choices.set(id, label || id);
   };
-  const picker = obj(settings.modelPicker);
   for (const option of list(picker.options)) add(str(option.model), str(option.label));
-  add(str(settings.model));
-  for (const family of ["HAIKU", "SONNET", "OPUS"]) add(str(obj(settings.env)["ANTHROPIC_DEFAULT_" + family + "_MODEL"]));
-  if (!picker.replaceBuiltInOptions) for (const alias of ["sonnet", "opus", "haiku"]) add(alias);
+  add(model);
+  for (const alias of aliases) add(family(alias));
+  if (!picker.replaceBuiltInOptions) for (const alias of aliases) add(alias);
   const efforts = ["low", "medium", "high", "xhigh", "max"];
   return { defaultEfforts: efforts, models: [...choices].map(([id, name]) => ({ id, name, efforts })) };
 }
@@ -76,6 +104,7 @@ export class ClaudeAdapter extends Stdio implements RuntimeConnection {
   readonly kind = "claude";
   readonly acceptsSteering = false;
   async run(request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
+    await checkClaudeModel(request);
     const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--include-partial-messages", "--permission-mode", "bypassPermissions"];
     if (request.scratch) args.push("--no-session-persistence");

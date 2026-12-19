@@ -4,6 +4,15 @@ import type { Message } from "./types";
 const LIMIT = 8192;
 const utf8 = new TextEncoder();
 
+// Steering inserts follow-ups before a reply that already exists. Older
+// consecutive user messages may be private annotations, so stop at the ask.
+export function firstAsk(history: Message[], replyIndex: number, start = 0): number {
+  let first = replyIndex - 1;
+  while (first > start && history[first]!.at > history[replyIndex]!.at &&
+    history[first - 1]!.role === "user" && !history[first - 1]!.personal) first--;
+  return first;
+}
+
 // Index the original history snapshot, so the tool and the handoff always agree.
 // A missing cursor means the destination has no usable session of its own.
 export function buildHandoff(history: Message[], agent: AgentKind, cursor?: number): string | undefined {
@@ -11,13 +20,10 @@ export function buildHandoff(history: Message[], agent: AgentKind, cursor?: numb
   let foreign = false, latestEdit: number | undefined;
   for (let i = (cursor ?? 0) + 1; i < history.length; i++) {
     const reply = history[i]!;
-    if (reply.role !== "assistant" || history[i - 1]!.role !== "user") continue;
+    if (reply.role !== "assistant" || history[i - 1]!.role !== "user" || history[i - 1]!.personal) continue;
     if (reply.agent === agent && cursor !== undefined) continue;
     if (reply.agent && reply.agent !== agent) foreign = true;
-    // Steering inserts follow-ups before a reply that already exists. Older
-    // consecutive user messages may be private annotations, so stop at the ask.
-    let first = i - 1;
-    while (first > (cursor ?? 0) && history[first]!.at > reply.at && history[first - 1]!.role === "user") first--;
+    const first = firstAsk(history, i, cursor);
     for (let j = first; j <= i; j++) indices.push(j);
     if (reply.sourcePath || reply.changes?.length || reply.editRecord) latestEdit = i;
   }

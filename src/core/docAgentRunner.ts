@@ -6,6 +6,7 @@ import type { AgentLocation } from "./agentLocation";
 import type { DocExecutor } from "./comments";
 import { runTurn, type TurnRequest } from "../runtime/runTurn";
 import type { RuntimeObserver } from "../runtime/types";
+import { errorText } from "./types";
 import { proposedTitle } from "./noteTitle";
 import { prepareHistoryBinding } from "../runtime/historyBinding";
 
@@ -104,17 +105,21 @@ export function docAgentRunner(
           if (!file.isFile() || file.size > limit) throw new Error("Agent 的 " + path.basename(name) + " 不再是有效的文本文件。");
           return new TextDecoder("utf-8", { fatal: true }).decode(await readFile(name));
         };
-        try {
-          const [proposed, title] = await Promise.all([readOutput(target, 16 * 1024 * 1024), readOutput(titleFile, 4096)]);
-          return {
-            ...result,
-            proposed,
-            proposedTitle: title === beforeTitle ? undefined : proposedTitle(title, beforeTitle)
-          };
-        } catch (failure) {
-          if (result.status === "done") throw failure;
-          return result;
+        // A malformed title must not discard a recoverable body (or vice versa).
+        const [body, title] = await Promise.allSettled([
+          readOutput(target, 16 * 1024 * 1024),
+          readOutput(titleFile, 4096).then(value => value === beforeTitle ? undefined : proposedTitle(value, beforeTitle))
+        ]);
+        const errors = [body, title].flatMap(output => output.status === "rejected" ? [errorText(output.reason)] : []);
+        if (errors.length) {
+          if (result.status === "done") result.status = "error";
+          result.error = [result.error, ...errors].filter(Boolean).join(" ");
         }
+        return {
+          ...result,
+          proposed: body.status === "fulfilled" ? body.value : undefined,
+          proposedTitle: title.status === "fulfilled" ? title.value : undefined
+        };
       } finally {
         await binding?.dispose().catch(() => {});
       }

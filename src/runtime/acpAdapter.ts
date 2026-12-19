@@ -1,3 +1,5 @@
+import { checkClaudeModel } from "./claudeAdapter";
+import { rejectAgyModel } from "./agyModel";
 import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -57,6 +59,12 @@ function supportsEagerMcp(version: string): boolean {
   return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 26)));
 }
 
+function configValues(option?: Frame): Frame[] {
+  return list(option?.options).flatMap(group => group.options
+    ? list(group.options).map(item => ({ ...item, provider: str(item.provider) || group.provider }))
+    : [group]);
+}
+
 export class AcpRouter {
   constructor(private readonly confirmAgy?: (title: string, details: string) => boolean) {}
 
@@ -71,8 +79,10 @@ export class AcpRouter {
 
   async run(native: RuntimeConnection, request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
     request.signal?.throwIfAborted();
+    if (native.kind !== "agy") rejectAgyModel(request.model);
     // Agy speaks ACP directly. Other engines use ACP only for persisted legacy IDs.
     if (native.kind === "agy" || !request.sessionId?.startsWith(prefix)) return native.run(request, observer);
+    if (native.kind === "claude") await checkClaudeModel(request);
     return this.runAcp(native.kind, request, observer);
   }
 
@@ -180,6 +190,16 @@ export class AcpRouter {
       }
       // A model switch can change the available effort levels. Never reuse the prior list.
       const options = list(result.configOptions);
+      // Effort responses may omit the model. Check the initial default before changing effort.
+      if (kind !== "agy") {
+        const model = options.find(item => (item.category ?? item.id) === "model");
+        const models = obj(result.models);
+        const current = str(model?.currentValue) || str(models.currentModelId);
+        const target = !setting && request.model ? request.model : current;
+        const selected = list(models.availableModels).find(item => item.modelId === target);
+        const option = configValues(model).find(item => item.value === target);
+        rejectAgyModel(target, str(selected?.provider) || str(option?.provider) || (current === target ? str(model?.provider) : ""));
+      }
       if (setting > 0) {
         const [category, expected] = settings[setting - 1]!;
         const actual = pendingConfig
@@ -194,7 +214,7 @@ export class AcpRouter {
         const option = options.find(item => (item.category ?? item.id) === category && item.type === "select");
         const models = obj(result.models);
         if (option?.currentValue === value || (category === "model" && models.currentModelId === value)) continue;
-        const values = list(option?.options).flatMap(item => item.options ? list(item.options) : [item]);
+        const values = configValues(option);
         if (str(option?.id) && values.some(item => item.value === value)) {
           pendingConfig = str(option?.id);
           return call("session/set_config_option", { sessionId, configId: pendingConfig, value });

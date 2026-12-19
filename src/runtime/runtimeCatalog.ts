@@ -1,3 +1,4 @@
+import { isAgyModel } from "./agyModel";
 import os from "node:os";
 import { OwnedProcess } from "./ownedProcess";
 import { EMPTY_PI_CATALOG, PI_EFFORTS, type RuntimeCatalogSnapshot, type RuntimeModel } from "./runtimeSelection";
@@ -25,6 +26,8 @@ export function parsePiModelList(text: string): RuntimeModel[] {
     }
     const seen = new Set<string>();
     return rows.flatMap(row => {
+      // Keep provider qualification when another provider advertised the same ID.
+      if (isAgyModel(row.id, row.provider)) return [];
       const ambiguous = providers.get(row.id)!.size > 1;
       const id = ambiguous ? row.provider + "/" + row.id : row.id;
       if (seen.has(id)) return [];

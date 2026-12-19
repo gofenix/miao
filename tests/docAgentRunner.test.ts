@@ -261,3 +261,24 @@ it("resumes the native session again after an EEXIST fallback once the stable pa
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it.each(["done", "error", "stopped"] as const)("keeps the edited body when the title is invalid after %s", async status => {
+  const run = docAgentRunner(async cwd => {
+    await Promise.all([
+      writeFile(path.join(cwd, "target.md"), "recover me"),
+      writeFile(path.join(cwd, "title.txt"), "bad/title")
+    ]);
+    if (status === "error") throw new Error("tool failed");
+    if (status === "stopped") throw new DOMException("stopped", "AbortError");
+  }, file => file);
+  const result = await run({
+    note: { path: "doc.md", title: "doc" }, base: "old",
+    thread: { id: crypto.randomUUID(), anchor: makeAnchor("old", { from: 0, to: 3 })!, messages: [message("user", "edit")] },
+    request: { prompt: "edit", signal: new AbortController().signal, images: [] }, onLive: vi.fn()
+  });
+  expect(result.status).toBe(status === "stopped" ? "stopped" : "error");
+  expect(result.error).toContain("title.txt");
+  if (status === "error") expect(result.error).toContain("tool failed");
+  expect(result.proposed).toBe("recover me");
+  expect(result.proposedTitle).toBeUndefined();
+});

@@ -268,3 +268,19 @@ it.each(["chat", "comment", "inline"] as const)("keeps a stopped %s promotion un
   expect(q.messages.filter(m => m.text === "pending")).toHaveLength(1);
   expect(q.calls).toHaveLength(1);
 });
+
+it("clears a stopped chat's pause when its last queued item is acknowledged", async () => {
+  const q = await running("chat");
+  if (!("chat" in q)) throw new Error("missing chat");
+  await q.enqueue("pending");
+  const promoted = q.promote(q.queue()[0]!.id);
+  q.stop();
+  q.turn.resolve();
+  q.ack.resolve();
+  await promoted;
+  await vi.waitFor(() => expect(q.chat.active).toBeUndefined(), { interval: 1 });
+  expect(q.queue()).toEqual([]);
+  expect(q.chat.paused.has(q.chat.session!.id)).toBe(false);
+  await q.enqueue("after stop");
+  await vi.waitFor(() => expect(q.calls.map(item => item.prompt)).toEqual(["first", "after stop"]), { interval: 1 });
+});

@@ -341,3 +341,55 @@ it("keeps the legacy set_model fallback when the session advertises a matching I
   });
   await router.run(native, { ...request, model: "new" }, observer);
 });
+
+it("blocks explicit AGY routes before legacy ACP launch or prompt, allowing them on Antigravity", async () => {
+  const input = { ...request, model: "agy-cli/gemini" };
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive({ id: 2, result: { models: { currentModelId: input.model } } });
+    expect(calls[1]).toMatchObject({ method: "session/prompt" });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, "1.6.1");
+  for (const kind of ["pi", "claude", "codex"] as const)
+    await expect(router.run({ ...native, kind }, input, observer)).rejects.toThrow("Antigravity");
+  expect(Stdio.prototype.exchange).not.toHaveBeenCalled();
+  await router.run(router.agy, input, observer);
+});
+
+it("checks the resumed ACP default before sending a prompt", async () => {
+  exchange({ loadSession: true }, receive => {
+    receive({ id: 2, result: { configOptions: [{ id: "model", currentValue: "agy-cli/claude" }] } });
+  });
+  await expect(router.run(native, request, observer)).rejects.toThrow("Antigravity");
+  expect(observer.session).not.toHaveBeenCalled();
+});
+
+it("checks the legacy ACP model even when an effort change would replace the option list", async () => {
+  exchange({ loadSession: true }, receive => {
+    receive({ id: 2, result: {
+      models: { currentModelId: "agy-cli/opus" },
+      configOptions: [{ id: "thought_level", type: "select", options: [{ value: "high" }] }]
+    } });
+  });
+  await expect(router.run(native, { ...request, thinking: "high" }, observer)).rejects.toThrow("Antigravity");
+});
+
+it("rejects a legacy ACP provider even when the selected model ID itself is unqualified", async () => {
+  exchange({ loadSession: true }, receive => {
+    receive({ id: 2, result: { models: { currentModelId: "gemini", availableModels: [
+      { modelId: "gemini", provider: "google-antigravity" }
+    ] } } });
+  });
+  await expect(router.run(native, { ...request, model: "gemini" }, observer)).rejects.toThrow("Antigravity");
+});
+
+it.each(["group", "item"])("rejects the AGY provider on a grouped legacy ACP %s before selection", async source => {
+  exchange({ loadSession: true }, receive => {
+    receive({ id: 2, result: { configOptions: [{
+      id: "model", type: "select", currentValue: "other", options: [{
+        provider: source === "group" ? "agy-cli" : undefined,
+        options: [{ value: "gemini", provider: source === "item" ? "agy-cli" : undefined }]
+      }]
+    }] } });
+  });
+  await expect(router.run(native, { ...request, model: "gemini" }, observer)).rejects.toThrow("Antigravity");
+});

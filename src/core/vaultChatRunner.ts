@@ -107,18 +107,19 @@ export class VaultChat extends Observable {
     this.publish();
     this.drain();
   }
+  // A live text-only steer cannot replace the running turn's editor context.
+  matchesActiveNote(next?: NoteContext): boolean {
+    const before = this.active?.item.note;
+    return before?.path === next?.path && before?.editor?.snapshot === next?.editor?.snapshot &&
+      before?.editor?.anchor.from === next?.editor?.anchor.from && before?.editor?.anchor.to === next?.editor?.anchor.to;
+  }
   queuedAction(key: string): QueuedAction {
     const item = this.queue.find(entry => entry.id === key);
     if (!item || this.closed || item.chatId !== this.session?.id || this.deleting.has(item.chatId)) return;
     const active = this.active;
     if (active?.chatId !== item.chatId) return this.paused.has(item.chatId) && !this.undoing && !item.correction ? "send" : undefined;
     const action = liveAction(active, active.item.runtime, item);
-    // A live text-only steer cannot replace the running turn's editor context.
-    if (action === "steer" && item.note) {
-      const before = active.item.note, next = item.note;
-      if (before?.path !== next.path || before.editor?.snapshot !== next.editor?.snapshot ||
-          before.editor?.anchor.from !== next.editor?.anchor.from || before.editor?.anchor.to !== next.editor?.anchor.to) return;
-    }
+    if (action === "steer" && !this.matchesActiveNote(item.note)) return;
     return action;
   }
   editQueued(key: string, text: string): void {
@@ -134,6 +135,7 @@ export class VaultChat extends Observable {
     if (action === "steer" && active) {
       return promoteSteer(active, item, () => this.steer(item.text), () => {
         this.queue = this.queue.filter(entry => entry !== item);
+        if (!this.queue.some(entry => entry.chatId === item.chatId)) this.paused.delete(item.chatId);
       }, () => this.publish());
     }
     this.queue = [item, ...this.queue.filter(entry => entry !== item)];

@@ -1,4 +1,5 @@
 import { anchorAfterAgentEdit, resolveAnchor } from "./anchorEngine";
+import { firstAsk } from "./handoff";
 import { lineDiff } from "./lineDiff";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 import { proposedTitle } from "./noteTitle";
@@ -6,7 +7,7 @@ import { editPending, finishSteering, liveAction, promoteSteer, type QueuedActio
 import { Observable } from "./observable";
 import { Serial } from "./storage";
 import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
-import { errorText, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Reaction, type TitleChange, type TextAnchor } from "./types";
+import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { mentionedAgent, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
@@ -89,7 +90,7 @@ export class Comments extends Observable {
     const thread = this.threads.find(entry => entry.id === id);
     if (!item || this.closed || !thread || thread.resolvedAt != null || this.edits.has(id)) return;
     const active = this.active.get(id);
-    if (!active) return item.correction ? undefined : "send";
+    if (!active) return !item.correction && this.canResumeQueue(id) ? "send" : undefined;
     return liveAction(active, active.runtime, item);
   }
   editQueued(id: string, key: string, text: string): void {
@@ -153,10 +154,14 @@ export class Comments extends Observable {
     active.abort.abort();
     this.publish();
   }
+  canResumeQueue(id: string): boolean {
+    const thread = this.threads.find(item => item.id === id);
+    return !this.closed && this.queues.has(id) && !!thread && thread.resolvedAt == null && !this.active.has(id) && !this.edits.has(id)
+      && !thread.messages.some(message => message.editRecord?.status === "conflict");
+  }
   resumeQueue(id: string): void {
-    const note = this.currentNote, thread = note?.threads.find(t => t.id === id);
-    if (note && thread && !this.active.has(id) && !this.edits.has(id) && thread.resolvedAt == null)
-      void this.next(note, thread).catch(this.report);
+    if (!this.canResumeQueue(id)) return;
+    void this.next(this.currentNote!, this.threads.find(item => item.id === id)!).catch(this.report);
   }
   private async next(note: NoteState, thread: CommentThread): Promise<void> {
     const queue = this.queues.get(thread.id);
@@ -357,9 +362,10 @@ export class Comments extends Observable {
       this.selected = thread.id;
       this.closeDraft();
     }
-    thread.messages.push(message("user", text, attachments));
-    // Caller resolves @Agent / sendToAgent. No hard-coded Pi fallback.
+    const entry = message("user", text, attachments);
+    thread.messages.push(entry);
     if (!runtime) {
+      entry.personal = true;
       thread.personal = true;
       this.publish();
       await this.saveThread(note).catch(this.report);
@@ -389,6 +395,8 @@ export class Comments extends Observable {
       await this.saveThread(note).catch(this.report);
       if (this.live(note, thread)) await this.run(note, thread, active, runtime, correction);
     } finally {
+      const head = this.queues.get(thread.id)?.[0];
+      if (head?.correction && thread.messages.at(-1)?.editRecord?.status === "conflict") delete head.correction;
       this.active.delete(thread.id);
       this.publish();
     }
@@ -525,6 +533,14 @@ export class Comments extends Observable {
     for (const binding of Object.values(thread.runtimeSessions ?? {})) {
       if (binding && removedIndex < binding.count) binding.count--;
     }
+    // In legacy threads deleting the ask must not pair its reply with an
+    // earlier unmarked personal note. Keep real steering follow-ups intact.
+    const previous = thread.messages[removedIndex - 1];
+    if (entry.role === "user" && previous?.role === "user" && !previous.personal) {
+      let reply = removedIndex + 1;
+      while (thread.messages[reply]?.role === "user") reply++;
+      if (thread.messages[reply] && (entry.personal || firstAsk(thread.messages, reply) === removedIndex)) previous.personal = true;
+    }
     thread.messages.splice(removedIndex, 1);
     this.publish();
     await this.saveThread(note);
@@ -561,9 +577,11 @@ export class Comments extends Observable {
         if (next.status === "conflict") throw new Error("正文仍存在冲突，未覆盖当前内容。");
         reply.editRecord = next;
       }
-      this.publish();
       await this.saveThread(note);
-    } finally { this.edits.delete(id); }
+    } finally {
+      this.edits.delete(id);
+      this.publish();
+    }
   }
   private live(note: NoteState, thread: CommentThread): boolean {
     return !this.closed && !note.deleted && note.threads.includes(thread);
@@ -683,20 +701,22 @@ export class Comments extends Observable {
       }).finally(() => finishSteering(active));
       // Even if the rail selection moved away, keep writeback — staged edits must not vanish with the UI.
       active.writing = true;
-      applyNativeSession(thread, runtime.agent,
-        abort.signal.aborted ? { ...result, status: "stopped" } : result, thread.messages.length);
-      Object.assign(reply, { text: result.text, status: abort.signal.aborted ? "stopped" : result.status, segments: result.segments, error: result.error, durationMs: Date.now() - reply.at });
+      const status = abort.signal.aborted || result.status === "stopped" ? "stopped"
+        : incompleteAgentResult(result.status, result.error) ? "error" : "done";
+      applyNativeSession(thread, runtime.agent, { ...result, status }, thread.messages.length);
+      Object.assign(reply, { text: result.text, status, segments: result.segments, error: result.error, durationMs: Date.now() - reply.at });
       const nextTitle = result.proposedTitle == null ? undefined : proposedTitle(result.proposedTitle, beforeTitle);
       const title = nextTitle == null ? undefined : { before: beforeTitle, after: nextTitle };
       const proposed = result.proposed ?? base;
-      // Harvest on done/stop/error whenever scratch produced a body/title diff — never require a green status alone.
       if (this.live(note, thread) && (proposed !== base || title)) {
-        try { reply.editRecord = await this.writes.run(() => this.apply(note, thread, base, proposed, title, abort.signal)); }
-        catch (error) {
-          if (abort.signal.aborted && !reply.editRecord) reply.status = "stopped";
-          else reply.editRecord = record(base, proposed, "conflict", base, proposed, title);
-          reply.error = errorText(error);
+        if (status === "done") {
+          try { reply.editRecord = await this.writes.run(() => this.apply(note, thread, base, proposed, title, abort.signal)); }
+          catch (error) {
+            if (abort.signal.aborted) reply.status = "stopped";
+            reply.error = errorText(error);
+          }
         }
+        reply.editRecord ??= record(base, proposed, "conflict", base, proposed, title);
       }
     } catch (failure) {
       reply.status = abort.signal.aborted ? "stopped" : "error";

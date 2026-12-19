@@ -1,3 +1,4 @@
+import { rejectAgyModel } from "./agyModel";
 import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,7 @@ import { parsePiEvent } from "./piProtocol";
 import { PiFirstResponseTimeout } from "./types";
 import type { RuntimeConnection, RuntimeObserver, RuntimeRequest } from "./types";
 function piOptions(request: RuntimeRequest): string[] {
+  rejectAgyModel(request.model);
   const args: string[] = [];
   if (request.sessionDir) args.push("--session-dir", request.sessionDir);
   if (request.sessionId) args.push("--session", request.sessionId);
@@ -56,7 +58,9 @@ export class PiAdapter implements RuntimeConnection {
           }
           if (!frame.success) throw new Error(str(frame.error) || "Pi 请求失败。");
           if (frame.command === "get_state") {
-            const id = str(obj(frame.data).sessionId);
+            const state = obj(frame.data), model = obj(state.model);
+            rejectAgyModel(str(model.id) || str(state.model), str(model.provider) || str(state.provider));
+            const id = str(state.sessionId);
             if (id) observer.session(id);
             first = setTimeout(() => timeout.abort(), this.firstResponseMs);
             send({ type: "prompt", message: promptWithHandoff(request), images });

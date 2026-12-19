@@ -1,3 +1,4 @@
+import { isAgyModel, rejectAgyModel } from "./agyModel";
 import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
@@ -82,7 +83,8 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
       if (frame.id === 2) {
         for (const entry of list(result.data)) {
           const id = str(entry.model) || str(entry.id);
-          if (!id || entry.hidden) continue;
+          if (!id || entry.hidden || isAgyModel(id, str(entry.provider) || str(entry.modelProvider)) ||
+              isAgyModel(str(entry.id))) continue;
           if (entry.isDefault) defaultModel = id;
           models.push({ id, name: str(entry.displayName) || id,
             efforts: list(entry.supportedReasoningEfforts).map(e => str(e.reasoningEffort)).filter(Boolean) });
@@ -96,6 +98,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
     }, false, 15000);
   }
   async run(request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
+    rejectAgyModel(request.model);
     const accept = codexStream(observer);
     let threadId = "";
     let pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
@@ -117,7 +120,9 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
             model: request.model || undefined, config
           } });
         } else if (frame.id === 2) {
-          threadId = str(obj(obj(frame.result).thread).id);
+          const result = obj(frame.result), thread = obj(result.thread);
+          rejectAgyModel(str(result.model), str(result.modelProvider) || str(thread.modelProvider));
+          threadId = str(thread.id);
           if (!threadId) throw new Error("未获得 Codex 会话 ID。");
           // Persist the thread with turn/start before publishing the ID. A stop that
           // happens as soon as the ID appears can then resume; thread/start alone leaves no rollout.

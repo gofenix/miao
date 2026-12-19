@@ -2,7 +2,7 @@ import type { MarkdownView } from "obsidian";
 import type { JSX } from "preact";
 import { memo } from "preact/compat";
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Shape, NoteContext, Message } from "../core/types";
+import type { Attachment, Shape, NoteContext, Message } from "../core/types";
 import type { VaultChat } from "../core/vaultChatRunner";
 import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { AgentIcon } from "./agentIcon";
@@ -74,6 +74,27 @@ export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, 
     onNewChat?.();
   }
 
+  async function submit(text: string, files: Attachment[], immediate = false) {
+    const any = mentionedAnyAgent(text, AGENT_ORDER);
+    if (any && !runtime.agents.includes(any)) {
+      throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他 Agent 或在设置中启用。");
+    }
+    const mentioned = mentionedAgent(text, runtime.agents);
+    const choice = mentioned ? runtime.choiceFor(mentioned) : runtime.value;
+    let context = currentNote();
+    const view = chat.attachNote && context ? currentNoteView?.() : undefined;
+    if (context && view?.file?.path === context.path && view.getMode() === "source") {
+      const editor = view.editor;
+      const from = editor.posToOffset(editor.getCursor("from"));
+      const to = editor.posToOffset(editor.getCursor("to"));
+      context = { ...context, editor: { anchor: { from, to, target: "body" }, snapshot: editor.getValue() } };
+    }
+    if (immediate && active === chat.active && chat.matchesActiveNote(chat.attachNote ? context : undefined))
+      return chat.steer(text);
+    chat.send(text, files, context, choice, runtime.value, session ? undefined : runtime.choices);
+    if (collapsed) setShape("expanded");
+  }
+
   return <section class="miao-chat">
     <header class="miao-chat-header" onPointerDown={drag}>
       <button class="miao-pill miao-session-trigger" type="button" ref={trigger}
@@ -124,31 +145,14 @@ export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, 
           edit: (key, text) => chat.editQueued(key, text), remove: key => chat.cancelQueued(key),
           resume: chat.paused.has(session.id) ? () => chat.resumeQueue(session.id) : undefined
         } : undefined}
-        steer={activeReply?.agent && active?.canSteer && active.item.runtime ? { runtime: active.item.runtime, send: text => chat.steer(text) } : undefined}
+        steer={activeReply?.agent && active?.canSteer && active.item.runtime ? { runtime: active.item.runtime, send: text => submit(text, [], true) } : undefined}
         stop={active && session?.id === active.chatId ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
           aria-label={chat.attachNote ? "已附带当前笔记：" + note.path + "（点击取消）" : "附带当前笔记：" + note.path}
           title={note.path} aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
           {chat.attachNote ? <><Icon name="file" size={14} /><span>{filename}</span></> : <><Icon name="plus" size={13} /><span>附带 {filename}</span></>}
         </button>}
-        submit={(text, files) => {
-          const any = mentionedAnyAgent(text, AGENT_ORDER);
-          if (any && !runtime.agents.includes(any)) {
-            throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他 Agent 或在设置中启用。");
-          }
-          const mentioned = mentionedAgent(text, runtime.agents);
-          const choice = mentioned ? runtime.choiceFor(mentioned) : runtime.value;
-          let context = currentNote();
-          const view = chat.attachNote && context ? currentNoteView?.() : undefined;
-          if (context && view?.file?.path === context.path && view.getMode() === "source") {
-            const editor = view.editor;
-            const from = editor.posToOffset(editor.getCursor("from"));
-            const to = editor.posToOffset(editor.getCursor("to"));
-            context = { ...context, editor: { anchor: { from, to, target: "body" }, snapshot: editor.getValue() } };
-          }
-          chat.send(text, files, context, choice, runtime.value, session ? undefined : runtime.choices);
-          if (collapsed) setShape("expanded");
-        }} />
+        submit={submit} />
     </footer>
   </section>;
 }

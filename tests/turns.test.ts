@@ -440,7 +440,7 @@ it("queues against the latest written note even if the user navigates away", asy
   expect(comments.queues.size).toBe(0);
 });
 
-it("does not run corrections until the cancelled worker settles or apply its stale output", async () => {
+it.each(["direct", "queued"])("pauses a %s Claude restart until staged edits are reviewed", async mode => {
   const { comments, run, draft, answer, writes } = mockComments();
   await comments.open("note.md"); draft();
   let finish!: () => void;
@@ -448,11 +448,30 @@ it("does not run corrections until the cancelled worker settles or apply its sta
   const first = comments.send("edit", [], undefined, cc);
   await vi.waitFor(() => expect(finish).toBeDefined());
   const id = comments.selected!;
-  await comments.steer(id, "keep the title");
+  if (mode === "direct") await comments.steer(id, "keep the title");
+  else {
+    await comments.send("keep the title", [], id, cc, true);
+    await comments.promoteQueued(id, comments.queues.get(id)![0]!.id);
+  }
   expect(run.mock.calls[0]![0].request.signal.aborted).toBe(true);
   expect(run).toHaveBeenCalledTimes(1);
   finish(); await first;
-  expect(writes()).toBe(1);
+  expect(writes()).toBe(0);
+  const reply = comments.threads[0]!.messages[1]!;
+  expect(reply.editRecord).toMatchObject({ status: "conflict", proposed: initial.replace("old", "new") });
+  const key = comments.queues.get(id)![0]!.id;
+  expect(comments.canResumeQueue(id)).toBe(false);
+  expect(comments.queuedAction(id, key)).toBeUndefined();
+  comments.resumeQueue(id);
+  await comments.promoteQueued(id, key);
+  expect(run).toHaveBeenCalledOnce();
+  const resume: boolean[] = [];
+  comments.subscribe(() => resume.push(comments.canResumeQueue(id)));
+  await comments.resolveEdit(id, reply.id, "keep");
+  expect(resume.at(-1)).toBe(true);
+  expect(comments.queuedAction(id, key)).toBe("send");
+  comments.resumeQueue(id);
+  await vi.waitFor(() => expect(writes()).toBe(1), { interval: 1 });
   expect(run.mock.calls[1]![0].request.prompt).toContain("keep the title");
   expect(run.mock.calls[1]![0].base).toBe(initial);
   expect(comments.threads[0]?.messages[1]?.status).toBe("stopped");
@@ -522,4 +541,92 @@ it("never interrupts legacy ACP Claude to steer, but still accepts queued turns"
   await comments.send("next", [], thread.id, cc, true);
   await first;
   expect(run.mock.calls.map(([job]) => job.request.signal.aborted)).toEqual([false, false]);
+});
+
+it.each([
+  ["error", "tool failed", true],
+  ["stopped", undefined, false],
+  ["done", "Pi turn ended with length.", true],
+  ["done", "stopReason: length", false]
+] as const)("keeps %s (%s) title/body changes for explicit retry and undo", async (status, error, body) => {
+  const { run, send, rename, update, files, sidecars, original, renamed, comments } = mockTitleComments(body);
+  const proposed = body ? initial.replace("old", "new") : initial;
+  run.mockResolvedValueOnce({ status, error, text: "partial", segments: [], proposed, proposedTitle: "New title" });
+  const { thread, reply, undo } = await send();
+  expect(reply.status).toBe(status === "stopped" ? "stopped" : "error");
+  expect(rename).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+  expect(sidecars.get(original)?.[0]?.messages.at(-1)?.editRecord).toMatchObject({
+    status: "conflict", proposed, base: initial, title: { before: "Old title", after: "New title" }
+  });
+  await comments.resolveEdit(thread.id, reply.id, "retry");
+  expect(files.get(renamed)).toBe(proposed);
+  expect(reply.editRecord?.status).toBe("applied");
+  await undo();
+  expect(files.get(original)).toBe(initial);
+});
+
+it.each([false, true])("never hands a private annotation to Pi after deleting its neighboring ask (legacy=%s)", async legacy => {
+  const { comments, run, draft, saved } = mockComments();
+  await comments.open("note.md");
+  draft();
+  await comments.send("P", []);
+  const thread = comments.threads[0]!;
+  expect(thread.messages[0]?.personal).toBe(true);
+  if (legacy) delete thread.messages[0]!.personal;
+  run.mockResolvedValueOnce({ status: "done", text: "R", segments: [], sessionId: "codex" });
+  await comments.send("Q", [], thread.id, { agent: "codex", model: "", thinking: "" });
+  await comments.removeMessage(thread.id, thread.messages[1]!.id);
+  expect(saved()[0]!.messages[0]?.personal).toBe(true);
+  await comments.send("next", [], thread.id, { agent: "pi", model: "", thinking: "" });
+  const request = run.mock.calls[1]![0].request;
+  expect(request.history?.map(m => m.text)).toEqual(["P", "R"]);
+  expect(request.handoff ?? "").not.toContain('"text":"P"');
+});
+
+it("restarts Claude automatically once the stopped worker settles without edits", async () => {
+  const { comments, draft, run, writes } = mockComments();
+  await comments.open("note.md");
+  draft();
+  let settle!: () => void;
+  run.mockImplementationOnce(async ({ base }) => {
+    await new Promise<void>(resolve => { settle = resolve; });
+    return { status: "stopped", text: "partial", segments: [], proposed: base };
+  });
+  const first = comments.send("first", [], undefined, cc);
+  await vi.waitFor(() => expect(settle).toBeDefined(), { interval: 1 });
+  const id = comments.selected!;
+  await comments.steer(id, "correction");
+  expect(run).toHaveBeenCalledOnce();
+  settle();
+  await first;
+  expect(run.mock.calls.map(([job]) => job.request.prompt)).toEqual(["first", "correction"]);
+  expect(comments.threads[0]?.messages[1]?.editRecord).toBeUndefined();
+  expect(writes()).toBe(1);
+});
+
+it("keeps a real steering follow-up in the handoff after removing the original question", async () => {
+  const { comments, run, draft } = mockComments();
+  await comments.open("note.md");
+  draft();
+  await comments.send("P", []);
+  const thread = comments.threads[0]!;
+  delete thread.messages[0]!.personal;
+  let settle!: () => void;
+  run.mockImplementationOnce(async ({ request }) => {
+    request.steering!.send = async () => {};
+    await new Promise<void>(resolve => { settle = resolve; });
+    return { status: "done", text: "R", segments: [] };
+  });
+  const pending = comments.send("Q", [], thread.id, { agent: "codex", model: "", thinking: "" });
+  await vi.waitFor(() => expect(settle).toBeDefined(), { interval: 1 });
+  await comments.steer(thread.id, "S");
+  settle();
+  await pending;
+  thread.messages[2]!.at = thread.messages[3]!.at + 1;
+  await comments.removeMessage(thread.id, thread.messages[1]!.id);
+  await comments.send("next", [], thread.id, { agent: "pi", model: "", thinking: "" });
+  const request = run.mock.calls[1]![0].request;
+  expect(request.history?.map(m => m.text)).toEqual(["P", "S", "R"]);
+  expect(JSON.parse(request.handoff!).messages.map((m: { text: string }) => m.text)).toEqual(["S", "R"]);
 });

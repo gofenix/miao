@@ -57,3 +57,59 @@ it.each([
     chat.dispose();
   }
 });
+
+it.each([
+  ["pi", "same"], ["pi", "path"], ["codex", "selection"], ["claude", "snapshot"], ["pi", "detached"]
+] as const)("checks the editor at direct %s steer time (%s)", async (agent, change) => {
+  const choice = { agent, model: "chosen", thinking: "high" };
+  const runtime = new RuntimeSelection({ [agent]: vi.fn() }, choice, vi.fn());
+  const steer = vi.fn(async () => {});
+  const chat = new VaultChat(
+    { list: async () => [], get: async () => undefined, save: async () => {}, delete: async () => [] },
+    async request => {
+      if (agent !== "claude") request.steering!.send = steer;
+      await new Promise<void>(resolve => request.signal.addEventListener("abort", () => resolve()));
+    }, vi.fn(), vi.fn()
+  );
+  const original = { path: "a.md", title: "a", editor: { snapshot: "original", anchor: { from: 1, to: 3, target: "body" as const } } };
+  chat.send("start", [], original, choice);
+  await vi.waitFor(() => expect(chat.session?.messages.at(-1)?.role).toBe("assistant"), { interval: 1 });
+  const draft = new Draft("follow-up"), host = document.createElement("div");
+  let path = original.path, to = 3;
+  const getValue = vi.fn(() => "original");
+  const currentNoteView = () => ({
+    file: { path }, getMode: () => "source",
+    editor: { getValue, getCursor: (side: string) => side === "from" ? 1 : to, posToOffset: (n: number) => n }
+  } as unknown as MarkdownView);
+  act(() => render(<ChatView chat={chat} shape="collapsed" setShape={vi.fn()} openFile={vi.fn()}
+    currentNote={() => ({ path, title: "note" })} currentNoteView={currentNoteView} draft={draft}
+    runtime={runtime} actions={{ attach: vi.fn(), remove: vi.fn(), report: vi.fn() }} />, host));
+  try {
+    if (change === "path") path = "b.md";
+    if (change === "selection") to = 4;
+    if (change === "snapshot") getValue.mockReturnValue("unsaved");
+    if (change === "detached") act(() => chat.toggleAttachNote());
+    expect(getValue).not.toHaveBeenCalled();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(".miao-follow-actions button")!.click();
+      getValue.mockReturnValue("later");
+      await vi.waitFor(() => expect(draft.text).toBe(""), { interval: 1 });
+    });
+    expect(getValue).toHaveBeenCalledTimes(change === "detached" ? 0 : 1);
+    expect(chat.active?.abort.signal.aborted).toBe(false);
+    if (change === "same") {
+      expect(steer).toHaveBeenCalledWith("follow-up");
+      expect(chat.queue).toEqual([]);
+    } else {
+      expect(steer).not.toHaveBeenCalled();
+      expect(chat.queue).toHaveLength(1);
+      expect(chat.queue[0]).toMatchObject({ text: "follow-up", runtime: choice, note: change === "detached" ? undefined : {
+        path, editor: { anchor: { from: 1, to }, snapshot: change === "snapshot" ? "unsaved" : "original" }
+      } });
+      expect(chat.queuedAction(chat.queue[0]!.id)).toBe(agent === "claude" ? "restart" : undefined);
+    }
+  } finally {
+    act(() => render(null, host));
+    chat.dispose();
+  }
+});

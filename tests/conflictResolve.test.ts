@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DocExecutor, NoteAccess } from "../src/core/comments";
 import { InlineAgent } from "../src/core/inlineAgent";
 import { conflictRegions, resolvePrefer } from "../src/core/threeWayMerge";
@@ -302,7 +302,7 @@ describe("inline conflict resolvePrefer", () => {
     board.dispose();
   });
 
-  it("runs a correction queue without applying a prior incomplete proposed first", async () => {
+  it("parks direct Claude corrections until the stopped draft is resolved", async () => {
     const notes = memoryNotes("A\n");
     const board = new PresenceBoard();
     const seen: string[] = [];
@@ -335,6 +335,16 @@ describe("inline conflict resolvePrefer", () => {
     await expect(inline.steer(session.id, "纠正：只要 A-fixed")).resolves.toBeUndefined();
     releaseFirst();
     await pending;
+    expect(session.phase).toBe("conflict");
+    expect(session.draft?.proposed).toBe("A\nOLD\n");
+    expect(notes.doc).toBe("A\n");
+    expect(seen).toEqual([]);
+    const queued = inline.queueOf(session.id)[0]!;
+    expect(queued.text).toBe("纠正：只要 A-fixed");
+    expect(inline.queuedAction(session.id, queued.id)).toBeUndefined();
+    await inline.resolveConflict(session.id, "keep");
+    await inline.promoteQueued(session.id, queued.id);
+    await vi.waitFor(() => expect(session.phase).toBe("done"), { interval: 1 });
     expect(notes.doc).toBe("A-fixed\n");
     expect(notes.doc).not.toContain("OLD");
     expect(seen[0]).toBe("A\n"); // correction saw the original, not OLD

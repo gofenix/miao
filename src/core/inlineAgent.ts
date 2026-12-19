@@ -8,19 +8,10 @@ import { mapPoint, mapRangeThrough, rangesOverlap, type TextChange } from "./pos
 import { PresenceBoard } from "./presence";
 import { Serial } from "./storage";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
-import { errorText, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range } from "./types";
+import { errorText, incompleteAgentResult, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range } from "./types";
 import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
-
-/** Incomplete / truncated agent output must never auto-merge into the note. */
-function incompleteAgentResult(status: string | undefined, error?: string): boolean {
-  if (status !== "done") return true;
-  const text = (error ?? "").toLowerCase();
-  return text.includes("stopreason") && text.includes("length")
-    || /\bpi turn ended with length\b/i.test(error ?? "")
-    || /\bwith length\b/i.test(error ?? "");
-}
 
 function composeRange(at: number | Range): Range {
   const from = Math.max(0, typeof at === "number" ? at : at.from);
@@ -338,6 +329,7 @@ export class InlineAgent extends Observable {
     if (session.runningRuntime?.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
     const item = { id: uid(), text, runtime: session.runningRuntime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
+    active.restartKey = item.id;
     active.abort.abort();
     this.publish();
   }

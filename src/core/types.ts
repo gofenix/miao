@@ -21,6 +21,8 @@ export type CommentEditRecord = {
 export type FileUndo = { path: string; before: string | null; after: string; reverted?: boolean };
 export type Reaction = { emoji: string; at: number };
 export type Message = {
+  /** Local annotation. Still available to explicit history queries. */
+  personal?: true;
   id: string; role: "user" | "assistant"; text: string; at: number; editedAt?: number; retrying?: boolean; reactions?: Reaction[];
   attachments?: Attachment[]; segments?: LiveChatSegment[]; changes?: FileChange[];
   agent?: AgentKind; sourcePath?: string; durationMs?: number; editRecord?: CommentEditRecord; fileUndo?: FileUndo[];
@@ -56,6 +58,15 @@ export function uid(): string { return globalThis.crypto.randomUUID(); }
 export function message(role: Message["role"], text: string, attachments?: Attachment[]): Message {
   return { id: uid(), role, text, at: Date.now(), attachments };
 }
+/** Incomplete / truncated agent output must never auto-merge into the note. */
+export function incompleteAgentResult(status: string | undefined, error?: string): boolean {
+  if (status !== "done") return true;
+  const text = (error ?? "").toLowerCase();
+  return text.includes("stopreason") && text.includes("length")
+    || /\bpi turn ended with length\b/i.test(error ?? "")
+    || /\bwith length\b/i.test(error ?? "");
+}
+
 export function errorText(error: unknown): string {
   // Avoid rendering terminal escape codes or credential-shaped text in an Obsidian pane.
   return (error instanceof Error ? error.message : String(error))
