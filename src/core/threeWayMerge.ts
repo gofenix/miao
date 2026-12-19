@@ -20,18 +20,25 @@ function identical(a: LineHunk, b: LineHunk): boolean {
   return a.from === b.from && a.to === b.to && a.lines.join("") === b.lines.join("");
 }
 /** Map a base-line index through a side's hunks into that side's line index. */
-function mapBaseLine(baseLine: number, side: LineHunk[]): number {
+function mapBaseLine(baseLine: number, side: LineHunk[], bias: "left" | "right", preview = false): number {
   let shift = 0;
   for (const edit of side) {
-    if (edit.from >= baseLine) break;
+    // At a boundary, only a pure insertion has distinct left and right positions.
+    if (edit.from > baseLine) break;
+    if (edit.from === baseLine) {
+      if (bias === "right" && edit.from === edit.to) shift += edit.lines.length;
+      break;
+    }
     const removed = edit.to - edit.from;
     const inserted = edit.lines.length;
     if (edit.to > baseLine) {
       // Interior of a multi-line hunk: keep sibling human lines when only part conflicts.
       const offset = baseLine - edit.from;
       if (removed === inserted) return edit.from + shift + offset;
-      const ratio = inserted / Math.max(removed, 1);
-      return edit.from + shift + Math.min(inserted, Math.floor(offset * ratio));
+      // Unequal lengths give no reliable correspondence inside this replacement.
+      // A preview can include the whole hunk, but a write must never guess.
+      if (preview) return edit.from + shift + (bias === "right" ? 0 : inserted);
+      throw new Error("冲突位置无法安全映射，未采用 AI。");
     }
     shift += inserted - removed;
   }
@@ -40,9 +47,9 @@ function mapBaseLine(baseLine: number, side: LineHunk[]): number {
 
 /** Span occupied by a base hunk after it has been applied into `side`'s document. */
 function hunkSpanIn(side: LineHunk[], hunk: LineHunk): { from: number; to: number } {
-  const from = mapBaseLine(hunk.from, side);
+  const from = mapBaseLine(hunk.from, side, "left");
   if (hunk.from === hunk.to) return { from, to: from + hunk.lines.length };
-  return { from, to: mapBaseLine(hunk.to, side) };
+  return { from, to: mapBaseLine(hunk.to, side, "left") };
 }
 export function threeWayMerge(base: string, current: string, proposed: string): MergeResult {
   if (base === current) return { kind: "clean", text: proposed, autoMerged: false };
@@ -94,8 +101,8 @@ export function resolvePrefer(
     if (!conflicts.length) {
       const same = ours.some(existing => overlaps(existing, edit) && identical(existing, edit));
       if (same) continue;
-      const from = mapBaseLine(edit.from, ours);
-      const to = edit.from === edit.to ? from : mapBaseLine(edit.to, ours);
+      const from = mapBaseLine(edit.from, ours, "right");
+      const to = edit.from === edit.to ? from : mapBaseLine(edit.to, ours, "left");
       if (from > to || from < 0 || to > cur.length) {
         throw new Error("冲突位置无法安全映射，未采用 AI。");
       }
@@ -116,8 +123,8 @@ export function resolvePrefer(
       plans.push({ from, to, lines: edit.lines });
       continue;
     }
-    const from = mapBaseLine(edit.from, ours);
-    const to = mapBaseLine(edit.to, ours);
+    const from = mapBaseLine(edit.from, ours, "right");
+    const to = mapBaseLine(edit.to, ours, "left");
     if (from > to || from < 0 || to > cur.length) {
       throw new Error("冲突位置无法安全映射，未采用 AI。");
     }
@@ -149,10 +156,14 @@ export function conflictRegions(base: string, current: string, proposed: string)
     if (!conflicts.length) continue;
     const from = Math.min(edit.from, ...conflicts.map(item => item.from));
     const to = Math.max(edit.to, ...conflicts.map(item => item.to));
-    const curFrom = mapBaseLine(from, ours);
-    const curTo = mapBaseLine(to, ours);
-    const propFrom = mapBaseLine(from, theirs);
-    const propTo = mapBaseLine(to, theirs);
+    // Exclude adjacent insertions from replacements, but show both inserted
+    // spans when the conflict itself is a pair of same-point insertions.
+    const startBias = from === to ? "left" : "right";
+    const endBias = from === to ? "right" : "left";
+    const curFrom = mapBaseLine(from, ours, startBias, true);
+    const curTo = mapBaseLine(to, ours, endBias, true);
+    const propFrom = mapBaseLine(from, theirs, startBias, true);
+    const propTo = mapBaseLine(to, theirs, endBias, true);
     regions.push({
       currentFrom: curFrom + 1,
       currentTo: Math.max(curFrom + 1, curTo),

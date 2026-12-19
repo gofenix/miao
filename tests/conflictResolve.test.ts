@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DocExecutor, NoteAccess } from "../src/core/comments";
 import { InlineAgent } from "../src/core/inlineAgent";
+import { conflictRegions, resolvePrefer } from "../src/core/threeWayMerge";
 import { PresenceBoard } from "../src/core/presence";
 function memoryNotes(initial: string): NoteAccess & { doc: string; versions: string[] } {
   const state = { doc: initial, versions: [initial] as string[] };
@@ -17,6 +18,42 @@ function memoryNotes(initial: string): NoteAccess & { doc: string; versions: str
     renameTitle: async () => "Note.md"
   };
 }
+
+describe("conflict boundaries", () => {
+  it.each(["ours", "theirs"] as const)("preserves human inserts at both replacement edges when preferring %s", prefer => {
+    const base = "A\nB\nC\n";
+    const current = "humanA\nB\nbefore\nC\nafter\n";
+    const proposed = "aiA\nB\naiC\n";
+    const first = prefer === "ours" ? "humanA" : "aiA";
+    expect(resolvePrefer(base, current, proposed, prefer).text).toBe(first + "\nB\nbefore\naiC\nafter\n");
+  });
+
+  it("excludes a boundary insert when adopting a replacement with an interior conflict", () => {
+    const base = "A\nB\nC\n";
+    const current = "insert\nA\nhumanB\nC\n";
+    const proposed = "aiA\naiB\nC\n";
+    expect(conflictRegions(base, current, proposed)[0]?.currentText).toBe("A\nhumanB\n");
+    expect(resolvePrefer(base, current, proposed, "theirs").text).toBe("insert\naiA\naiB\nC\n");
+  });
+
+  it.each(["aiA\nB\nC\n", "A\naiB\nC\n"])("refuses ambiguous partial writes while previewing the full human hunk (%j)", proposed => {
+    const base = "A\nB\nC\n";
+    const current = "humanA\nhumanB\ninsert\nC\n";
+    expect(conflictRegions(base, current, proposed)[0]?.currentText).toBe("humanA\nhumanB\ninsert\n");
+    expect(resolvePrefer(base, current, proposed, "ours").text).toBe(current);
+    expect(() => resolvePrefer(base, current, proposed, "theirs")).toThrow("无法安全映射");
+  });
+
+  it("previews both same-point insertions after an earlier human insertion", () => {
+    const base = "A\nB\n";
+    const current = "intro\nA\nfirst\nsecond\nB\n";
+    const proposed = "A\nai\nB\n";
+    expect(conflictRegions(base, current, proposed)).toEqual([{
+      currentFrom: 3, currentTo: 4, currentText: "first\nsecond\n", proposedText: "ai\n", baseText: ""
+    }]);
+    expect(resolvePrefer(base, current, proposed, "theirs").text).toBe("intro\nA\nai\nB\n");
+  });
+});
 
 describe("inline conflict resolvePrefer", () => {
   it("keeps non-overlapping human edits when adopting AI", async () => {

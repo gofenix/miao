@@ -29,13 +29,14 @@ type InlinePaint = {
   queue: InlineFollowUp[];
   segmentSig: string;
   editSig: string;
-  conflictSig: string;
+  current?: string;
+  proposed?: string;
 };
 
 type InlineActions = {
   stop: (id: string) => void;
   setExpanded: (id: string, value: boolean) => void;
-  resolve: (id: string, action: "overwrite" | "keep") => void | Promise<void>;
+  resolve: (id: string, action: "overwrite" | "keep", displayedCurrent?: string) => void | Promise<void>;
   cancelCompose: (id: string) => void;
   dismiss: (id: string) => void;
   resumeCompose: (id: string) => void;
@@ -87,9 +88,8 @@ function paintOf(session: InlineSession, queue: InlineFollowUp[]): InlinePaint {
     editSig: edit
       ? [edit.status, edit.reverted ? "1" : "0", edit.addedLines, edit.removedLines, edit.diffLines.length].join("/")
       : "",
-    conflictSig: session.draft
-      ? String(session.draft.current.length) + "/" + String(session.draft.proposed.length)
-      : ""
+    current: session.draft?.current,
+    proposed: session.draft?.proposed
   };
 }
 
@@ -117,7 +117,7 @@ class InlineBlock extends WidgetType {
       a.expanded === b.expanded && a.error === b.error && a.agent === b.agent &&
       a.model === b.model && a.thinking === b.thinking &&
       a.retrying === b.retrying && a.turnStartedAt === b.turnStartedAt &&
-      a.segmentSig === b.segmentSig && a.editSig === b.editSig && a.conflictSig === b.conflictSig &&
+      a.segmentSig === b.segmentSig && a.editSig === b.editSig && a.current === b.current && a.proposed === b.proposed &&
       a.queue.length === b.queue.length &&
       a.queue.every((item, i) => item.id === b.queue[i]?.id && item.text === b.queue[i]?.text);
   }
@@ -202,7 +202,7 @@ class InlineBlock extends WidgetType {
     setText(agent, AGENT_LABELS[paint.agent]);
 
     const ensureBtn = (cls: string, label: string, onClick: (event: MouseEvent) => void): HTMLButtonElement => {
-      let btn = bar!.querySelector("." + cls) as HTMLButtonElement | null;
+      let btn = bar!.querySelector("." + cls.split(" ").join(".")) as HTMLButtonElement | null;
       if (!btn) {
         btn = document.createElement("button");
         btn.type = "button";
@@ -350,14 +350,14 @@ class InlineBlock extends WidgetType {
       const regions = this.actions.conflictSummary(paint.id);
       setText(note, regions.length
         ? `有 ${regions.length} 处冲突（约第 ${regions.map(r => r.currentFrom).join("、")} 行），采用 AI 版本仅替换冲突部分`
-        : "正文存在冲突，已保留双方改动");
+        : "AI 草稿待确认");
       ensureBtn("miao-text-button miao-inline-keep", "保留当前版本", event => {
         event.preventDefault();
         void Promise.resolve(this.actions.resolve(paint.id, "keep")).catch(this.actions.report);
       });
       ensureBtn("miao-text-button miao-inline-take", "采用 AI 版本", event => {
         event.preventDefault();
-        void Promise.resolve(this.actions.resolve(paint.id, "overwrite")).catch(this.actions.report);
+        void Promise.resolve(this.actions.resolve(paint.id, "overwrite", paint.current)).catch(this.actions.report);
       });
     } else if (paint.phase === "done") {
       removeSel(".miao-inline-stop, .miao-inline-keep, .miao-inline-take");
@@ -421,7 +421,7 @@ class InlineBlock extends WidgetType {
       if (!regions.length) {
         const empty = document.createElement("div");
         empty.className = "miao-inline-status";
-        empty.textContent = "双方改动存在重叠，可保留当前版本，或仅在冲突部分采用 AI 版本。";
+        empty.textContent = "未发现重叠改动。可保留当前版本，或将 AI 草稿合并到正文。";
         conflictEl.append(empty);
       }
     } else {
@@ -590,7 +590,7 @@ function actionsFor(bridge: InlineBridge): InlineActions {
   return {
     stop: id => bridge.inline.stop(id),
     setExpanded: (id, expanded) => bridge.inline.setExpanded(id, expanded),
-    resolve: (id, action) => bridge.inline.resolveConflict(id, action),
+    resolve: (id, action, displayedCurrent) => bridge.inline.resolveConflict(id, action, displayedCurrent),
     cancelCompose: id => bridge.inline.cancelCompose(id),
     dismiss: id => bridge.inline.dismiss(id),
     resumeCompose: id => bridge.inline.resumeCompose(id),

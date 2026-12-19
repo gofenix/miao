@@ -1,3 +1,5 @@
+import { historyKey } from "../src/core/noteHistory";
+import { moveFolderHistory, PendingDrafts, vaultHistory } from "../src/core/noteRecovery";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ChatStore } from "../src/core/chatStore";
 import { CommentStore } from "../src/core/commentStore";
@@ -99,5 +101,56 @@ describe("PluginStorage", () => {
     await storage.removeAttachment(attach.path);
     expect(adapter.files.has(storage.path(attach.path))).toBe(false);
     await expect(storage.attach(new File(["bad"], "a.bin", { type: "application/octet-stream" }))).rejects.toThrow("PNG");
+  });
+});
+
+describe("note recovery on rename", () => {
+  const edit = { engine: "pi", source: "slash", prompt: "fix", before: "a", after: "b" } as const;
+
+  it("serializes a folder move between writes and preserves recovery after reload", async () => {
+    const history = vaultHistory(storage);
+    const first = history.record("a/b/n.md", edit);
+    const sibling = history.record("ab/n.md", edit);
+    const move = moveFolderHistory(history, "a", "c", [{ path: "c/b/n.md" }, { path: "ab/n.md" }]);
+    const duplicate = history.rename("a/b/n.md", "c/b/n.md");
+    const second = history.record("c/b/n.md", { ...edit, before: "b", after: "z" });
+    await Promise.all([first, sibling, move, duplicate, second]);
+    const loaded = vaultHistory(storage);
+    expect(await loaded.list("a/b/n.md")).toEqual([]);
+    expect(await loaded.list("ab/n.md")).toHaveLength(1);
+    expect((await loaded.list("c/b/n.md")).map(x => x.id)).toEqual([(await second).id, (await first).id]);
+    expect(await loaded.restore("c/b/n.md", (await second).id, "z")).toMatchObject({ ok: true, text: "b" });
+  });
+
+  it("archives a previous occupant separately and retains the source on failed writes", async () => {
+    const history = vaultHistory(storage);
+    const source = await history.record("a.md", edit);
+    const previous = await history.record("b.md", { ...edit, before: "unrelated" });
+    adapter.fail = historyKey("b.md");
+    await expect(history.rename("a.md", "b.md")).rejects.toThrow("write failed");
+    expect(await history.get("a.md", source.id)).toEqual(source);
+    expect(await history.get("b.md", previous.id)).toEqual(previous);
+    await history.rename("a.md", "b.md");
+    expect(await history.get("b.md", source.id)).toEqual(source);
+    expect(await history.get("b.md", previous.id)).toBeUndefined();
+    expect([...adapter.files].some(([key, value]) =>
+      key.includes("/history/archive-") && JSON.parse(String(value)).entries[0].id === previous.id)).toBe(true);
+  });
+
+  it("moves dismissed drafts across folder and file renames without dropping concurrent writes", async () => {
+    const drafts = new PendingDrafts(storage);
+    const row = { notePath: "a/b.md", base: "a", current: "b", proposed: "c", prompt: "x", range: { from: 1, to: 1 }, at: 1 };
+    await Promise.all([
+      drafts.save("dismissed", row),
+      drafts.save("sibling", { ...row, notePath: "ab/b.md" }),
+      drafts.rename("a", "c"),
+      drafts.save("new", { ...row, notePath: "c/b.md" }),
+      drafts.rename("c/b.md", "c/d.md"),
+      drafts.remove("new")
+    ]);
+    expect(await new PendingDrafts(storage).load()).toEqual({
+      dismissed: { ...row, notePath: "c/d.md" },
+      sibling: { ...row, notePath: "ab/b.md" }
+    });
   });
 });

@@ -65,6 +65,8 @@ export type HistoryFile = {
 export type HistoryStore = {
   read(notePath: string): Promise<HistoryFile>;
   write(notePath: string, file: HistoryFile): Promise<void>;
+  remove?(notePath: string): Promise<void>;
+  archive?(file: HistoryFile): Promise<void>;
 };
 
 export type RestoreResult =
@@ -145,6 +147,20 @@ export function showEntry(entry: HistoryEntry) {
 export class NoteHistory {
   private readonly serial = new Serial();
   constructor(private readonly store: HistoryStore) {}
+
+  rename(from: string, to: string): Promise<void> {
+    return this.serial.run(async () => {
+      if (from === to) return;
+      if (!this.store.remove || !this.store.archive) throw new Error("历史存储不支持迁移。");
+      const source = await this.readFile(from);
+      if (!source.entries.length) return;
+      const previous = await this.readFile(to);
+      if (previous.entries.length) await this.store.archive(previous);
+      // A failed write must leave the original intact for recovery.
+      await this.store.write(to, { ...source, notePath: to });
+      await this.store.remove(from);
+    });
+  }
 
   list(notePath: string): Promise<HistorySummary[]> {
     return this.serial.run(async () => {

@@ -329,7 +329,7 @@ export class InlineAgent extends Observable {
     if (draft) draft.reviewedAt = Date.now();
   }
 
-  async resolveConflict(id: string, action: "overwrite" | "keep"): Promise<void> {
+  async resolveConflict(id: string, action: "overwrite" | "keep", displayedCurrent?: string): Promise<void> {
     const session = this.sessions.get(id);
     const draft = session?.draft;
     if (!session || session.phase !== "conflict" || !draft) return;
@@ -342,13 +342,31 @@ export class InlineAgent extends Observable {
       this.publish();
       return;
     }
+    if (displayedCurrent !== undefined && displayedCurrent !== draft.current) {
+      throw new Error("预览有更新，请查看最新内容后再采用 AI 版本。");
+    }
     let next = draft.current;
+    let latest: string | undefined;
+    const stale = new Error("正文在查看之后有更新，已刷新预览，请重新确认后再采用 AI 版本。");
     await this.writes.run(async () => {
       await this.notes.update(session.notePath, current => {
-        if (current !== draft.current) throw new Error("正文在查看之后有更新，请确认最新内容后再试。");
+        // A second click queued before a refresh cannot confirm the new preview.
+        if (session.draft !== draft || this.sessions.get(id) !== session) throw stale;
+        if (current !== draft.current) {
+          latest = current;
+          throw stale;
+        }
         // Prefer AI only on conflict hunks — keep non-overlapping human edits (e.g. section B).
         next = resolvePrefer(draft.base, current, draft.proposed, "theirs").text;
         return next;
+      }).catch(async error => {
+        if (error === stale && latest !== undefined && session.draft === draft && this.sessions.get(id) === session) {
+          session.draft = { base: draft.base, current: latest, proposed: draft.proposed };
+          session.editRecord = editRecord(draft.base, draft.proposed, "conflict", latest);
+          this.publish();
+          await this.persistDraft(session);
+        }
+        throw error;
       });
     });
     if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");

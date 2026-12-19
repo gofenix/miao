@@ -21,7 +21,8 @@ import { ChatStore } from "./core/chatStore";
 import { CommentStore } from "./core/commentStore";
 import { VaultChat } from "./core/vaultChatRunner";
 import { docAgentRunner } from "./core/docAgentRunner";
-import { NoteHistory, historyKey, type HistoryFile, type HistorySource } from "./core/noteHistory";
+import type { NoteHistory, HistorySource } from "./core/noteHistory";
+import { moveFolderHistory, PendingDrafts, vaultHistory } from "./core/noteRecovery";
 import { prepareHistoryBinding } from "./runtime/historyBinding";
 import type { AgentLocation } from "./core/agentLocation";
 import { renameMarkdownTitle, updateMarkdownNote } from "./editor/noteWrite";
@@ -170,10 +171,7 @@ export default class MiaoObsidian extends Plugin {
     this.historyTool = this.adapter.getFullPath(this.storage.path("miao-history.cjs"));
     this.historyRoot = this.adapter.getFullPath(this.storage.path(""));
     this.piHistoryExtension = this.adapter.getFullPath(this.storage.path("miao-history-pi.js"));
-    this.history = new NoteHistory({
-      read: async notePath => this.storage.read(historyKey(notePath), { notePath, base: "", entries: [] as HistoryFile["entries"] }),
-      write: async (notePath, file) => this.storage.write(historyKey(notePath), file)
-    });
+    this.history = vaultHistory(this.storage);
     // One NoteGate for Slash / comments / vault-chat restore / vault undo — same per-note serial.
     const noteGate = new NoteGate();
     this.chat = new VaultChat(new ChatStore(this.storage), (request, observer) => this.execute(this.adapter.getBasePath(), request, observer),
@@ -223,25 +221,7 @@ export default class MiaoObsidian extends Plugin {
       const status = conflict ? "正文修改有冲突" : reply.status === "error" ? "回复失败" : "已回复";
       new Notice(`${path.split("/").pop()} · 评论${status}`);
     });
-    type InlineDraftRow = {
-      notePath: string; base: string; current: string; proposed: string; prompt: string;
-      range: { from: number; to: number }; at: number;
-    };
-    // Serialize every pending.json read-modify-write — concurrent save/remove must not clobber.
-    const inlineDraftIo = new Serial();
-    const inlineDrafts = {
-      save: (id: string, draft: InlineDraftRow) => inlineDraftIo.run(async () => {
-        const all = await this.storage.read<Record<string, InlineDraftRow>>("inline-drafts/pending.json", {});
-        all[id] = draft;
-        await this.storage.write("inline-drafts/pending.json", all);
-      }),
-      remove: (id: string) => inlineDraftIo.run(async () => {
-        const all = await this.storage.read<Record<string, InlineDraftRow>>("inline-drafts/pending.json", {});
-        if (!(id in all)) return;
-        delete all[id];
-        await this.storage.write("inline-drafts/pending.json", all);
-      })
-    };
+    const inlineDrafts = new PendingDrafts(this.storage);
     this.inline = new InlineAgent(
       noteAccess, runDoc, this.presence, this.report,
       () => this.entryChoice("slash"),
@@ -261,11 +241,11 @@ export default class MiaoObsidian extends Plugin {
       agent => this.runtimeSelection.choiceFor(agent),
       inlineDrafts
     );
-    void inlineDraftIo.run(async () => {
-      const pending = await this.storage.read<Record<string, InlineDraftRow>>("inline-drafts/pending.json", {});
+    await inlineDrafts.load().then(pending => {
       if (this.disposed) return;
       for (const [id, draft] of Object.entries(pending)) this.inline.restorePersisted(id, draft);
     }).catch(this.report);
+    if (this.disposed) return;
     this.register(this.comments.subscribe(this.syncCommentViews));
     this.register(this.comments.subscribe(this.syncPresence));
     this.register(this.chat.subscribe(this.syncPresence));
@@ -332,6 +312,15 @@ export default class MiaoObsidian extends Plugin {
     this.registerEvent(vault.on("rename", (file, oldPath) => {
       this.track(file, "rename", oldPath);
       this.inline?.renameNote(oldPath, file.path);
+      if (!(file instanceof TFile) || /\.md$/i.test(oldPath)) {
+        void inlineDrafts.rename(oldPath, file.path).catch(this.report);
+        const next = file.path;
+        if (file instanceof TFile) {
+          void this.history.rename(oldPath, next).catch(this.report);
+        } else {
+          void moveFolderHistory(this.history, oldPath, next, vault.getMarkdownFiles()).catch(this.report);
+        }
+      }
       this.applied.renameNote(oldPath, file.path);
       const move = file instanceof TFile ? this.titleMoves.get(file) : undefined;
       if (move?.from === oldPath) move.migration ??= this.moveComments(oldPath, file.path);
