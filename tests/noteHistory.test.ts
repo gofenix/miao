@@ -204,6 +204,29 @@ describe("history tool binding", () => {
     await binding.dispose();
   });
 
+  it.each(["未保存\nbody", ""])("keeps the editor buffer private to the staging file (%j)", async snapshot => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "miao-editor-"));
+    dirs.push(root);
+    const live = path.join(root, "note.md");
+    await writeFile(live, "disk");
+    const anchor = { from: 0, to: snapshot.length, target: "body" };
+    const binding = await prepareHistoryBinding({
+      note: "note.md", files: { body: live }, anchor, tools: { history: "/plugin/miao-history.cjs" }, historyRoot: root
+    }, "/plugin/ext.js", undefined, { liveBody: live, snapshot });
+    dirs.push(binding.root);
+    expect(binding.liveBody).toBe(live);
+    expect(binding.snapshot).toBe(snapshot);
+    expect(await readFile(binding.location.files.body, "utf8")).toBe(snapshot);
+    expect(await readFile(live, "utf8")).toBe("disk");
+    const location = JSON.parse(await readFile(binding.locationFile, "utf8"));
+    expect(location).toEqual({ note: "note.md", files: { body: binding.location.files.body }, anchor,
+      tools: { history: "/plugin/miao-history.cjs" }, historyRoot: root });
+    const config = JSON.parse(await readFile(binding.mcpConfigFile, "utf8"));
+    expect(config.mcpServers["miao-history"].args).not.toContain("--live");
+    expect(binding.env.MIAO_LIVE_BODY).toBeUndefined();
+    await binding.dispose();
+  });
+
   it("embeds MIAO_LOCATION in mcp config so selection survives filtered process env", () => {
     const location = {
       note: "doc.md",

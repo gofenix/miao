@@ -488,12 +488,13 @@ export default class MiaoObsidian extends Plugin {
     const liveBody = this.adapter.getFullPath(note.path);
     const location: AgentLocation = {
       note: note.path,
+      anchor: note.editor?.anchor,
       files: { body: liveBody },
       tools: { history: this.historyTool },
       historyRoot: this.historyRoot
     };
     // Controlled staging body — tools never write the live vault path directly.
-    return prepareHistoryBinding(location, this.piHistoryExtension, undefined, { liveBody });
+    return prepareHistoryBinding(location, this.piHistoryExtension, undefined, { liveBody, snapshot: note.editor?.snapshot });
   }
   private async execute(cwd: string, input: TurnRequest, observer: RuntimeObserver): Promise<void> {
     const { history, handoffFrom, ...request } = input;
@@ -587,16 +588,18 @@ export default class MiaoObsidian extends Plugin {
   private openInlineAi(editor: Editor, view: MarkdownView): void {
     const path = view.file?.path;
     if (!path || !this.inline) return;
-    const cursor = editor.getCursor();
-    const line = editor.getLine(cursor.line);
-    // Only `/` or `/filter` with the caret at end-of-token — never touch prose.
-    const slashTok = line.match(/^\/[^\s/]*$/);
-    let at = editor.posToOffset(cursor);
-    if (slashTok && cursor.ch === line.length) {
-      editor.replaceRange("", { line: cursor.line, ch: 0 }, { line: cursor.line, ch: line.length });
-      at = editor.posToOffset({ line: cursor.line, ch: 0 });
+    const start = editor.getCursor("from"), end = editor.getCursor("to");
+    let from = editor.posToOffset(start), to = editor.posToOffset(end);
+    if (from === to) {
+      const line = editor.getLine(start.line);
+      // A selected slash token is prose; only clean up a leftover command at the caret.
+      if (start.ch === line.length && /^\/[^\s/]*$/.test(line)) {
+        const lineStart = { line: start.line, ch: 0 };
+        editor.replaceRange("", lineStart, start);
+        from = to = editor.posToOffset(lineStart);
+      }
     }
-    const session = this.inline.openCompose(path, at);
+    const session = this.inline.openCompose(path, { from, to });
     focusInlineCompose(session.id);
   }
   private syncCommentViews = (): void => {
@@ -1038,21 +1041,17 @@ export default class MiaoObsidian extends Plugin {
   }
   private noteContext = (): NoteContext | undefined => {
     const note = this.lastFile;
-    if (!note) return;
-    const cache = this.app.metadataCache.getFileCache(note);
-    const frontmatter = cache?.frontmatter;
-    let frontmatterText: string | undefined;
-    try { frontmatterText = frontmatter ? JSON.stringify(frontmatter, (key, value) => key === "position" ? undefined : value).slice(0, 4000) : undefined; }
-    catch { /* invalid or circular metadata */ }
-    return { path: note.path, title: note.basename, metadata: {
-      frontmatter: frontmatterText,
-      tags: cache?.tags?.slice(0, 40).map(item => item.tag),
-      links: cache?.links?.slice(0, 40).map(item => item.link)
-    } };
+    return note && { path: note.path, title: note.basename };
+  };
+  private currentNoteView = (): MarkdownView | undefined => {
+    // The sidebar can own focus. Never borrow a selection from another split.
+    const workspace = this.app.workspace;
+    const view = workspace.getActiveViewOfType(MarkdownView) ?? workspace.getMostRecentLeaf()?.view;
+    return view instanceof MarkdownView ? view : undefined;
   };
   private chatProps = (): ChatProps => ({
     chat: this.chat, shape: this.shape, setShape: shape => void this.setShape(shape).catch(this.report),
-    draft: this.dockerDraft, currentNote: this.noteContext, actions: this.actions,
+    draft: this.dockerDraft, currentNote: this.noteContext, currentNoteView: this.currentNoteView, actions: this.actions,
     openFile: path => void this.app.workspace.openLinkText(path, "", false).catch(this.report),
     runtime: this.chatRuntime,
     onNewChat: () => {

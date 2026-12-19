@@ -1,9 +1,9 @@
-import { insertionAnchor, makeAnchor, resolveAnchor } from "./anchorEngine";
+import { insertionAnchor, makeAnchor } from "./anchorEngine";
 import { changedRanges } from "./appliedEdits";
 import type { DocExecutor, NoteAccess } from "./comments";
 import { lineDiff } from "./lineDiff";
 import { Observable } from "./observable";
-import { lineBounds, mapPoint, rangesOverlap, type TextChange } from "./positionMap";
+import { mapPoint, mapRangeThrough, rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
 import { Serial } from "./storage";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
@@ -20,6 +20,11 @@ function incompleteAgentResult(status: string | undefined, error?: string): bool
     || /\bwith length\b/i.test(error ?? "");
 }
 
+function composeRange(at: number | Range): Range {
+  const from = Math.max(0, typeof at === "number" ? at : at.from);
+  return { from, to: typeof at === "number" ? from : Math.max(from, at.to) };
+}
+
 export type InlinePhase = "compose" | "running" | "writing" | "done" | "conflict" | "stopped" | "error";
 
 export type InlineFollowUp = {
@@ -33,7 +38,7 @@ export type InlineFollowUp = {
 export type InlineSession = {
   id: string;
   notePath: string;
-  /** Zero-width (or resolved) insertion anchor in the note — never holds the prompt text. */
+  /** Exact selection or caret in the note. The widget and presence mark only use its start. */
   range: Range;
   /** True when the insertion point was deleted; avoid rewriting at doc start. */
   approximate: boolean;
@@ -138,9 +143,8 @@ export class InlineAgent extends Observable {
   }
 
   beginCompose(notePath: string, range: Range, prompt = ""): InlineSession {
-    const at = Math.max(0, range.from);
     const session: InlineSession = {
-      id: uid(), notePath, range: { from: at, to: at }, approximate: false,
+      id: uid(), notePath, range: composeRange(range), approximate: false,
       phase: "compose", prompt, runtime: this.runtimeOf(),
       startedAt: Date.now(), liveText: "", messages: [], expanded: false
     };
@@ -154,18 +158,19 @@ export class InlineAgent extends Observable {
    * Open a single teal compose block at `at`, or reuse the one already there.
    * Protects non-empty drafts and in-flight runs — never stacks a second block.
    */
-  openCompose(notePath: string, at: number, prompt = ""): InlineSession {
-    const pos = Math.max(0, at);
-    const hit = this.list(notePath).find(item => item.range.from === pos);
+  openCompose(notePath: string, at: number | Range, prompt = ""): InlineSession {
+    const range = composeRange(at);
+    const hit = this.list(notePath).find(item => item.range.from === range.from);
     if (hit) {
       if (hit.phase === "compose" || hit.phase === "running" || hit.phase === "writing" || hit.phase === "conflict") {
+        if (hit.phase === "compose" && typeof at !== "number") hit.range = range;
         this.publish();
         return hit;
       }
       // Terminal chrome still occupying the slot — drop it so a fresh compose can open.
       this.drop(hit.id);
     }
-    return this.beginCompose(notePath, { from: pos, to: pos }, prompt);
+    return this.beginCompose(notePath, range, prompt);
   }
 
   updateCompose(id: string, prompt: string, range?: Range): void {
@@ -173,8 +178,7 @@ export class InlineAgent extends Observable {
     if (!session || (session.phase !== "compose" && session.phase !== "stopped" && session.phase !== "error")) return;
     session.prompt = prompt;
     if (range) {
-      const at = Math.max(0, range.from);
-      session.range = { from: at, to: at };
+      session.range = composeRange(range);
       session.approximate = false;
     }
     this.syncPresence(session);
@@ -231,6 +235,13 @@ export class InlineAgent extends Observable {
     if (!changes.length) return;
     for (const session of this.sessions.values()) {
       if (session.notePath !== notePath) continue;
+      if (session.range.from < session.range.to) {
+        const mapped = mapRangeThrough(session.range, changes);
+        if (mapped) {
+          session.range = mapped;
+          continue;
+        }
+      }
       // Zero-width anchors use assoc=-1 to match block widget side:-1 — same-point typing
       // stays below the block; edits above still shift the anchor forward.
       const next = mapPoint(session.range.from, changes, -1);
@@ -561,10 +572,7 @@ export class InlineAgent extends Observable {
       if (this.closed || active.abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       active.base = base;
       const prompt = session.messages.filter(item => item.role === "user").at(-1)?.text ?? session.prompt;
-      const hint = Math.min(Math.max(0, session.range.from), Math.max(0, base.length));
-      const bounds = this.anchorBounds(base, hint);
-      // Prefer a real quote span; empty-line / EOF slash uses an explicit zero-width insertion.
-      const anchor = (bounds.from < bounds.to ? makeAnchor(base, bounds) : undefined) ?? insertionAnchor(base, hint);
+      const anchor = makeAnchor(base, session.range) ?? insertionAnchor(base, session.range.from);
       const thread = {
         id: session.id,
         anchor: structuredClone(anchor),
@@ -687,23 +695,6 @@ export class InlineAgent extends Observable {
     // Keep stop/error/done chrome until the user dismisses or continues — never auto-evaporate the prompt.
   }
 
-  /**
-   * Prefer a non-empty line span for quote anchors. Blank line / EOF returns a
-   * zero-width range at the caret — callers use insertionAnchor for context.json.
-   */
-  private anchorBounds(base: string, hint: number): Range {
-    const at = Math.min(Math.max(0, hint), Math.max(0, base.length));
-    if (!base.length) return { from: 0, to: 0 };
-    let bounds = lineBounds(base, Math.min(at, Math.max(0, base.length - 1)));
-    if (bounds.from < bounds.to) return bounds;
-    const start = base.lastIndexOf("\n", Math.max(0, at - 1)) + 1;
-    const nl = base.indexOf("\n", at);
-    const end = nl < 0 ? base.length : nl;
-    if (end > start) return { from: start, to: end };
-    // Empty line or EOF: keep the caret as an explicit zero-width insertion point.
-    return { from: at, to: at };
-  }
-
   private persistDraft(session: InlineSession): Promise<void> {
     const draft = session.draft;
     if (!draft || !this.drafts) return Promise.resolve();
@@ -754,12 +745,9 @@ export class InlineAgent extends Observable {
       session.draft = { base, current, proposed };
       return editRecord(base, proposed, "conflict", current, proposed);
     }
-    const hint = Math.min(session.range.from, decision.next.length);
-    const line = lineBounds(decision.next, hint);
-    const anchor = (line.from < line.to ? makeAnchor(decision.next, line) : undefined)
-      ?? insertionAnchor(decision.next, hint);
-    const resolved = resolveAnchor(anchor, decision.next);
-    if (resolved.range) session.range = { from: resolved.range.from, to: resolved.range.from };
+    // The editor has already mapped the write. Never re-anchor to the surrounding line.
+    const at = Math.min(session.range.from, decision.next.length);
+    session.range = { from: at, to: at };
     return {
       ...editRecord(base, proposed, "applied", decision.current, decision.next),
       autoMerged: decision.merged

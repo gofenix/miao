@@ -1,3 +1,4 @@
+import type { MarkdownView } from "obsidian";
 import type { JSX } from "preact";
 import { memo } from "preact/compat";
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -13,6 +14,7 @@ import { Draft, EmptyState, Icon, IconButton, useObservable, type UIActions } fr
 
 export type ChatProps = {
   chat: VaultChat; shape: Shape; setShape: (shape: Shape) => void; currentNote: () => NoteContext | undefined;
+  currentNoteView?: () => MarkdownView | undefined;
   openFile: (path: string) => void; draft: Draft; actions: UIActions; runtime: RuntimeSelection;
   onNewChat?: () => void;
   drag?: (event: JSX.TargetedPointerEvent<HTMLElement>) => void;
@@ -33,7 +35,7 @@ const MessageRow = memo(function MessageRow({ item, chat, text, actions, source,
   </article>;
 });
 
-export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, actions, runtime, onNewChat, drag }: ChatProps) {
+export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, openFile, draft, actions, runtime, onNewChat, drag }: ChatProps) {
   useObservable(chat);
   useObservable(runtime);
   const quote = useQuote(text => draft.quote(text));
@@ -135,7 +137,15 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
           }
           const mentioned = mentionedAgent(text, runtime.agents);
           const choice = mentioned ? runtime.choiceFor(mentioned) : runtime.value;
-          chat.send(text, files, currentNote(), choice, runtime.value);
+          let context = currentNote();
+          const view = chat.attachNote && context ? currentNoteView?.() : undefined;
+          if (context && view?.file?.path === context.path && view.getMode() === "source") {
+            const editor = view.editor;
+            const from = editor.posToOffset(editor.getCursor("from"));
+            const to = editor.posToOffset(editor.getCursor("to"));
+            context = { ...context, editor: { anchor: { from, to, target: "body" }, snapshot: editor.getValue() } };
+          }
+          chat.send(text, files, context, choice, runtime.value);
           if (collapsed) setShape("expanded");
         }} />
     </footer>

@@ -697,7 +697,8 @@ export function inlineAiEditorExtension(bridge: InlineBridge): Extension {
         }, 48);
       };
       const off = bridge.inline.subscribe(schedule);
-      paint();
+      // CM6 disallows synchronous dispatch during plugin initialization.
+      schedule();
       return {
         update(update) {
           if (!update.docChanged) return;
@@ -711,7 +712,8 @@ export function inlineAiEditorExtension(bridge: InlineBridge): Extension {
           update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
             changes.push({ from: fromA, to: toA, insert: inserted.toString() });
           });
-          if (changes.length) bridge.inline.mapNote(path, changes);
+          // CM6 reports old-document offsets. Map right to left so earlier edits cannot shift later offsets.
+          if (changes.length) bridge.inline.mapNote(path, changes.reverse());
         },
         destroy() {
           clearTimeout(timer);

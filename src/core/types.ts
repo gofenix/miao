@@ -46,7 +46,11 @@ export type CommentThread = {
   proposal?: { base: string; proposed: string };
 };
 export type NoteComments = { id: string; threads: CommentThread[] };
-export type NoteContext = { path: string; title: string; metadata?: unknown };
+export type NoteContext = {
+  path: string; title: string;
+  /** Kept on the pending turn only. Offsets refer to this exact editor buffer. */
+  editor?: { anchor: Range & { target: "body" }; snapshot: string };
+};
 export type QueuedFollowUp = { id: string; text: string; attachments: Attachment[]; note?: NoteContext; sourcePath?: string; runtime?: RuntimeChoice };
 export function uid(): string { return globalThis.crypto.randomUUID(); }
 export function message(role: Message["role"], text: string, attachments?: Attachment[]): Message {

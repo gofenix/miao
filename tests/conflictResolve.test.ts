@@ -410,3 +410,58 @@ describe("inline conflict resolvePrefer", () => {
     board.dispose();
   });
 });
+
+describe("inline writing targets", () => {
+  it.each([
+    { doc: "hello world", from: 3, to: 3 },
+    { doc: "hello world\n", from: 12, to: 12 },
+    { doc: "hello world", from: 2, to: 5 },
+    { doc: "abc\ndef\nghi", from: 2, to: 9 }
+  ])("sends exact offsets $from…$to and never snaps back to the line start", async ({ doc, from, to }) => {
+    const notes = memoryNotes(doc);
+    const board = new PresenceBoard();
+    const calls: Parameters<DocExecutor>[0][] = [];
+    const execute: DocExecutor = async job => {
+      calls.push(job);
+      return { status: "done", text: "ok", segments: [], proposed: doc.slice(0, from) + "!" + doc.slice(to) };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+    const session = inline.openCompose("n.md", { from, to });
+    const pending = inline.send(session.id, "write");
+    expect(board.get(session.id)?.range).toEqual({ from, to: from });
+    await pending;
+    expect(calls[0]?.thread.anchor).toMatchObject({ offsetHint: from, quote: doc.slice(from, to),
+      prefix: doc.slice(0, from), suffix: doc.slice(to) });
+    expect(session.phase).toBe("done");
+    expect(session.range).toEqual({ from, to: from });
+    inline.dispose();
+    board.dispose();
+  });
+
+  it("maps an edited selection and falls back to its caret when the selection disappears", async () => {
+    const notes = memoryNotes("abXYZde");
+    const board = new PresenceBoard();
+    const calls: Parameters<DocExecutor>[0][] = [];
+    const execute: DocExecutor = async job => {
+      calls.push(job);
+      return { status: "done", text: "ok", segments: [], proposed: job.base };
+    };
+    const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
+    const session = inline.openCompose("n.md", 2, "draft");
+    expect(inline.openCompose("n.md", { from: 2, to: 5 })).toBe(session);
+    expect(session.prompt).toBe("draft");
+    inline.mapNote("n.md", [{ from: 0, to: 0, insert: "!" }]);
+    inline.mapNote("n.md", [{ from: 4, to: 5, insert: "yz" }]);
+    expect(session.range).toEqual({ from: 3, to: 7 });
+    notes.doc = "!abXyzZde";
+    await inline.send(session.id, "write");
+    expect(calls[0]?.thread.anchor).toMatchObject({ offsetHint: 3, quote: "XyzZ" });
+    const next = inline.openCompose("n.md", { from: 3, to: 7 });
+    inline.mapNote("n.md", [{ from: 3, to: 7, insert: "" }]);
+    notes.doc = "!abde";
+    await inline.send(next.id, "write");
+    expect(calls[1]?.thread.anchor).toMatchObject({ offsetHint: 3, quote: "", prefix: "!ab", suffix: "de" });
+    inline.dispose();
+    board.dispose();
+  });
+});

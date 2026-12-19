@@ -27,6 +27,8 @@ export type PrepareHistoryOptions = {
    * Restore tools write only the staging file; the plugin applies via three-way merge.
    */
   liveBody?: string;
+  /** Editor text captured with the selection, including unsaved changes. */
+  snapshot?: string;
 };
 
 export type McpServerOptions = {
@@ -82,7 +84,7 @@ export async function prepareHistoryBinding(
     let bodyPath = path.resolve(location.files.body);
     let snapshot = "";
     if (liveBody) {
-      snapshot = await readFile(liveBody, "utf8");
+      snapshot = options?.snapshot ?? await readFile(liveBody, "utf8");
       bodyPath = path.join(root, "body.md");
       await writeFile(bodyPath, snapshot);
     } else {
@@ -95,9 +97,11 @@ export async function prepareHistoryBinding(
     };
     const locationFile = path.join(root, "location.json");
     const mcpConfigFile = path.join(root, "mcp.json");
+    // Restore must read the same buffer as the anchor. Only the plugin merges it back.
+    const toolLiveBody = options?.snapshot === undefined ? liveBody : undefined;
     await Promise.all([
       writeFile(locationFile, agentLocationJson(bound)),
-      writeFile(mcpConfigFile, JSON.stringify(mcpConfigDocument(bound, nodeCommand, { liveBody, locationFile }), null, 2))
+      writeFile(mcpConfigFile, JSON.stringify(mcpConfigDocument(bound, nodeCommand, { liveBody: toolLiveBody, locationFile }), null, 2))
     ]);
     // Only MIAO_* — do not prepend plugin dir to PATH, do not clobber found.env.PATH.
     const env: NodeJS.ProcessEnv = {
@@ -106,7 +110,7 @@ export async function prepareHistoryBinding(
       MIAO_HISTORY_ROOT: bound.historyRoot,
       MIAO_NOTE: bound.note,
       MIAO_BODY: bodyPath,
-      ...(liveBody ? { MIAO_LIVE_BODY: liveBody } : {})
+      ...(toolLiveBody ? { MIAO_LIVE_BODY: toolLiveBody } : {})
     };
     return {
       location: bound,
