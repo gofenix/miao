@@ -1,0 +1,764 @@
+import { insertionAnchor, makeAnchor, resolveAnchor } from "./anchorEngine";
+import { changedRanges } from "./appliedEdits";
+import type { DocExecutor, NoteAccess } from "./comments";
+import { lineDiff } from "./lineDiff";
+import { Observable } from "./observable";
+import { lineBounds, mapPoint, rangesOverlap, type TextChange } from "./positionMap";
+import { PresenceBoard } from "./presence";
+import { Serial } from "./storage";
+import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
+import { errorText, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range } from "./types";
+import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice } from "../runtime/runtimeSelection";
+import { applyNativeSession, resumableNativeSession } from "./nativeSession";
+
+/** Incomplete / truncated agent output must never auto-merge into the note. */
+function incompleteAgentResult(status: string | undefined, error?: string): boolean {
+  if (status !== "done") return true;
+  const text = (error ?? "").toLowerCase();
+  return text.includes("stopreason") && text.includes("length")
+    || /\bpi turn ended with length\b/i.test(error ?? "")
+    || /\bwith length\b/i.test(error ?? "");
+}
+
+export type InlinePhase = "compose" | "running" | "writing" | "done" | "conflict" | "stopped" | "error";
+
+export type InlineFollowUp = {
+  id: string;
+  text: string;
+  runtime: RuntimeChoice;
+  correction?: boolean;
+  oneShot?: boolean;
+};
+
+export type InlineSession = {
+  id: string;
+  notePath: string;
+  /** Zero-width (or resolved) insertion anchor in the note — never holds the prompt text. */
+  range: Range;
+  /** True when the insertion point was deleted; avoid rewriting at doc start. */
+  approximate: boolean;
+  phase: InlinePhase;
+  prompt: string;
+  runtime: RuntimeChoice;
+  startedAt: number;
+  /** Reset on every actual send/dispatch — used for live elapsed, not compose time. */
+  turnStartedAt?: number;
+  liveText: string;
+  segments?: LiveChatSegment[];
+  retrying?: boolean;
+  error?: string;
+  editRecord?: CommentEditRecord;
+  /** Expandable agent transcript kept for this session (not a permanent comment). */
+  messages: Message[];
+  expanded: boolean;
+  /** Soft conflict draft: keep user text + proposed for recovery. */
+  draft?: { base: string; current: string; proposed: string; reviewedAt?: number };
+  /** Hide the teal chrome while keeping the session for hover undo / resume. */
+  quiet?: boolean;
+  runtimeSession?: string;
+  runtimeAgent?: AgentKind;
+  runtimeSessions?: Partial<Record<AgentKind, { id: string; count: number; protocol?: number }>>;
+  sessionProtocol?: number;
+};
+
+export type InlineAppliedNotice = {
+  sessionId: string;
+  notePath: string;
+  edit: CommentEditRecord;
+  range: Range;
+  /** Ranges of the agent write in the post-apply document. */
+  changed: Range[];
+};
+
+/** Durable recovery payload for conflict / interrupted writeback (task-boundary I/O only). */
+export type InlineDraftStore = {
+  save: (id: string, draft: {
+    notePath: string; base: string; current: string; proposed: string; prompt: string; range: Range; at: number;
+  }) => Promise<void>;
+  remove: (id: string) => Promise<void>;
+};
+
+type ActiveRun = {
+  session: InlineSession;
+  abort: AbortController;
+  steering: import("../runtime/types").Steering;
+  writing: boolean;
+  base: string;
+};
+
+function editRecord(
+  base: string, proposed: string, status: CommentEditRecord["status"],
+  before = base, after = proposed
+): CommentEditRecord {
+  const diffLines = before === after ? [] : lineDiff(before, after);
+  return {
+    base,
+    proposed: status === "applied" ? undefined : proposed,
+    status,
+    autoMerged: false,
+    reverted: false,
+    addedLines: diffLines.reduce((n, item) => n + (item.kind === "add" ? item.lines.length : 0), 0),
+    removedLines: diffLines.reduce((n, item) => n + (item.kind === "remove" ? item.lines.length : 0), 0),
+    diffLines: diffLines.map(item => item.kind === "equal" && item.lines.length > 5
+      ? { ...item, lines: [...item.lines.slice(0, 2), "…\n", ...item.lines.slice(-2)] } : item),
+    beforeApply: before === base ? undefined : before,
+    appliedText: status === "applied" ? after : undefined
+  };
+}
+
+export class InlineAgent extends Observable {
+  readonly sessions = new Map<string, InlineSession>();
+  readonly queues = new Map<string, InlineFollowUp[]>();
+  private readonly active = new Map<string, ActiveRun>();
+  private readonly writes = new Serial();
+  private closed = false;
+  private readonly dropTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(
+    private readonly notes: NoteAccess,
+    private readonly execute: DocExecutor,
+    private readonly presence: PresenceBoard,
+    private readonly report: (error: unknown) => void,
+    private readonly runtimeOf: () => RuntimeChoice,
+    private readonly onApplied?: (notice: InlineAppliedNotice) => void,
+    private readonly agents: () => import("../runtime/runtimeSelection").AgentKind[] = () => ["pi", "claude", "codex"],
+    private readonly choiceFor: (agent: import("../runtime/runtimeSelection").AgentKind) => RuntimeChoice = agent => ({ agent, model: "", thinking: "" }),
+    private readonly drafts?: InlineDraftStore
+  ) { super(); }
+
+  list(notePath?: string): InlineSession[] {
+    const all = [...this.sessions.values()].sort((a, b) => a.startedAt - b.startedAt);
+    return notePath ? all.filter(item => item.notePath === notePath) : all;
+  }
+
+  /** Sessions that still paint a teal block (excludes quiet receipts). */
+  visible(notePath?: string): InlineSession[] {
+    return this.list(notePath).filter(item => !item.quiet);
+  }
+
+  beginCompose(notePath: string, range: Range, prompt = ""): InlineSession {
+    const at = Math.max(0, range.from);
+    const session: InlineSession = {
+      id: uid(), notePath, range: { from: at, to: at }, approximate: false,
+      phase: "compose", prompt, runtime: this.runtimeOf(),
+      startedAt: Date.now(), liveText: "", messages: [], expanded: false
+    };
+    this.sessions.set(session.id, session);
+    this.syncPresence(session);
+    this.publish();
+    return session;
+  }
+
+  /**
+   * Open a single teal compose block at `at`, or reuse the one already there.
+   * Protects non-empty drafts and in-flight runs — never stacks a second block.
+   */
+  openCompose(notePath: string, at: number, prompt = ""): InlineSession {
+    const pos = Math.max(0, at);
+    const hit = this.list(notePath).find(item => item.range.from === pos);
+    if (hit) {
+      if (hit.phase === "compose" || hit.phase === "running" || hit.phase === "writing" || hit.phase === "conflict") {
+        this.publish();
+        return hit;
+      }
+      // Terminal chrome still occupying the slot — drop it so a fresh compose can open.
+      this.drop(hit.id);
+    }
+    return this.beginCompose(notePath, { from: pos, to: pos }, prompt);
+  }
+
+  updateCompose(id: string, prompt: string, range?: Range): void {
+    const session = this.sessions.get(id);
+    if (!session || (session.phase !== "compose" && session.phase !== "stopped" && session.phase !== "error")) return;
+    session.prompt = prompt;
+    if (range) {
+      const at = Math.max(0, range.from);
+      session.range = { from: at, to: at };
+      session.approximate = false;
+    }
+    this.syncPresence(session);
+    this.publish();
+  }
+
+  /** Session-local agent/model/thinking — does not mutate comment/float defaults. */
+  setRuntime(id: string, change: Partial<RuntimeChoice>): void {
+    const session = this.sessions.get(id);
+    if (!session || (session.phase !== "compose" && session.phase !== "stopped" && session.phase !== "error")) return;
+    if (change.agent && change.agent !== session.runtime.agent) {
+      const fallback = this.choiceFor(change.agent);
+      session.runtime = {
+        agent: change.agent,
+        model: change.model ?? fallback.model,
+        thinking: change.thinking ?? fallback.thinking
+      };
+    } else {
+      session.runtime = { ...session.runtime, ...change };
+    }
+    this.syncPresence(session);
+    this.publish();
+  }
+
+  /** Soft-hide the block; session stays for hover undo until drop. */
+  quiet(id: string): void {
+    const session = this.sessions.get(id);
+    if (!session || session.phase === "running" || session.phase === "writing") return;
+    session.quiet = true;
+    this.presence.remove(id);
+    this.publish();
+  }
+
+  queueOf(id: string): InlineFollowUp[] {
+    return this.queues.get(id) ?? [];
+  }
+
+  cancelCompose(id: string): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    if (session.phase === "compose" || session.phase === "stopped" || session.phase === "error" || session.phase === "done") {
+      this.drop(id);
+    }
+  }
+
+  setExpanded(id: string, expanded: boolean): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    session.expanded = expanded;
+    this.publish();
+  }
+
+  mapNote(notePath: string, changes: TextChange[]): void {
+    if (!changes.length) return;
+    for (const session of this.sessions.values()) {
+      if (session.notePath !== notePath) continue;
+      // Zero-width anchors use assoc=-1 to match block widget side:-1 — same-point typing
+      // stays below the block; edits above still shift the anchor forward.
+      const next = mapPoint(session.range.from, changes, -1);
+      session.range = { from: next, to: next };
+    }
+    // Presence ranges are mapped once by presenceExtension; syncPresence would double-shift them.
+    this.publish();
+  }
+
+  renameNote(oldPath: string, newPath: string): void {
+    for (const session of this.sessions.values()) {
+      if (session.notePath === oldPath || session.notePath.startsWith(oldPath + "/")) {
+        session.notePath = newPath + session.notePath.slice(oldPath.length);
+      }
+    }
+    this.presence.renameNote(oldPath, newPath);
+    this.publish();
+  }
+
+  overlapsWorking(notePath: string, range: Range, exceptId?: string): boolean {
+    return this.list(notePath).some(item =>
+      item.id !== exceptId && (item.phase === "running" || item.phase === "writing") && rangesOverlap(item.range, range));
+  }
+
+  conflictSummary(id: string): ReturnType<typeof conflictRegions> {
+    const draft = this.sessions.get(id)?.draft;
+    if (!draft) return [];
+    return conflictRegions(draft.base, draft.current, draft.proposed);
+  }
+
+  async send(id: string, text: string, runtime?: RuntimeChoice, queue = false): Promise<void> {
+    const session = this.sessions.get(id);
+    if (!session || this.closed || !text.trim()) return;
+    session.quiet = false;
+    // Per-message @Agent routing — does not mutate the session selector or settings.
+    const any = mentionedAnyAgent(text, AGENT_ORDER);
+    if (any && !this.agents().includes(any)) {
+      throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他 Agent 或在设置中启用。");
+    }
+    const mentioned = mentionedAgent(text, this.agents());
+    const turn = runtime ?? (mentioned ? this.choiceFor(mentioned) : session.runtime);
+    const oneShot = !!mentioned && !runtime;
+    if (this.active.has(id) || this.queues.has(id)) {
+      if (!queue) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
+      this.queues.set(id, [...this.queues.get(id) ?? [], { id: uid(), text, runtime: turn, oneShot }]);
+      this.publish();
+      return;
+    }
+    if (session.phase === "compose" || session.phase === "stopped" || session.phase === "error" || session.phase === "done") {
+      session.prompt = text;
+      session.error = undefined;
+      session.editRecord = undefined;
+      delete session.draft;
+    }
+    session.messages.push(message("user", text));
+    const work = this.dispatch(session, turn, false, !oneShot);
+    if (queue) void work.catch(this.report);
+    else await work;
+  }
+
+  async steer(id: string, text: string): Promise<void> {
+    const active = this.active.get(id);
+    const session = active?.session;
+    if (!active || !session || active.writing || active.abort.signal.aborted)
+      throw new Error("当前任务已结束或正在写入，请作为新消息发送。");
+    if (active.steering.send) {
+      const reply = session.messages.at(-1)!;
+      await active.steering.send(text);
+      session.messages.splice(session.messages.indexOf(reply), 0, message("user", text));
+      this.publish();
+      return;
+    }
+    if (session.runtime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    const item = { id: uid(), text, runtime: session.runtime, correction: true };
+    this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
+    active.abort.abort();
+    this.publish();
+  }
+
+  stop(id: string): void {
+    const first = this.queues.get(id)?.[0];
+    if (first?.correction) this.cancelQueued(id, first.id);
+    this.active.get(id)?.abort.abort();
+  }
+
+  cancelQueued(id: string, key: string): void {
+    const queue = this.queues.get(id);
+    if (!queue) return;
+    this.queues.set(id, queue.filter(item => item.id !== key));
+    if (!(this.queues.get(id)?.length)) this.queues.delete(id);
+    this.publish();
+  }
+
+  /** Mark the conflict draft as reviewed (for stale-check after the user looked at it). */
+  markConflictReviewed(id: string): void {
+    const draft = this.sessions.get(id)?.draft;
+    if (draft) draft.reviewedAt = Date.now();
+  }
+
+  async resolveConflict(id: string, action: "overwrite" | "keep"): Promise<void> {
+    const session = this.sessions.get(id);
+    const draft = session?.draft;
+    if (!session || session.phase !== "conflict" || !draft) return;
+    if (action === "keep") {
+      session.phase = "done";
+      session.editRecord = editRecord(draft.base, draft.proposed, "kept", draft.current, draft.current);
+      delete session.draft;
+      void this.clearDraft(session.id);
+      this.syncPresence(session);
+      this.publish();
+      return;
+    }
+    let next = draft.current;
+    await this.writes.run(async () => {
+      await this.notes.update(session.notePath, current => {
+        if (current !== draft.current) throw new Error("正文在查看之后有更新，请确认最新内容后再试。");
+        // Prefer AI only on conflict hunks — keep non-overlapping human edits (e.g. section B).
+        next = resolvePrefer(draft.base, current, draft.proposed, "theirs").text;
+        return next;
+      });
+    });
+    if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");
+    session.phase = "done";
+    session.editRecord = {
+      ...editRecord(draft.base, draft.proposed, "applied", draft.current, next),
+      autoMerged: true
+    };
+    delete session.draft;
+    void this.clearDraft(session.id);
+    this.syncPresence(session);
+    this.publish();
+    const before = session.editRecord.beforeApply ?? session.editRecord.base;
+    const after = session.editRecord.appliedText ?? before;
+    this.onApplied?.({
+      sessionId: session.id, notePath: session.notePath, edit: session.editRecord, range: session.range,
+      changed: this.changedOf(before, after)
+    });
+    this.scheduleQuiet(session.id);
+  }
+
+  async undo(id: string): Promise<void> {
+    const session = this.sessions.get(id);
+    const edit = session?.editRecord;
+    if (!session || !edit || edit.status !== "applied" || edit.reverted) return;
+    const before = edit.beforeApply ?? edit.base;
+    const applied = edit.appliedText;
+    if (applied == null || before === applied) return;
+    await this.writes.run(() => this.notes.update(session.notePath, current => {
+      const inverse = threeWayMerge(applied, current, before);
+      if (inverse.kind === "conflict") throw new Error("这段正文此后已被修改，未撤销。");
+      return inverse.text;
+    }));
+    edit.reverted = true;
+    this.publish();
+  }
+
+  dismiss(id: string): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    if (session.phase === "running" || session.phase === "writing") return;
+    this.drop(id);
+  }
+
+  /** Collapse a finished/conflict session back into an editable compose prompt. */
+  resumeCompose(id: string): void {
+    const session = this.sessions.get(id);
+    if (!session || session.phase === "running" || session.phase === "writing") return;
+    clearTimeout(this.dropTimers.get(id));
+    this.dropTimers.delete(id);
+    this.queues.delete(id);
+    session.phase = "compose";
+    session.quiet = false;
+    session.liveText = "";
+    session.segments = undefined;
+    session.error = undefined;
+    session.retrying = undefined;
+    session.editRecord = undefined;
+    session.expanded = false;
+    delete session.draft;
+    this.syncPresence(session);
+    this.publish();
+  }
+
+  /**
+   * After a successful write, hide the teal chrome immediately (no receipt bar).
+   * Keep the quiet session around for hover undo / continue — drop on a long TTL.
+   */
+  scheduleQuiet(id: string, hideMs = 0, dropMs = 30 * 60 * 1000): void {
+    clearTimeout(this.dropTimers.get(id));
+    const armDrop = () => {
+      const drop = setTimeout(() => {
+        this.dropTimers.delete(id);
+        const still = this.sessions.get(id);
+        if (still?.phase === "done" && still.quiet) this.drop(id);
+      }, Math.max(0, dropMs - hideMs));
+      this.dropTimers.set(id, drop);
+    };
+    if (hideMs <= 0) {
+      const session = this.sessions.get(id);
+      if (session?.phase === "done") this.quiet(id);
+      armDrop();
+      return;
+    }
+    const hide = setTimeout(() => {
+      const session = this.sessions.get(id);
+      if (session?.phase === "done") this.quiet(id);
+      armDrop();
+    }, hideMs);
+    this.dropTimers.set(id, hide);
+  }
+
+  dispose(): void {
+    this.closed = true;
+    for (const id of this.queues.keys()) this.queues.delete(id);
+    for (const run of this.active.values()) run.abort.abort();
+    for (const timer of this.dropTimers.values()) clearTimeout(timer);
+    this.dropTimers.clear();
+    this.sessions.clear();
+  }
+
+  /** Rehydrate a conflict draft saved at a previous task boundary (plugin reload / dismiss). */
+  restorePersisted(id: string, saved: {
+    notePath: string; base: string; current: string; proposed: string; prompt: string; range: Range;
+  }): InlineSession | undefined {
+    if (this.closed || this.sessions.has(id)) return this.sessions.get(id);
+    const session: InlineSession = {
+      id, notePath: saved.notePath, range: saved.range, approximate: false,
+      phase: "conflict", prompt: saved.prompt, runtime: this.runtimeOf(),
+      startedAt: Date.now(), liveText: "", messages: [], expanded: true,
+      draft: { base: saved.base, current: saved.current, proposed: saved.proposed },
+      editRecord: editRecord(saved.base, saved.proposed, "conflict", saved.current, saved.proposed)
+    };
+    this.sessions.set(id, session);
+    this.publish();
+    return session;
+  }
+
+  private drop(id: string): void {
+    clearTimeout(this.dropTimers.get(id));
+    this.dropTimers.delete(id);
+    this.queues.delete(id);
+    const session = this.sessions.get(id);
+    // Keep durable conflict drafts after chrome dismiss — only clear terminal non-conflict state.
+    if (session && session.phase !== "conflict") void this.clearDraft(id);
+    this.sessions.delete(id);
+    this.presence.remove(id);
+    this.publish();
+  }
+
+  private async dispatch(session: InlineSession, runtime: RuntimeChoice, correction = false, persistRuntime = true): Promise<void> {
+    const active: ActiveRun = { session, abort: new AbortController(), steering: {}, writing: false, base: "" };
+    this.active.set(session.id, active);
+    const preferred = session.runtime;
+    // A new turn (including correction re-run) must not inherit a prior incomplete draft UI.
+    if (session.draft) {
+      delete session.draft;
+      void this.clearDraft(session.id);
+    }
+    session.phase = "running";
+    session.runtime = runtime;
+    session.error = undefined;
+    session.retrying = undefined;
+    session.turnStartedAt = Date.now();
+    // Collapsed by default so streaming progress does not push the user's caret down.
+    session.expanded = false;
+    this.syncPresence(session);
+    this.publish();
+    try {
+      await this.run(session, active, runtime, correction);
+    } finally {
+      this.active.delete(session.id);
+      if (!persistRuntime) session.runtime = preferred;
+      this.publish();
+    }
+    const last = session.messages.at(-1);
+    const head = this.queues.get(session.id)?.[0];
+    // Never advance the queue on a conflict/incomplete draft — only corrections may re-run.
+    const phaseAfter = this.sessions.get(session.id)?.phase;
+    if (head && !this.closed && (head.correction ||
+        (last?.status === "done" && last.editRecord?.status !== "conflict" && phaseAfter === "done"
+          && !active.abort.signal.aborted))) {
+      const queue = this.queues.get(session.id)!;
+      queue.shift();
+      if (!queue.length) this.queues.delete(session.id);
+      session.messages.push(message("user", head.text));
+      await this.dispatch(session, head.runtime, !!head.correction, !head.oneShot);
+    }
+  }
+
+  private async run(session: InlineSession, active: ActiveRun, runtime: RuntimeChoice, correction: boolean): Promise<void> {
+    const reply = message("assistant", "");
+    reply.agent = runtime.agent;
+    session.messages.push(reply);
+    session.liveText = "";
+    session.segments = undefined;
+    session.retrying = undefined;
+    // Align reply.at with the turn clock so durationMs matches the progress row.
+    reply.at = session.turnStartedAt ?? reply.at;
+    this.publish();
+    try {
+      const path = session.notePath;
+      const [base, title] = await Promise.all([this.notes.read(path), this.notes.readTitle(path)]);
+      if (this.closed || active.abort.signal.aborted) throw new DOMException("已停止", "AbortError");
+      active.base = base;
+      const prompt = session.messages.filter(item => item.role === "user").at(-1)?.text ?? session.prompt;
+      const hint = Math.min(Math.max(0, session.range.from), Math.max(0, base.length));
+      const bounds = this.anchorBounds(base, hint);
+      // Prefer a real quote span; empty-line / EOF slash uses an explicit zero-width insertion.
+      const anchor = (bounds.from < bounds.to ? makeAnchor(base, bounds) : undefined) ?? insertionAnchor(base, hint);
+      const thread = {
+        id: session.id,
+        anchor: structuredClone(anchor),
+        messages: session.messages.slice(0, -1).map(item => ({
+          id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, attachments: item.attachments
+        }))
+      };
+      const result = await this.execute({
+        note: { path, title }, base, thread,
+        request: {
+          steering: active.steering,
+          // User prompt only — location lives in scratch context.json / history tools.
+          prompt,
+          signal: active.abort.signal, runtime, images: [],
+          sessionId: resumableNativeSession(session, runtime.agent)
+        },
+        onLive: update => {
+          if (this.sessions.get(session.id) !== session) return;
+          Object.assign(reply, update);
+          session.liveText = update.text;
+          session.segments = update.segments;
+          session.retrying = update.retrying;
+          this.publish();
+        }
+      });
+      // Never drop staged edits just because the teal chrome was dismissed mid-run.
+      if (this.sessions.get(session.id) !== session) this.sessions.set(session.id, session);
+      applyNativeSession(session, runtime.agent, result, session.messages.length);
+      const aborted = active.abort.signal.aborted;
+      Object.assign(reply, {
+        text: result.text, status: aborted ? "stopped" : result.status,
+        segments: result.segments, error: result.error, durationMs: Date.now() - reply.at, retrying: undefined
+      });
+      session.liveText = reply.text;
+      session.segments = reply.segments;
+      session.retrying = undefined;
+      const proposed = result.proposed ?? base;
+      const hasDelta = proposed !== base;
+      // Only a clean completion may auto-merge. Stop / error / length / abort keep a draft.
+      const mayApply = !aborted && !incompleteAgentResult(reply.status, reply.error) && hasDelta;
+      if (mayApply) {
+        active.writing = true;
+        session.phase = "writing";
+        this.syncPresence(session);
+        this.publish();
+        try {
+          reply.editRecord = await this.writes.run(() => this.apply(session, base, proposed, active.abort.signal));
+          session.editRecord = reply.editRecord;
+          if (reply.editRecord.status === "conflict") {
+            session.phase = "conflict";
+            session.draft = { base, current: reply.editRecord.beforeApply ?? base, proposed };
+            await this.persistDraft(session);
+          } else if (reply.editRecord.status === "applied" && reply.editRecord.appliedText != null
+              && reply.editRecord.appliedText !== (reply.editRecord.beforeApply ?? reply.editRecord.base)) {
+            session.phase = "done";
+            await this.clearDraft(session.id);
+            const before = reply.editRecord.beforeApply ?? reply.editRecord.base;
+            const after = reply.editRecord.appliedText;
+            this.onApplied?.({
+              sessionId: session.id, notePath: session.notePath,
+              edit: reply.editRecord, range: session.range,
+              changed: this.changedOf(before, after)
+            });
+            this.scheduleQuiet(session.id);
+          } else {
+            // Claimed apply without a real body delta — keep recoverable draft, never toast success.
+            session.phase = "conflict";
+            session.draft = { base, current: reply.editRecord.beforeApply ?? base, proposed };
+            session.error = "未能写入正文，已保留可恢复草稿。";
+            reply.editRecord = editRecord(base, proposed, "conflict", session.draft.current, proposed);
+            session.editRecord = reply.editRecord;
+            await this.persistDraft(session);
+          }
+        } catch (error) {
+          // Abort or apply failure with a staged delta: never silently drop the draft.
+          session.phase = "conflict";
+          session.draft = { base, current: base, proposed };
+          session.error = active.abort.signal.aborted
+            ? "已停止，未写入正文；已保留可恢复草稿。"
+            : errorText(error);
+          reply.status = active.abort.signal.aborted ? "stopped" : reply.status === "done" ? "error" : reply.status;
+          reply.error = session.error;
+          reply.editRecord = editRecord(base, proposed, "conflict");
+          session.editRecord = reply.editRecord;
+          await this.persistDraft(session);
+        }
+      } else if (hasDelta) {
+        // Incomplete / stopped / truncated output: park as recoverable draft, do not write.
+        session.phase = "conflict";
+        session.draft = { base, current: base, proposed };
+        const reason = aborted || reply.status === "stopped"
+          ? "已停止，未写入正文；已保留可恢复草稿。"
+          : "生成未完成，未写入正文；已保留可恢复草稿。";
+        session.error = reply.error ? reason + "（" + reply.error + "）" : reason;
+        reply.editRecord = editRecord(base, proposed, "conflict");
+        session.editRecord = reply.editRecord;
+        if (reply.status === "done") reply.status = "error";
+        reply.error = session.error;
+        await this.persistDraft(session);
+      } else if (reply.status === "done") {
+        session.phase = "done";
+        session.error = undefined;
+        await this.clearDraft(session.id);
+      } else {
+        session.phase = reply.status === "stopped" ? "stopped" : "error";
+        if (reply.status === "error") session.error = reply.error;
+      }
+    } catch (failure) {
+      reply.status = active.abort.signal.aborted ? "stopped" : "error";
+      session.phase = reply.status;
+      if (reply.status === "error") {
+        reply.error = errorText(failure);
+        session.error = reply.error;
+      }
+    }
+    this.syncPresence(session);
+    this.publish();
+    // Keep stop/error/done chrome until the user dismisses or continues — never auto-evaporate the prompt.
+  }
+
+  /**
+   * Prefer a non-empty line span for quote anchors. Blank line / EOF returns a
+   * zero-width range at the caret — callers use insertionAnchor for context.json.
+   */
+  private anchorBounds(base: string, hint: number): Range {
+    const at = Math.min(Math.max(0, hint), Math.max(0, base.length));
+    if (!base.length) return { from: 0, to: 0 };
+    let bounds = lineBounds(base, Math.min(at, Math.max(0, base.length - 1)));
+    if (bounds.from < bounds.to) return bounds;
+    const start = base.lastIndexOf("\n", Math.max(0, at - 1)) + 1;
+    const nl = base.indexOf("\n", at);
+    const end = nl < 0 ? base.length : nl;
+    if (end > start) return { from: start, to: end };
+    // Empty line or EOF: keep the caret as an explicit zero-width insertion point.
+    return { from: at, to: at };
+  }
+
+  private persistDraft(session: InlineSession): Promise<void> {
+    const draft = session.draft;
+    if (!draft || !this.drafts) return Promise.resolve();
+    return this.drafts.save(session.id, {
+      notePath: session.notePath, base: draft.base, current: draft.current, proposed: draft.proposed,
+      prompt: session.prompt, range: session.range, at: Date.now()
+    }).catch(this.report);
+  }
+
+  private clearDraft(id: string): Promise<void> {
+    return this.drafts?.remove(id).catch(this.report) ?? Promise.resolve();
+  }
+
+  private async noteMatches(path: string, expected: string): Promise<boolean> {
+    if (this.notes.confirmPersisted) return this.notes.confirmPersisted(path, expected);
+    return (await this.notes.read(path)) === expected;
+  }
+
+  private async apply(session: InlineSession, base: string, proposed: string, signal?: AbortSignal): Promise<CommentEditRecord> {
+    let decision: { current: string; next: string; merged: boolean } | undefined;
+    const conflict = new Error("正文有冲突。");
+    try {
+      await this.notes.update(session.notePath, current => {
+        if (signal?.aborted) throw new DOMException("已停止", "AbortError");
+        const result = threeWayMerge(base, current, proposed);
+        if (result.kind === "conflict") {
+          decision = { current, next: current, merged: false };
+          throw conflict;
+        }
+        decision = { current, next: result.text, merged: result.autoMerged };
+        return result.text;
+      });
+    } catch (failure) {
+      if (failure === conflict && decision) {
+        session.draft = { base, current: decision.current, proposed };
+        return editRecord(base, proposed, "conflict", decision.current, proposed);
+      }
+      throw failure;
+    }
+    if (!decision) {
+      session.draft = { base, current: base, proposed };
+      return editRecord(base, proposed, "conflict", base, proposed);
+    }
+    // Task-boundary persistence: editor or disk must still carry the merge; never
+    // treat a stale disk read as success, and never overwrite newer user input.
+    if (!(await this.noteMatches(session.notePath, decision.next))) {
+      const current = await this.notes.read(session.notePath).catch(() => decision!.current);
+      session.draft = { base, current, proposed };
+      return editRecord(base, proposed, "conflict", current, proposed);
+    }
+    const hint = Math.min(session.range.from, decision.next.length);
+    const line = lineBounds(decision.next, hint);
+    const anchor = (line.from < line.to ? makeAnchor(decision.next, line) : undefined)
+      ?? insertionAnchor(decision.next, hint);
+    const resolved = resolveAnchor(anchor, decision.next);
+    if (resolved.range) session.range = { from: resolved.range.from, to: resolved.range.from };
+    return {
+      ...editRecord(base, proposed, "applied", decision.current, decision.next),
+      autoMerged: decision.merged
+    };
+  }
+
+  private changedOf(before: string, after: string): Range[] {
+    return changedRanges(before, after);
+  }
+
+  private syncPresence(session: InlineSession): void {
+    // Keep a zero-width collaborator mark while working so off-screen hints can jump back.
+    if (session.phase === "running" || session.phase === "writing") {
+      this.presence.upsert({
+        id: session.id,
+        agent: session.runtime.agent,
+        source: "slash",
+        notePath: session.notePath,
+        range: { from: session.range.from, to: session.range.from },
+        approximate: session.approximate,
+        label: AGENT_DISPLAY[session.runtime.agent] + " · AI 写作",
+        phase: session.phase === "writing" ? "writing" : "working",
+        taskId: session.id,
+        startedAt: session.startedAt
+      });
+      return;
+    }
+    this.presence.remove(session.id);
+  }
+}

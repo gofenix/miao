@@ -2,21 +2,24 @@ import type { JSX } from "preact";
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Shape, NoteContext } from "../core/types";
 import type { VaultChat } from "../core/vaultChatRunner";
-import { AGENT_LABELS, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
-import { Elapsed, ReplyBody } from "./reply";
-import { Draft, EmptyState, Icon, IconButton, useObservable, type PiState, type UIActions } from "./shared";
+import { CopyMessage, Elapsed, ReplyBody, followBottom, trackScroll, preserveReadingPosition } from "./reply";
+import { Draft, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
 
 export type ChatProps = {
   chat: VaultChat; shape: Shape; setShape: (shape: Shape) => void; currentNote: () => NoteContext | undefined;
-  openFile: (path: string) => void; draft: Draft; actions: UIActions; runtime: RuntimeSelection; piState: PiState; detail?: string;
+  openFile: (path: string) => void; draft: Draft; actions: UIActions; runtime: RuntimeSelection;
+  onNewChat?: () => void;
   drag?: (event: JSX.TargetedPointerEvent<HTMLElement>) => void;
 };
 
-export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, actions, runtime, piState, detail, drag }: ChatProps) {
+export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, actions, runtime, onNewChat, drag }: ChatProps) {
   useObservable(chat);
   useObservable(runtime);
+  const quote = useQuote(text => draft.quote(text));
   const log = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
@@ -32,12 +35,13 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
   const note = currentNote(), agent = AGENT_LABELS[runtime.value.agent];
   const filename = note?.path.split("/").at(-1);
   const activeReply = active && session?.id === active.chatId ? session.messages.at(-1) : undefined;
-  const scrollEnd = () => { if (nearBottom.current && log.current) log.current.scrollTop = log.current.scrollHeight; };
+  const scrollEnd = () => { if (log.current) followBottom(log.current, nearBottom); };
   useLayoutEffect(() => {
     nearBottom.current = true;
     scrollEnd();
-    if (!transcript.current) return;
+    if (!transcript.current || !log.current) return;
     const observer = new ResizeObserver(scrollEnd);
+    observer.observe(log.current);
     observer.observe(transcript.current);
     return () => observer.disconnect();
   }, [session?.id, shape]);
@@ -46,58 +50,76 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
   </button>;
 
   function pick(action: () => void) { close(); trigger.current?.focus({ preventScroll: true }); action(); }
+  function startNew() {
+    chat.newChat();
+    onNewChat?.();
+  }
 
   return <section class="miao-chat">
     <header class="miao-chat-header" onPointerDown={drag}>
       <button class="miao-pill miao-session-trigger" type="button" ref={trigger}
-        aria-label={"会话 · " + (session?.title ?? "新对话")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+        aria-label={"当前对话 · " + (session?.title ?? "新对话")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(!menu)}>
         <span>{session?.title ?? "新对话"}</span><Icon name="down" size={13} />
       </button>
-      {menu && <Popover anchor={trigger} close={close} width={248} label="会话">
-        <MenuItem text="新建对话" onClick={() => pick(() => chat.newChat())} />
-        {!!chat.entries.length && <><div class="miao-menu-divider" /><div class="miao-menu-caption">历史会话</div>
+      {menu && <Popover anchor={trigger} close={close} width={248} label="对话列表">
+        <MenuItem text="新建对话" onClick={() => pick(startNew)} />
+        {!!chat.entries.length && <><div class="miao-menu-divider" /><div class="miao-menu-caption">历史对话</div>
           <div class="miao-model-list">{chat.entries.map(entry =>
             <MenuItem key={entry.id} text={entry.title} checked={entry.id === session?.id} onClick={() => pick(() => void chat.select(entry.id).catch(actions.report))} />
           )}</div></>}
         <div class="miao-menu-divider" />
-        <MenuItem text="删除当前会话" disabled={!session || session.id === active?.chatId || !!chat.undoing} onClick={() => pick(() => {
-          if (globalThis.confirm("删除当前会话及其图片附件？")) void chat.deleteCurrent().catch(actions.report);
+        <MenuItem text="删除当前对话" disabled={!session || session.id === active?.chatId || !!chat.undoing} onClick={() => pick(() => {
+          if (globalThis.confirm("确定要删除当前对话及其图片附件吗？此操作无法撤销。")) void chat.deleteCurrent().catch(actions.report);
         })} />
       </Popover>}
       <div class="miao-header-spacer" />
       {collapsed && busy && <span class="miao-run-status"><i class="miao-pulse" /><Elapsed at={activeReply?.at ?? active.at} /></span>}
-      <IconButton icon="plus" label="新建对话" onClick={() => chat.newChat()} />
+      <IconButton icon="plus" label="新建对话" onClick={startNew} />
       {collapsed && <IconButton icon="expand" label="展开对话" onClick={() => setShape("expanded")} />}
-      {floating && <IconButton icon="minimize" label={collapsed ? "最小化对话" : "折叠对话"} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}
-      <IconButton icon={floating ? "panel" : "expand"} label={floating ? "停靠到右侧" : "切回悬浮窗"} onClick={() => setShape(floating ? "docked" : "expanded")} />
+      {floating && <IconButton icon="minimize" label={collapsed ? "最小化对话" : "收起对话"} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}
+      <IconButton icon={floating ? "panel" : "expand"} label={floating ? "停靠到右侧栏" : "切换为悬浮窗"} onClick={() => setShape(floating ? "docked" : "expanded")} />
     </header>
-    {piState === "unavailable" && runtime.value.agent === "pi" && <div class="miao-runtime-error" title={detail}>未找到可用的 Pi CLI，请检查插件设置。</div>}
-    {!collapsed && <div class="miao-chat-log" ref={log} onScroll={event => {
+    {!collapsed && <div class="miao-chat-log" ref={log} onClickCapture={event => preserveReadingPosition(event, nearBottom, 64)}
+      onMouseUp={quote.onMouseUp} onKeyUp={quote.onKeyUp} onScroll={event => {
       const el = event.currentTarget;
-      nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+      trackScroll(el, nearBottom, 64);
     }}>
+      {quote.popup}
       <div ref={transcript}>
         {!session?.messages.length && <EmptyState icon="spark"><strong>和你的知识库聊一聊</strong>
           <span>查找笔记、梳理思路，或把想法写下来。</span>
         </EmptyState>}
         {session?.messages.map(item => <article class={"miao-message " + item.role} key={item.id}>
-          {item.role === "assistant" && <div class="miao-message-label"><Icon name="spark" size={12} />{AGENT_LABELS[item.agent ?? "pi"]}</div>}
-          <ReplyBody message={item} actions={actions} source={note?.path ?? ""} openFile={openFile} compactTrace
+          {item.role === "assistant" ? <div class="miao-message-label"><Icon name="spark" size={12} />{AGENT_LABELS[item.agent ?? "pi"]}
+            <CopyMessage text={item.text} actions={actions} /></div> : <CopyMessage text={item.text} actions={actions} />}
+          <ReplyBody message={item} actions={actions} source={note?.path ?? ""} openFile={openFile}
             undo={() => void chat.undoFiles(item.id).catch(actions.report)} undoDisabled={busy || !!chat.undoing} />
         </article>)}
       </div>
     </div>}
     <footer class="miao-chat-footer">
-      {!collapsed && !!items.length && <div class="miao-queue"><span>等待发送 · {items.length}</span>{items.map(item =>
-        <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" label="取消这条排队消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
-      <Composer draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "继续输入下一句（回车排队）…" : "问问 " + agent + "…"}
-        stop={busy ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
+      {!collapsed && !!items.length && <div class="miao-queue">{session && chat.paused.has(session.id)
+        ? <button type="button" class="miao-text-button" onClick={() => chat.resumeQueue(session.id)}>继续发送 ({items.length})</button>
+        : <span>等待发送 · {items.length}</span>}{items.map(item =>
+        <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" label="移除待发送消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
+      <Composer draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "输入下一条消息（按回车加入队列）…" : "向 " + agent + " 提问…"}
+        steer={activeReply?.agent && active ? { agent: activeReply.agent, send: text => chat.steer(text) } : undefined}
+        stop={active && session?.id === active.chatId ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
-          aria-label={chat.attachNote ? "已附带当前笔记 " + note.path + "（点击取消）" : "附带 " + filename + " · " + note.path}
+          aria-label={chat.attachNote ? "已附带当前笔记：" + note.path + "（点击取消）" : "附带当前笔记：" + note.path}
           aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
           {chat.attachNote ? <><Icon name="file" size={13} /><span>{filename}</span></> : <><Icon name="plus" size={13} /><span>附带 {filename}</span></>}
         </button>}
-        submit={(text, files) => { chat.send(text, files, currentNote(), runtime.value); if (collapsed) setShape("expanded"); }} />
+        submit={(text, files) => {
+          const any = mentionedAnyAgent(text, AGENT_ORDER);
+          if (any && !runtime.agents.includes(any)) {
+            throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他 Agent 或在设置中启用。");
+          }
+          const mentioned = mentionedAgent(text, runtime.agents);
+          const choice = mentioned ? runtime.choiceFor(mentioned) : runtime.value;
+          chat.send(text, files, currentNote(), choice, runtime.value);
+          if (collapsed) setShape("expanded");
+        }} />
     </footer>
   </section>;
 }

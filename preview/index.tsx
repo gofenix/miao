@@ -95,9 +95,7 @@ function Preview() {
   const [sidebar, setSidebar] = useState<"comments" | "chat">("comments");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dark, setDark] = useState(false);
-  const [sendToAgent, setSendToAgent] = useState(true);
-  const sends = useRef(sendToAgent);
-  sends.current = sendToAgent;
+  const sendToAgent = true;
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<number>();
   const editorHost = useRef<HTMLDivElement>(null);
@@ -120,7 +118,7 @@ function Preview() {
   }).current;
   const executor: DocExecutor = async ({ note, base, request, thread, onLive }) => {
     const title = thread.anchor.target === "title";
-    const result = await runTurn(mock(undefined, title), request, thread.messages.slice(0, -1), (segments, text) => onLive({ segments, text }));
+    const result = await runTurn(mock(undefined, title), request, (segments, text) => onLive({ segments, text }));
     if (result.status !== "done") return result;
     if (title) return { ...result, proposedTitle: note.title + "（修订）" };
     const range = resolveAnchor(thread.anchor, base).range;
@@ -178,9 +176,9 @@ function Preview() {
     return instance;
   });
   const commentUI = (): CommentUI => ({
-    comments, piState: "ready", actions, runtime, sendToAgent: sends.current,
-    setSendToAgent: value => { sends.current = value; setSendToAgent(value); comments.contentsEdited(); },
+    comments, actions, runtime, sendToAgent,
     remove: async id => { await comments.remove(id); drafts.get(id)?.dispose(actions); drafts.delete(id); },
+    quoteChat: text => { chatDraft.quote(text); switchShape("expanded"); },
     reveal: id => { if (editor.current) revealEditorComment(editor.current.dom, id); },
     draftFor: (key, initial) => {
       const draft = drafts.get(key) ?? new Draft(initial);
@@ -195,7 +193,7 @@ function Preview() {
     else if (sidebar === "chat") { setSidebar("comments"); setSidebarOpen(false); }
   };
   const chatProps: ChatProps = {
-    chat, shape, setShape: switchShape, draft: chatDraft, actions, piState: "ready", runtime,
+    chat, shape, setShape: switchShape, draft: chatDraft, actions, runtime,
     currentNote: () => ({ path: current.current, title: current.current.split("/").at(-1) ?? current.current, metadata: { tags: ["#交付"], links: ["行动项"] } }),
     openFile: file => openFile(file)
   };

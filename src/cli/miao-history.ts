@@ -1,0 +1,266 @@
+#!/usr/bin/env node
+/**
+ * Shared note-history tool for Pi / Claude / Codex.
+ * Modes: CLI (list|show|restore) and MCP stdio (mcp).
+ * No system-prompt text — engines discover tools via native MCP / argv.
+ * History records are written only by the plugin after a successful land.
+ */
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import {
+  NoteHistory, historyKey, showEntry, type HistoryFile
+} from "../core/noteHistory";
+
+type Args = Record<string, string | undefined>;
+
+function parseArgs(argv: string[]): { command: string; flags: Args } {
+  const flags: Args = {};
+  const rest: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token.startsWith("--")) {
+      const key = token.slice(2);
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) flags[key] = "1";
+      else { flags[key] = next; i++; }
+    } else rest.push(token);
+  }
+  return { command: rest[0] ?? "", flags };
+}
+
+function requireFlag(flags: Args, name: string): string {
+  const value = flags[name]?.trim();
+  if (!value) throw new Error("缺少 --" + name);
+  return value;
+}
+
+function fsStore(root: string) {
+  return {
+    async read(notePath: string): Promise<HistoryFile> {
+      const file = path.join(root, historyKey(notePath));
+      try {
+        return JSON.parse(await readFile(file, "utf8")) as HistoryFile;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { notePath, base: "", entries: [] };
+        throw error;
+      }
+    },
+    async write(notePath: string, file: HistoryFile): Promise<void> {
+      const target = path.join(root, historyKey(notePath));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, JSON.stringify(file, null, 2));
+    }
+  };
+}
+
+type BoundPaths = {
+  note: string;
+  bodyPath: string;
+  root: string;
+  livePath?: string;
+  location?: unknown;
+};
+
+async function resolveBound(flags: Args): Promise<BoundPaths> {
+  const root = requireFlag(flags, "root");
+  let note = flags.note?.trim();
+  let bodyPath = flags.body?.trim();
+  let livePath = flags.live?.trim() || process.env.MIAO_LIVE_BODY?.trim();
+  let location: unknown;
+  // Prefer --location (mcp config argv) so Codex-filtered process env still loads selection/anchor.
+  const locationPath = flags.location?.trim() || process.env.MIAO_LOCATION?.trim();
+  if (locationPath) {
+    location = JSON.parse(await readFile(locationPath, "utf8"));
+    const loc = location as { note?: string; files?: { body?: string }; historyRoot?: string };
+    note ??= loc.note;
+    bodyPath ??= loc.files?.body;
+  }
+  if (!note) throw new Error("缺少 --note（或 MIAO_LOCATION.note）");
+  if (!bodyPath) throw new Error("缺少 --body（或 MIAO_LOCATION.files.body）");
+  return { note, bodyPath, root, livePath: livePath || undefined, location };
+}
+
+/** Read current text for merge: prefer live vault path when staging body is controlled. */
+async function readCurrent(bound: BoundPaths): Promise<string> {
+  const source = bound.livePath && bound.livePath !== bound.bodyPath ? bound.livePath : bound.bodyPath;
+  return readFile(source, "utf8");
+}
+
+/**
+ * Stage restore onto the controlled body only — never write the live vault path,
+ * never record history (plugin records after a successful land).
+ */
+async function stageRestore(
+  history: NoteHistory,
+  bound: BoundPaths,
+  id: string
+): Promise<unknown> {
+  const current = await readCurrent(bound);
+  const result = await history.restore(bound.note, id, current);
+  if (!result.ok) return { ok: false, conflict: true, message: "与后来编辑冲突，未覆盖。" };
+  const staged = !!(bound.livePath && bound.livePath !== bound.bodyPath);
+  if (result.text === current) return { ok: true, changed: false, staged };
+  // Write controlled body only — never the live vault path (plugin applies + records).
+  await writeFile(bound.bodyPath, result.text);
+  return { ok: true, changed: true, staged };
+}
+
+async function runCli(command: string, flags: Args): Promise<unknown> {
+  if (command === "list") {
+    const note = requireFlag(flags, "note");
+    return new NoteHistory(fsStore(requireFlag(flags, "root"))).list(note);
+  }
+  if (command === "show") {
+    const note = requireFlag(flags, "note");
+    const id = requireFlag(flags, "id");
+    const entry = await new NoteHistory(fsStore(requireFlag(flags, "root"))).get(note, id);
+    if (!entry) throw new Error("历史版本不存在：" + id);
+    return showEntry(entry);
+  }
+  if (command === "restore") {
+    const bound = await resolveBound(flags);
+    const id = requireFlag(flags, "id");
+    return stageRestore(new NoteHistory(fsStore(bound.root)), bound, id);
+  }
+  throw new Error("未知命令：" + command + "（list|show|restore|mcp）");
+}
+
+const TOOLS = [
+  {
+    name: "miao_history_list",
+    description: "List agent edit versions for the bound note.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    }
+  },
+  {
+    name: "miao_history_show",
+    description: "Show the diff for one agent edit version.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "miao_history_restore",
+    description: "Stage restore of one version onto the bound body copy (plugin applies to vault).",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "miao_history_location",
+    description: "Return the bound note location and tool paths.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    }
+  }
+];
+
+async function callTool(
+  history: NoteHistory,
+  bound: BoundPaths,
+  name: string,
+  args: Record<string, unknown>
+): Promise<unknown> {
+  if (name === "miao_history_list") return history.list(bound.note);
+  if (name === "miao_history_show") {
+    const id = String(args.id ?? "");
+    const entry = await history.get(bound.note, id);
+    if (!entry) throw new Error("历史版本不存在：" + id);
+    return showEntry(entry);
+  }
+  if (name === "miao_history_restore") {
+    const id = String(args.id ?? "");
+    if (!id) throw new Error("缺少 id");
+    return stageRestore(history, bound, id);
+  }
+  if (name === "miao_history_location") {
+    if (bound.location) return bound.location;
+    return {
+      note: bound.note,
+      files: { body: bound.bodyPath, ...(bound.livePath ? { live: bound.livePath } : {}) },
+      tools: { history: process.env.MIAO_HISTORY_CLI ?? "" },
+      historyRoot: bound.root
+    };
+  }
+  throw new Error("未知工具：" + name);
+}
+
+async function runMcp(flags: Args): Promise<void> {
+  const bound = await resolveBound(flags);
+  const history = new NoteHistory(fsStore(bound.root));
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const send = (message: unknown) => {
+    process.stdout.write(JSON.stringify(message) + "\n");
+  };
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    let request: { jsonrpc?: string; id?: number | string | null; method?: string; params?: Record<string, unknown> };
+    try { request = JSON.parse(line); }
+    catch { continue; }
+    const id = request.id ?? null;
+    const method = request.method ?? "";
+    try {
+      if (method === "initialize") {
+        send({
+          jsonrpc: "2.0", id,
+          result: {
+            protocolVersion: "2024-11-05",
+            capabilities: { tools: {} },
+            serverInfo: { name: "miao-history", version: "1" }
+          }
+        });
+      } else if (method === "notifications/initialized" || method === "initialized") {
+        // no response
+      } else if (method === "tools/list") {
+        send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+      } else if (method === "tools/call") {
+        const params = request.params ?? {};
+        const name = String(params.name ?? "");
+        const toolArgs = (params.arguments ?? {}) as Record<string, unknown>;
+        const result = await callTool(history, bound, name, toolArgs);
+        send({
+          jsonrpc: "2.0", id,
+          result: { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] }
+        });
+      } else if (method === "ping") {
+        send({ jsonrpc: "2.0", id, result: {} });
+      } else if (id != null) {
+        send({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found: " + method } });
+      }
+    } catch (error) {
+      if (id != null) {
+        send({
+          jsonrpc: "2.0", id,
+          error: { code: -32000, message: error instanceof Error ? error.message : String(error) }
+        });
+      }
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  const { command, flags } = parseArgs(process.argv.slice(2));
+  if (command === "mcp") {
+    await runMcp(flags);
+    return;
+  }
+  const result = await runCli(command, flags);
+  process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+}
+
+main().catch(error => {
+  process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n");
+  process.exitCode = 1;
+});

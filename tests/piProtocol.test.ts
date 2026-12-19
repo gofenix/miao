@@ -21,7 +21,7 @@ describe("PiProtocol", () => {
     const content = "line\n".repeat(250);
     const write = parsePiEvent({ type: "tool_execution_start", toolCallId: "w", toolName: "write", args: { path: "note.md", content } })[0];
     expect(write).toMatchObject({ type: "tool-start", target: "note.md", mutation: { content } });
-    if (write?.type === "tool-start") expect(write.summary.length).toBeLessThan(content.length);
+    if (write?.type === "tool-start") expect(JSON.parse(write.summary).content).toBe(content);
     const edits = [{ oldText: "foo", newText: "bar" }];
     const edit = parsePiEvent({ type: "tool_execution_start", toolCallId: "e", toolName: "edit", args: { path: "note.md", edits } })[0];
     expect(edit).toMatchObject({ target: "note.md", mutation: { edits } });

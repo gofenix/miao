@@ -4,19 +4,19 @@ import path from "node:path";
 export class OwnedProcess {
   readonly child: ChildProcess;
   private stopped = false;
-  constructor(binary: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) {
+  constructor(binary: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv, pipeInput = false) {
     const windows = process.platform === "win32";
     // npm's Windows launcher is a batch file. Invoke its Node entry point directly
     // so a prompt is never interpreted by cmd.exe.
     if (windows && /\.cmd$/i.test(binary)) {
       const shim = readFileSync(binary, "utf8");
       const entry = /"%dp0%[\\/]([^"\r\n]+)"\s+%\*/i.exec(shim)?.[1];
-      if (!entry) throw new Error("Unsupported Pi .cmd launcher. Choose the npm Pi launcher or pi.exe.");
+      if (!entry) throw new Error("Unsupported CLI launcher. Choose a Node launcher or executable.");
       args = [path.resolve(path.dirname(binary), entry), ...args];
       const node = path.join(path.dirname(binary), "node.exe");
       binary = existsSync(node) ? node : "node.exe";
     }
-    this.child = spawn(binary, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: !windows });
+    this.child = spawn(binary, args, { cwd, env, stdio: [pipeInput ? "pipe" : "ignore", "pipe", "pipe"], windowsHide: true, detached: !windows });
   }
   stop(): void {
     const pid = this.child.pid;

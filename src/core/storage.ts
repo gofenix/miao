@@ -24,7 +24,7 @@ export class PluginStorage {
   constructor(readonly adapter: VaultStorage, readonly root: string) {}
   path(relative: string): string { return this.root + "/" + relative; }
   async init(): Promise<void> {
-    for (const folder of ["chats", "comments", "attachments", "pi-sessions"]) {
+    for (const folder of ["chats", "comments", "attachments", "pi-sessions", "inline-drafts", "history"]) {
       const path = this.path(folder);
       if (!(await this.adapter.exists(path))) await this.adapter.mkdir(path);
     }

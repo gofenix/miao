@@ -3,28 +3,46 @@ import { realpath } from "node:fs/promises";
 import {
   Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile, normalizePath, setIcon, type Editor, type TAbstractFile
 } from "obsidian";
-import { commentEditorExtension, revealEditorComment } from "./editor/floatingCommentLayer";
+import { commentEditorExtension, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
+import { appliedEditExtension } from "./editor/appliedEditExtension";
+import { focusInlineCompose, inlineAiEditorExtension } from "./editor/inlineAiExtension";
+import { presenceEditorExtension } from "./editor/presenceExtension";
 import { ReadingCommentLayer } from "./editor/readingCommentLayer";
+import { AppliedEditBoard, changedRanges } from "./core/appliedEdits";
 import { Comments } from "./core/comments";
+import { InlineAgent } from "./core/inlineAgent";
+import { PresenceBoard } from "./core/presence";
+import { syncWorkPresence } from "./core/presenceSync";
+import { NoteGate } from "./core/noteGate";
 import { PluginStorage, Serial } from "./core/storage";
+import { canUndoEdit } from "./core/comments";
 import { ChatStore } from "./core/chatStore";
 import { CommentStore } from "./core/commentStore";
 import { VaultChat } from "./core/vaultChatRunner";
 import { docAgentRunner } from "./core/docAgentRunner";
+import { NoteHistory, historyKey, type HistoryFile, type HistorySource } from "./core/noteHistory";
+import { prepareHistoryBinding } from "./runtime/historyBinding";
+import type { AgentLocation } from "./core/agentLocation";
 import { renameMarkdownTitle, updateMarkdownNote } from "./editor/noteWrite";
 import type { VaultUndoAccess } from "./core/vaultUndo";
 import { makeAnchor } from "./core/anchorEngine";
-import { errorText, type FileChange, type NoteContext, type Shape } from "./core/types";
+import { errorText, type FileChange, type NoteContext, type Range, type Shape } from "./core/types";
+import { ClaudeAdapter, claudeCatalog } from "./runtime/claudeAdapter";
+import { CodexAdapter } from "./runtime/codexAdapter";
 import { PiAdapter } from "./runtime/piAdapter";
 import { PiRuntimeCatalog } from "./runtime/runtimeCatalog";
-import { RuntimeSelection, type AgentKind } from "./runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_LABELS, RuntimeSelection, type AgentKind, type RuntimeChoice } from "./runtime/runtimeSelection";
+import { ChatRuntimeBinder, choiceEquals, resolveSessionRuntimeChoice } from "./runtime/chatRuntimeBind";
 import { RuntimeDiscovery, type FoundRuntime } from "./runtime/runtimeDiscovery";
 import type { TurnRequest } from "./runtime/runTurn";
 import type { RuntimeConnection, RuntimeObserver } from "./runtime/types";
-import { MiaoSettingsTab, normalizeSettings } from "./settings";
+import {
+  enabledAgents, firstEnabled, MiaoSettingsTab, normalizeSettings, resolveEntryAgent, syncSettingMirrors
+} from "./settings";
+import type { AgentAvailability } from "./ui/settingsAgents";
 import { COMMENT_VIEW, CHAT_VIEW, CommentSidebarView, VaultChatView, mountFloatingChat, unmount } from "./obsidianViews";
-import { Draft, type PiState, type UIActions } from "./ui/shared";
+import { Draft, type UIActions } from "./ui/shared";
 import type { ChatProps } from "./ui/chat";
 import type { CommentUI } from "./ui/comments";
 import type { FloatingGeometry } from "./ui/floatingChat";
@@ -32,6 +50,9 @@ export default class MiaoObsidian extends Plugin {
   private preferences = normalizeSettings(undefined);
   private readonly saves = new Serial();
   private readonly discovery = new RuntimeDiscovery();
+  private readonly claude = new RuntimeDiscovery({ command: "claude" });
+  private readonly codex = new RuntimeDiscovery({ command: "codex" });
+  private readonly codexAdapter = new CodexAdapter();
   private readonly piCatalog = new PiRuntimeCatalog();
   private readonly runtimes: Partial<Record<AgentKind, { adapter: RuntimeConnection; find: () => Promise<FoundRuntime>; catalog: (refresh: boolean) => ReturnType<PiRuntimeCatalog["load"]> }>> = {
     pi: {
@@ -41,18 +62,34 @@ export default class MiaoObsidian extends Plugin {
         const found = await this.discovery.detect(this.preferences.piPath);
         return this.piCatalog.load(found.binary, { env: found.env, refresh });
       }
-    }
+    },
+    claude: { adapter: new ClaudeAdapter(), find: () => this.claude.detect(this.preferences.claudePath), catalog: claudeCatalog },
+    codex: { adapter: this.codexAdapter, find: () => this.codex.detect(this.preferences.codexPath),
+      catalog: async refresh => this.codexAdapter.catalog(await this.codex.detect(this.preferences.codexPath, refresh)) }
   };
   private runtimeSelection!: RuntimeSelection;
+  private chatRuntime!: RuntimeSelection;
+  private chatRuntimeBinder!: ChatRuntimeBinder;
+  private commentRuntime!: RuntimeSelection;
+  private readonly availability: Record<AgentKind, AgentAvailability> = {
+    pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" }
+  };
   private storage!: PluginStorage;
   private adapter!: FileSystemAdapter;
+  private history!: NoteHistory;
+  private historyTool = "";
+  private historyRoot = "";
+  private piHistoryExtension = "";
   private chat!: VaultChat;
   private comments!: Comments;
+  private readonly presence = new PresenceBoard();
+  private readonly applied = new AppliedEditBoard();
+  private lastAppliedNote?: string;
+  private inline!: InlineAgent;
   private readonly dockerDraft = new Draft();
   private readonly commentDrafts = new Map<string, { draft: Draft; path?: string }>();
   private readonly commentActionByView = new WeakMap<MarkdownView, HTMLElement>();
   private readonly commentActions = new Set<HTMLElement>();
-  private selectionDraftKey?: string;
   private readonly geometry: FloatingGeometry = {};
   private shape: Shape = "expanded";
   private lastFloating: Exclude<Shape, "docked"> = "expanded";
@@ -61,11 +98,8 @@ export default class MiaoObsidian extends Plugin {
   private lastCommentView?: MarkdownView;
   private lastFile?: TFile;
   private readonly titleMoves = new Map<TFile, { from: string; migration?: Promise<void> }>();
-  private piState: PiState = "checking";
-  private detail?: string;
   private disposed = false;
-  private detection = 0;
-  private detectedPath?: string;
+  private pathSnapshot = { piPath: "", claudePath: "", codexPath: "" };
   private dockRequest?: Promise<void>;
   private sidebarRequest?: Promise<void>;
   private readonly report = (error: unknown) => { if (!this.disposed) new Notice("MiaoObsidian · " + errorText(error), 7500); };
@@ -96,48 +130,193 @@ export default class MiaoObsidian extends Plugin {
   };
   override async onload(): Promise<void> {
     const adapter = this.app.vault.adapter;
-    if (!(adapter instanceof FileSystemAdapter)) throw new Error("MiaoObsidian requires a desktop vault.");
+    if (!(adapter instanceof FileSystemAdapter)) throw new Error("MiaoObsidian 仅支持桌面端笔记库。");
     this.adapter = adapter;
     this.preferences = normalizeSettings(await this.loadData());
+    this.pathSnapshot = {
+      piPath: this.preferences.piPath,
+      claudePath: this.preferences.claudePath,
+      codexPath: this.preferences.codexPath
+    };
     this.shape = this.preferences.defaultShape;
-    this.runtimeSelection = new RuntimeSelection(Object.fromEntries(
+    const loaders = Object.fromEntries(
       Object.entries(this.runtimes).map(([kind, runtime]) => [kind, runtime.catalog])
-    ), this.preferences, choice => { Object.assign(this.preferences, choice); this.settingsChanged(); });
+    ) as Partial<Record<AgentKind, (refresh: boolean) => ReturnType<PiRuntimeCatalog["load"]>>>;
+    const globalChoice = (): RuntimeChoice => {
+      const agent = firstEnabled(this.preferences.enabled, this.preferences.agent);
+      const def = this.preferences.defaults[agent];
+      return { agent, model: def?.model ?? "", thinking: def?.thinking ?? "" };
+    };
+    this.runtimeSelection = new RuntimeSelection(loaders, globalChoice(), choice => {
+      this.preferences.agent = choice.agent;
+      this.preferences.defaults[choice.agent] = { model: choice.model, thinking: choice.thinking };
+      syncSettingMirrors(this.preferences);
+      this.settingsChanged();
+    }, this.preferences.defaults, { enabled: enabledAgents(this.preferences.enabled) });
+    this.chatRuntime = this.runtimeSelection.fork(this.entryChoice("chat"));
+    this.chatRuntimeBinder = new ChatRuntimeBinder(
+      () => this.chat?.session,
+      session => resolveSessionRuntimeChoice(session, {
+        enabled: this.preferences.enabled,
+        entryChoice: this.entryChoice("chat"),
+        choiceFor: agent => this.runtimeSelection.choiceFor(agent)
+      }),
+      choice => this.chatRuntime.select(choice),
+      () => this.chatRuntime.value
+    );
+    this.commentRuntime = this.runtimeSelection.fork(this.commentDefaultChoice());
     this.storage = new PluginStorage(adapter, normalizePath(this.app.vault.configDir + "/plugins/" + this.manifest.id));
     await this.storage.init();
+    this.historyTool = this.adapter.getFullPath(this.storage.path("miao-history.cjs"));
+    this.historyRoot = this.adapter.getFullPath(this.storage.path(""));
+    this.piHistoryExtension = this.adapter.getFullPath(this.storage.path("miao-history-pi.js"));
+    this.history = new NoteHistory({
+      read: async notePath => this.storage.read(historyKey(notePath), { notePath, base: "", entries: [] as HistoryFile["entries"] }),
+      write: async (notePath, file) => this.storage.write(historyKey(notePath), file)
+    });
+    // One NoteGate for Slash / comments / vault-chat restore / vault undo — same per-note serial.
+    const noteGate = new NoteGate();
     this.chat = new VaultChat(new ChatStore(this.storage), (request, observer) => this.execute(this.adapter.getBasePath(), request, observer),
-      this.actions.remove, this.report, this.vaultUndoAccess());
-    this.comments = new Comments(new CommentStore(this.storage), {
-      read: path => this.readNote(path),
-      update: (path, transform) => this.updateNote(path, transform),
-      readTitle: async path => this.markdownFile(path).basename,
-      renameTitle: (path, before, after) => this.renameTitle(path, before, after)
-    }, docAgentRunner((cwd, request, observer) => this.execute(cwd, request, observer), path => this.attachmentPath(path)),
-    this.actions.remove, this.report);
-    this.register(this.comments.subscribe(() => {
-      const key = this.comments.draft?.key;
-      if (this.selectionDraftKey && this.selectionDraftKey !== key) this.dropCommentDraft(this.selectionDraftKey);
-      this.selectionDraftKey = key;
-      this.syncCommentViews();
+      this.actions.remove, this.report, this.vaultUndoAccess(noteGate),
+      note => this.bindNoteHistory(note),
+      info => { void this.recordHistory(info.notePath, info.source ?? "chat", info); });
+    const noteAccess = {
+      read: (path: string) => this.readNote(path),
+      // Shared per-note serial lock for plugin writes (Slash / comments / vault undo).
+      // External CLI/Sync edits are not locked — three-way merge still protects them.
+      update: (path: string, transform: (current: string) => string) =>
+        noteGate.run(path, () => this.updateNote(path, transform)),
+      readTitle: async (path: string) => this.markdownFile(path).basename,
+      renameTitle: (path: string, before: string, after: string) => this.renameTitle(path, before, after),
+      // Commit-boundary only — never scan on every keystroke; never overwrite editor with disk.
+      confirmPersisted: (path: string, expected: string) => this.confirmNotePersisted(path, expected)
+    };
+    const runDoc = docAgentRunner(
+      (cwd, request, observer) => this.execute(cwd, request, observer),
+      path => this.attachmentPath(path),
+      { historyTool: this.historyTool, historyRoot: this.historyRoot, piExtension: this.piHistoryExtension }
+    );
+    this.comments = new Comments(new CommentStore(this.storage), noteAccess, runDoc,
+    this.actions.remove, this.report, key => this.dropCommentDraft(key), key => {
+      const draft = this.commentDrafts.get(key)?.draft;
+      return !!(draft?.text || draft?.quotes.length || draft?.attachments.length || draft?.pending);
+    }, (path, id, reply) => {
+      if (this.disposed) return;
+      const edit = reply.editRecord;
+      if (edit?.status === "applied") {
+        const before = edit.beforeApply ?? edit.base;
+        const after = edit.appliedText ?? before;
+        const prompt = [...(this.comments.threads.find(thread => thread.id === id)?.messages ?? [])]
+          .reverse().find(item => item.role === "user")?.text ?? "";
+        void this.recordHistory(path, "comment", {
+          engine: reply.agent ?? "pi", prompt, before, after, title: edit.title,
+          location: { target: this.comments.threads.find(thread => thread.id === id)?.anchor.target }
+        });
+      }
+      const conflict = edit?.status === "conflict";
+      if (edit?.status === "applied" && this.comments.path === path) {
+        this.showCommentEdit(id, reply.id);
+        return;
+      }
+      if (!conflict && document.hasFocus() && this.comments.path === path && this.comments.selected === id &&
+          document.querySelector(`[data-miao-placement="${CSS.escape(id)}"][aria-hidden="false"] .is-selected`)) return;
+      const status = conflict ? "正文修改有冲突" : reply.status === "error" ? "回复失败" : "已回复";
+      new Notice(`${path.split("/").pop()} · 评论${status}`);
+    });
+    type InlineDraftRow = {
+      notePath: string; base: string; current: string; proposed: string; prompt: string;
+      range: { from: number; to: number }; at: number;
+    };
+    // Serialize every pending.json read-modify-write — concurrent save/remove must not clobber.
+    const inlineDraftIo = new Serial();
+    const inlineDrafts = {
+      save: (id: string, draft: InlineDraftRow) => inlineDraftIo.run(async () => {
+        const all = await this.storage.read<Record<string, InlineDraftRow>>("inline-drafts/pending.json", {});
+        all[id] = draft;
+        await this.storage.write("inline-drafts/pending.json", all);
+      }),
+      remove: (id: string) => inlineDraftIo.run(async () => {
+        const all = await this.storage.read<Record<string, InlineDraftRow>>("inline-drafts/pending.json", {});
+        if (!(id in all)) return;
+        delete all[id];
+        await this.storage.write("inline-drafts/pending.json", all);
+      })
+    };
+    this.inline = new InlineAgent(
+      noteAccess, runDoc, this.presence, this.report,
+      () => this.entryChoice("slash"),
+      notice => {
+        const before = notice.edit.beforeApply ?? notice.edit.base;
+        const after = notice.edit.appliedText ?? before;
+        const session = this.inline.sessions.get(notice.sessionId);
+        void this.recordHistory(notice.notePath, "slash", {
+          engine: session?.runtime.agent ?? "pi",
+          prompt: session?.prompt ?? "",
+          before, after, title: notice.edit.title,
+          location: session ? { from: session.range.from, to: session.range.to, target: "body" } : undefined
+        });
+        this.showInlineEdit(notice);
+      },
+      () => this.runtimeSelection.agents,
+      agent => this.runtimeSelection.choiceFor(agent),
+      inlineDrafts
+    );
+    void inlineDraftIo.run(async () => {
+      const pending = await this.storage.read<Record<string, InlineDraftRow>>("inline-drafts/pending.json", {});
+      if (this.disposed) return;
+      for (const [id, draft] of Object.entries(pending)) this.inline.restorePersisted(id, draft);
+    }).catch(this.report);
+    this.register(this.comments.subscribe(this.syncCommentViews));
+    this.register(this.comments.subscribe(this.syncPresence));
+    this.register(this.chat.subscribe(this.syncPresence));
+    this.register(this.chat.subscribe(() => this.syncChatRuntime()));
+    this.register(this.chatRuntime.subscribe(() => {
+      if (this.disposed || this.chatRuntimeBinder.applying) return;
+      const session = this.chat.session;
+      if (!session || session.id !== this.chatRuntimeBinder.sessionId) return;
+      this.chat.rememberRuntime(this.chatRuntime.value);
     }));
+    this.register(this.inline.subscribe(this.syncPresence));
     this.registerView(CHAT_VIEW, leaf => new VaultChatView(leaf, this.chatProps, () => {
       if (!this.disposed && this.shape === "docked") { this.shape = "minimized"; this.refresh(); }
     }));
     this.registerView(COMMENT_VIEW, leaf => new CommentSidebarView(leaf, this.commentProps));
-    this.registerEditorExtension(commentEditorExtension({ ...this.commentBridge,
-      path: view => view.state.field(editorInfoField, false)?.file?.path }));
-    this.addSettingTab(new MiaoSettingsTab(this.app, this, this.preferences, this.settingsChanged, () => this.detect(true)));
+    const editorPath = (view: import("@codemirror/view").EditorView) => view.state.field(editorInfoField, false)?.file?.path;
+    this.registerEditorExtension(commentEditorExtension({ ...this.commentBridge, path: editorPath }));
+    this.registerEditorExtension(presenceEditorExtension({ presence: this.presence, path: editorPath }));
+    this.registerEditorExtension(appliedEditExtension({ applied: this.applied, path: editorPath }));
+    this.registerEditorExtension(inlineAiEditorExtension({
+      inline: this.inline, path: editorPath, report: this.report, runtime: this.runtimeSelection
+    }));
+    this.addSettingTab(new MiaoSettingsTab(this.app, this, {
+      preferences: this.preferences,
+      runtime: this.runtimeSelection,
+      change: this.settingsChanged,
+      detect: agent => this.detectAgent(agent, true),
+      invalidate: agent => this.invalidateAgent(agent),
+      availability: () => this.availability,
+      setAvailability: (agent, state) => { this.availability[agent] = state; }
+    }));
     this.addRibbonIcon("messages-square", "Vault Agent", () => this.toggleChat());
     this.addRibbonIcon("message-square", "历史评论", () => this.showComments());
-    this.addCommand({ id: "toggle-vault-chat", name: "打开或最小化 Vault Agent", callback: () => this.toggleChat() });
-    this.addCommand({ id: "toggle-chat-dock", name: "切换悬浮窗 / 右侧停靠", callback: () => {
-      void this.setShape(this.shape === "docked" ? this.lastFloating : "docked").catch(this.report);
-    } });
-    this.addCommand({ id: "new-vault-chat", name: "新建 Vault Agent 会话", callback: () => {
-      this.chat.newChat(); void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);
-    } });
-    this.addCommand({ id: "show-note-comments", name: "查看当前笔记的历史评论", callback: () => this.showComments() });
-    this.addCommand({ id: "comment-on-selection", name: "评论当前选区", editorCallback: (editor, view) => this.commentOnSelection(editor, view instanceof MarkdownView ? view : undefined) });
+    // Only register AI 写作 for slash/palette by default. Extra commands stay
+    // available when the user already bound a custom hotkey — never rename the
+    // plugin brand to hide them, and never hijack `/`.
+    this.registerBoundCommands();
+    // Native slash menu + command palette — the sole always-on editor command.
+    this.addCommand({
+      id: "ai-write",
+      name: "AI 写作",
+      icon: "sparkles",
+      editorCheckCallback: (checking, editor, ctx) => {
+        const view = ctx instanceof MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (!view || view.getMode() !== "source" || !view.file) return false;
+        if (checking) return true;
+        this.openInlineAi(editor, view);
+        return true;
+      }
+    });
+    this.registerObsidianProtocolHandler("miao-comment", params => { void this.openCommentLink(params.path, params.id).catch(this.report); });
     const workspace = this.app.workspace, vault = this.app.vault;
     this.registerEvent(workspace.on("file-open", file => this.syncFile(file ?? workspace.getActiveFile())));
     this.registerEvent(workspace.on("active-leaf-change", leaf => {
@@ -152,6 +331,8 @@ export default class MiaoObsidian extends Plugin {
     this.registerEvent(vault.on("modify", file => { this.track(file, "modify"); if (file.path === this.comments.path) this.comments.contentsEdited(); }));
     this.registerEvent(vault.on("rename", (file, oldPath) => {
       this.track(file, "rename", oldPath);
+      this.inline?.renameNote(oldPath, file.path);
+      this.applied.renameNote(oldPath, file.path);
       const move = file instanceof TFile ? this.titleMoves.get(file) : undefined;
       if (move?.from === oldPath) move.migration ??= this.moveComments(oldPath, file.path);
       else void this.moveComments(oldPath, file.path);
@@ -162,6 +343,8 @@ export default class MiaoObsidian extends Plugin {
       for (const [key, entry] of this.commentDrafts) {
         if (entry.path === file.path || entry.path?.startsWith(file.path + "/")) this.dropCommentDraft(key);
       }
+      for (const session of this.inline?.list(file.path) ?? []) this.inline.stop(session.id);
+      this.applied.clearNote(file.path);
       void this.comments.delete(file.path).catch(this.report);
     }));
     workspace.onLayoutReady(() => {
@@ -173,8 +356,6 @@ export default class MiaoObsidian extends Plugin {
       else this.refresh();
     });
     void this.chat.init().catch(this.report);
-    void this.detect().catch(() => {});
-    void this.runtimeSelection.load();
   }
   override onunload(): void {
     this.disposed = true;
@@ -184,46 +365,159 @@ export default class MiaoObsidian extends Plugin {
     this.reading = undefined;
     this.chat?.dispose();
     this.comments?.dispose();
+    this.inline?.dispose();
+    this.presence.dispose();
+    this.applied.dispose();
     for (const runtime of Object.values(this.runtimes)) runtime.adapter.stopAll();
     this.piCatalog.dispose();
     this.discovery.dispose();
+    this.codex.dispose();
+    this.claude.dispose();
     if (this.float) { unmount(this.float); this.float.remove(); }
     for (const type of [CHAT_VIEW, COMMENT_VIEW]) this.app.workspace.detachLeavesOfType(type);
     this.dockerDraft.dispose(this.actions);
     for (const key of this.commentDrafts.keys()) this.dropCommentDraft(key);
   }
-  private settingsChanged = () => {
-    const data = { ...this.preferences };
-    void this.saves.run(() => this.saveData(data)).catch(this.report);
-    if (this.detectedPath !== this.preferences.piPath) {
-      void this.detect().catch(() => {});
-      void this.runtimeSelection.load(true, "pi");
+  /**
+   * Re-register optional commands only when the user already bound a hotkey.
+   * Ribbon / rail / selection UI paths stay available without these commands,
+   * so /ai fuzzy-matching the plugin brand cannot surface five extra entries.
+   */
+  private registerBoundCommands(): void {
+    const hotkeys = (this.app as { hotkeyManager?: {
+      getHotkeys?: (id: string) => unknown[] | undefined;
+      customKeys?: Record<string, unknown[]>;
+    } }).hotkeyManager;
+    const bound = (id: string): boolean => {
+      const key = this.manifest.id + ":" + id;
+      const listed = hotkeys?.getHotkeys?.(key);
+      if (Array.isArray(listed) && listed.length) return true;
+      const custom = hotkeys?.customKeys?.[key];
+      return Array.isArray(custom) && custom.length > 0;
+    };
+    if (bound("toggle-vault-chat")) {
+      this.addCommand({ id: "toggle-vault-chat", name: "显示或隐藏 Vault Agent", callback: () => this.toggleChat() });
     }
+    if (bound("toggle-chat-dock")) {
+      this.addCommand({
+        id: "toggle-chat-dock", name: "切换悬浮窗与右侧停靠栏",
+        callback: () => { void this.setShape(this.shape === "docked" ? this.lastFloating : "docked").catch(this.report); }
+      });
+    }
+    if (bound("new-vault-chat")) {
+      this.addCommand({
+        id: "new-vault-chat", name: "新建 Vault Agent 对话",
+        callback: () => {
+          this.chat.newChat();
+          void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);
+        }
+      });
+    }
+    if (bound("show-note-comments")) {
+      this.addCommand({ id: "show-note-comments", name: "查看当前笔记的历史评论", callback: () => this.showComments() });
+    }
+    if (bound("comment-on-selection")) {
+      this.addCommand({
+        id: "comment-on-selection", name: "评论当前选区",
+        editorCallback: (editor, view) => this.commentOnSelection(editor, view instanceof MarkdownView ? view : undefined)
+      });
+    }
+  }
+  private settingsChanged = () => {
+    syncSettingMirrors(this.preferences);
+    for (const agent of ["pi", "claude", "codex"] as const) {
+      const key = `${agent}Path` as const;
+      if (this.pathSnapshot[key] !== this.preferences[key]) {
+        this.pathSnapshot[key] = this.preferences[key];
+        this.invalidateAgent(agent);
+      }
+    }
+    this.runtimeSelection.setEnabledAgents(enabledAgents(this.preferences.enabled));
+    if (!this.preferences.enabled[this.chatRuntime.value.agent]) {
+      this.chatRuntime.select(this.entryChoice("chat"));
+    }
+    // New comment drafts pick up entry defaults; open drafts keep their forked selector.
+    if (!this.preferences.enabled[this.commentRuntime.value.agent] ||
+        this.preferences.entryAgents.comment !== "personal") {
+      this.commentRuntime.select(this.commentDefaultChoice());
+    }
+    const data = structuredClone(this.preferences);
+    void this.saves.run(() => this.saveData(data)).catch(this.report);
     this.refresh();
   };
-  private async detect(refresh = false): Promise<FoundRuntime> {
-    const token = ++this.detection;
-    this.detectedPath = this.preferences.piPath;
-    this.piState = "checking"; this.refresh();
+  private entryChoice(entry: "chat" | "slash"): RuntimeChoice {
+    const agent = resolveEntryAgent(this.preferences.entryAgents[entry], this.preferences.agent);
+    const safe = this.preferences.enabled[agent] ? agent : firstEnabled(this.preferences.enabled, this.preferences.agent);
+    const def = this.preferences.defaults[safe];
+    return { agent: safe, model: def?.model ?? "", thinking: def?.thinking ?? "" };
+  }
+  private commentDefaultChoice(): RuntimeChoice {
+    const entry = this.preferences.entryAgents.comment;
+    const agent = entry === "personal"
+      ? this.preferences.agent
+      : resolveEntryAgent(entry, this.preferences.agent);
+    const safe = this.preferences.enabled[agent] ? agent : firstEnabled(this.preferences.enabled, this.preferences.agent);
+    const def = this.preferences.defaults[safe];
+    return { agent: safe, model: def?.model ?? "", thinking: def?.thinking ?? "" };
+  }
+  private syncChatRuntime = (): void => {
+    if (this.disposed || !this.chatRuntime || !this.chatRuntimeBinder) return;
+    this.chatRuntimeBinder.sync();
+  };
+  private invalidateAgent(agent: AgentKind): void {
+    const discovery = agent === "pi" ? this.discovery : this[agent];
+    discovery.invalidate(this.preferences[`${agent}Path`]);
+    this.runtimeSelection.invalidate(agent);
+    if (this.availability[agent].status !== "disabled") this.availability[agent] = { status: "unknown" };
+  }
+  private async detectAgent(agent: AgentKind, refresh = false): Promise<FoundRuntime> {
+    const discovery = agent === "pi" ? this.discovery : this[agent];
+    return discovery.detect(this.preferences[`${agent}Path`], refresh);
+  }
+  private async recordHistory(notePath: string, source: HistorySource, info: {
+    engine: AgentKind; prompt: string; before: string; after: string;
+    title?: { before: string; after: string };
+    location?: { from?: number; to?: number; target?: string };
+  }): Promise<void> {
+    if (this.disposed) return;
+    if (info.before === info.after && (!info.title || info.title.before === info.title.after)) return;
     try {
-      const found = await this.discovery.detect(this.preferences.piPath, refresh);
-      if (token === this.detection) { this.piState = "ready"; this.detail = undefined; this.refresh(); }
-      return found;
-    } catch (error) {
-      if (token === this.detection) { this.piState = "unavailable"; this.detail = errorText(error); this.refresh(); }
-      throw error;
-    }
+      await this.history.record(notePath, {
+        engine: info.engine, prompt: info.prompt, source,
+        location: info.location, before: info.before, after: info.after, title: info.title
+      });
+    } catch (error) { this.report(error); }
+  }
+  private async bindNoteHistory(note: NoteContext | undefined) {
+    if (!note?.path || !this.historyTool) return undefined;
+    const liveBody = this.adapter.getFullPath(note.path);
+    const location: AgentLocation = {
+      note: note.path,
+      files: { body: liveBody },
+      tools: { history: this.historyTool },
+      historyRoot: this.historyRoot
+    };
+    // Controlled staging body — tools never write the live vault path directly.
+    return prepareHistoryBinding(location, this.piHistoryExtension, undefined, { liveBody });
   }
   private async execute(cwd: string, request: TurnRequest, observer: RuntimeObserver): Promise<void> {
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
-    const selection = request.runtime ?? this.runtimeSelection.value;
+    const selection = request.runtime ?? this.chatRuntime.value;
+    if (this.preferences.enabled[selection.agent] === false) {
+      throw new Error(AGENT_DISPLAY[selection.agent] + " 已在设置中停用，请在设置中启用或切换其他 Agent。");
+    }
     const runtime = this.runtimes[selection.agent];
-    if (!runtime) throw new Error("所选 Harness 尚未注册。");
+    if (!runtime) throw new Error("所选 Agent 暂不可用，请检查插件设置。");
     const found = await runtime.find();
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const images = request.images.map(image => image.startsWith("attachments/") ? this.attachmentPath(image) : image);
-    await runtime.adapter.run({ ...request, ...found, cwd, images, model: selection.model, thinking: selection.thinking,
-      restrictTools: this.preferences.restrictTools, sessionDir: this.adapter.getFullPath(this.storage.path("pi-sessions")) }, observer);
+    await runtime.adapter.run({
+      ...request, ...found, cwd, images, model: selection.model, thinking: selection.thinking,
+      sessionDir: this.adapter.getFullPath(this.storage.path("pi-sessions")),
+      mcpConfigFile: request.mcpConfigFile, piExtension: request.piExtension,
+      // found.env first so expanded CLI PATH wins; binding only adds MIAO_* keys.
+      env: request.env ? { ...found.env, ...request.env } : found.env
+    }, observer);
   }
   private attachmentPath(relative: string): string {
     if (!/^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i.test(relative)) throw new Error("图片附件路径无效。");
@@ -243,16 +537,73 @@ export default class MiaoObsidian extends Plugin {
       this.syncCommentActions();
       return;
     }
-    void this.comments.open(this.lastFile?.path).catch(this.report);
+    const nextPath = this.lastFile?.path;
+    if (this.lastAppliedNote && this.lastAppliedNote !== nextPath) {
+      this.applied.clearNote(this.lastAppliedNote);
+    }
+    this.lastAppliedNote = nextPath;
+    void this.comments.open(nextPath).catch(this.report);
     this.refresh();
+  }
+  private readonly announcedUndo = new WeakSet<object>();
+  private undoNotice?: Notice;
+  private undoTarget?: object;
+  private syncPresence = (): void => {
+    if (this.disposed || !this.comments || !this.chat) return;
+    const path = this.comments.path;
+    const source = path ? this.findEditor(path)?.getValue() : undefined;
+    syncWorkPresence(this.presence, this.comments, this.chat, source);
+  };
+  /**
+   * Create/focus one teal AI block at the caret. Obsidian's slash/command
+   * runner usually clears `/query` before calling us; scrub only a lone
+   * leftover slash token on the current line so body text is never touched.
+   */
+  private openInlineAi(editor: Editor, view: MarkdownView): void {
+    const path = view.file?.path;
+    if (!path || !this.inline) return;
+    const cursor = editor.getCursor();
+    const line = editor.getLine(cursor.line);
+    // Only `/` or `/filter` with the caret at end-of-token — never touch prose.
+    const slashTok = line.match(/^\/[^\s/]*$/);
+    let at = editor.posToOffset(cursor);
+    if (slashTok && cursor.ch === line.length) {
+      editor.replaceRange("", { line: cursor.line, ch: 0 }, { line: cursor.line, ch: line.length });
+      at = editor.posToOffset({ line: cursor.line, ch: 0 });
+    }
+    const session = this.inline.openCompose(path, at);
+    focusInlineCompose(session.id);
   }
   private syncCommentViews = (): void => {
     if (this.disposed) return;
+    const undo = this.comments.resolveUndo;
+    if (undo !== this.undoTarget) {
+      this.undoNotice?.hide();
+      this.undoNotice = undefined;
+      this.undoTarget = undo;
+    }
+    if (undo && !this.announcedUndo.has(undo) && this.comments.threads.some(t => !this.comments.isHistorical(t))) this.announcedUndo.add(undo);
+    if (undo && !this.announcedUndo.has(undo)) {
+      this.announcedUndo.add(undo);
+      const path = this.comments.path;
+      const fragment = document.createDocumentFragment();
+      fragment.append("已将评论移入历史记录  ");
+      const button = document.createElement("button");
+      button.textContent = "撤销";
+      fragment.append(button);
+      const toast = this.undoNotice = new Notice(fragment, 6500);
+      button.onclick = () => {
+        if (this.comments.path === path && this.comments.resolveUndo === undo) {
+          void this.comments.undoResolve().then(() => this.revealComment(undo.id)).catch(this.report);
+        }
+        toast.hide();
+      };
+    }
     this.syncCommentActions();
     this.syncReading();
   };
   private syncCommentActions(): void {
-    const count = this.comments.threads.filter(thread => thread.resolvedAt == null).length;
+    const count = this.comments.threads.filter(thread => !this.comments.isHistorical(thread)).length;
     const stale = new Set(this.commentActions);
     for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
       if (!(view instanceof MarkdownView)) continue;
@@ -272,10 +623,11 @@ export default class MiaoObsidian extends Plugin {
       stale.delete(action);
 
       const activeCount = view.file?.path === this.comments.path ? count : 0;
-      const expanded = !!activeCount && this.comments.railExpanded(this.isWide(view));
-      const label = activeCount ? `${expanded ? "收起" : "展开"}评论栏（${activeCount} 条进行中）` : "查看历史评论";
+      const hasRail = activeCount || (view.file?.path === this.comments.path && (this.comments.draft || this.comments.parkedDrafts.length));
+      const expanded = !!hasRail && this.comments.railExpanded(this.isWide(view));
+      const label = hasRail ? `${expanded ? "收起" : "展开"}评论栏（${activeCount} 条进行中）` : "查看历史评论";
       if (action.getAttribute("aria-label") !== label) action.setAttribute("aria-label", label);
-      if (activeCount) action.setAttribute("aria-expanded", String(expanded));
+      if (hasRail) action.setAttribute("aria-expanded", String(expanded));
       else action.removeAttribute("aria-expanded");
       const badge = action.querySelector(".miao-action-count");
       if (activeCount) {
@@ -302,7 +654,7 @@ export default class MiaoObsidian extends Plugin {
       await this.comments.open(file?.path);
       if (file?.path !== this.comments.path) return;
     }
-    if (!this.comments.threads.some(thread => thread.resolvedAt == null)) { this.showComments(); return; }
+    if (!this.comments.draft && !this.comments.parkedDrafts.length && !this.comments.threads.some(thread => !this.comments.isHistorical(thread))) { this.showComments(); return; }
     const next = !this.comments.railExpanded(this.isWide(view));
     this.comments.setRailExpanded(next);
     if (next) this.avoidFloatingChat();
@@ -324,6 +676,157 @@ export default class MiaoObsidian extends Plugin {
     }
     this.reading?.schedule();
   }
+  private showInlineEdit(notice: import("./core/inlineAgent").InlineAppliedNotice): void {
+    if (this.disposed) return;
+    const { sessionId, notePath, edit, changed } = notice;
+    const session = this.inline?.sessions.get(sessionId);
+    const agent = session?.runtime.agent ?? "pi";
+    const author = AGENT_LABELS[agent];
+    const ranges = changed?.length ? changed : [];
+    const appliedId = "slash:" + sessionId;
+    this.applied.record({
+      id: appliedId,
+      notePath,
+      agent,
+      source: "slash",
+      ranges,
+      author,
+      actions: {
+        viewProcess: () => {
+          if (this.disposed) return;
+          // Bring the quiet block back only on explicit request — never auto-pop.
+          const current = this.inline?.sessions.get(sessionId);
+          if (current?.quiet) {
+            current.quiet = false;
+            this.inline?.setExpanded(sessionId, true);
+          } else {
+            this.inline?.setExpanded(sessionId, true);
+          }
+          const el = document.querySelector(`[data-miao-inline="${CSS.escape(sessionId)}"]`);
+          el?.scrollIntoView({ block: "nearest" });
+        },
+        undo: canUndoEdit(edit) ? () => {
+          this.applied.remove(appliedId);
+          return this.inline?.undo(sessionId).catch(this.report);
+        } : undefined,
+        continueAdjust: () => {
+          this.applied.remove(appliedId);
+          this.inline?.resumeCompose(sessionId);
+          focusInlineCompose(sessionId);
+        }
+      }
+    });
+    this.announceOffscreenDone({
+      id: "done:" + sessionId,
+      agent,
+      source: "slash",
+      notePath,
+      ranges,
+      startedAt: session?.startedAt ?? Date.now()
+    });
+  }
+  private showCommentEdit(id: string, messageId: string): void {
+    if (this.disposed) return;
+    const note = this.comments.path;
+    if (!note) return;
+    const thread = this.comments.threads.find(item => item.id === id);
+    const reply = thread?.messages.find(item => item.id === messageId);
+    const edit = reply?.editRecord;
+    if (!thread || !reply || !edit || edit.status !== "applied") return;
+    const agent = reply.agent ?? "pi";
+    const author = AGENT_LABELS[agent];
+    const before = edit.beforeApply ?? edit.base;
+    const after = edit.appliedText ?? before;
+    const ranges = before !== after ? changedRanges(before, after) : [];
+    const appliedId = `comment:${id}:${messageId}`;
+    const locate = (review: boolean) => {
+      this.comments.selectInRail(id);
+      this.revealComment(id);
+      const view = this.commentView();
+      if (!view) return;
+      const root = view.contentEl;
+      const doc = root.ownerDocument;
+      const find = (attempt: number) => {
+        if (this.disposed || this.comments.selected !== id || this.comments.path !== note) return;
+        const card = doc.querySelector(`.miao-discussion [data-comment-id="${CSS.escape(id)}"]`) ??
+          root.querySelector(`[data-comment-id="${CSS.escape(id)}"]`);
+        if (!card && attempt < 12) { doc.defaultView?.requestAnimationFrame(() => find(attempt + 1)); return; }
+        if (!review) card?.querySelector("textarea")?.focus({ preventScroll: true });
+        else {
+          const diff = card?.querySelector<HTMLDetailsElement>(`[data-miao-message="${CSS.escape(messageId)}"] details.miao-edit-diff`);
+          if (diff) { diff.open = true; diff.scrollIntoView({ block: "nearest" }); }
+        }
+      };
+      doc.defaultView?.requestAnimationFrame(() => find(0));
+    };
+    this.applied.record({
+      id: appliedId,
+      notePath: note,
+      agent,
+      source: "comment",
+      ranges,
+      author,
+      actions: {
+        viewProcess: () => locate(true),
+        undo: canUndoEdit(edit) ? () => {
+          this.applied.remove(appliedId);
+          return this.comments.resolveEdit(id, messageId, "undo").catch(this.report);
+        } : undefined,
+        continueAdjust: () => {
+          this.applied.remove(appliedId);
+          locate(false);
+        }
+      }
+    });
+    this.announceOffscreenDone({
+      id: "done:comment:" + id,
+      agent,
+      source: "comment",
+      notePath: note,
+      ranges,
+      startedAt: reply.at ?? Date.now()
+    });
+  }
+  /** Brief top collaborator chip when the write landed off-screen — never scrolls the body. */
+  private announceOffscreenDone(input: {
+    id: string;
+    agent: AgentKind;
+    source: "slash" | "comment";
+    notePath: string;
+    ranges: Range[];
+    startedAt: number;
+  }): void {
+    const view = this.app.workspace.getLeavesOfType("markdown")
+      .map(leaf => leaf.view)
+      .find((item): item is MarkdownView => item instanceof MarkdownView && item.file?.path === input.notePath);
+    const primary = input.ranges.find(r => r.to >= r.from) ?? input.ranges[0];
+    let offscreen = !view || !primary;
+    if (view && primary) {
+      try {
+        const cm = (view.editor as { cm?: import("@codemirror/view").EditorView }).cm;
+        if (cm) {
+          const rect = cm.scrollDOM.getBoundingClientRect();
+          const coords = cm.coordsAtPos(Math.max(0, Math.min(primary.from, cm.state.doc.length)));
+          offscreen = !coords || coords.bottom < rect.top + 8 || coords.top > rect.bottom - 8;
+        } else offscreen = true;
+      } catch {
+        offscreen = true;
+      }
+    }
+    if (!offscreen && primary && primary.to > primary.from) return;
+    this.presence.upsert({
+      id: input.id,
+      agent: input.agent,
+      source: input.source,
+      notePath: input.notePath,
+      range: primary ? { from: primary.from, to: primary.from } : undefined,
+      approximate: !primary,
+      label: AGENT_LABELS[input.agent] + " 已完成",
+      phase: "done",
+      taskId: input.id,
+      startedAt: input.startedAt
+    });
+  }
   private revealComment = (id: string): void => {
     const view = this.commentView();
     if (!view) return;
@@ -343,7 +846,7 @@ export default class MiaoObsidian extends Plugin {
   }
   private markdownFile(path: string): TFile {
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile) || file.extension.toLowerCase() !== "md") throw new Error("笔记不再存在。");
+    if (!(file instanceof TFile) || file.extension.toLowerCase() !== "md") throw new Error("找不到该笔记，它可能已被移动或删除。");
     return file;
   }
   private async renameTitle(path: string, before: string, after: string): Promise<string> {
@@ -377,16 +880,50 @@ export default class MiaoObsidian extends Plugin {
     }
   }
   private async readNote(path: string): Promise<string> {
+    // Prefer the open source editor so merges see live typing, never a stale disk snapshot.
     const editor = this.findEditor(path);
     if (editor) return editor.getValue();
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) throw new Error("笔记不再存在。");
+    if (!(file instanceof TFile)) throw new Error("找不到该笔记，它可能已被移动或删除。");
     return this.app.vault.read(file);
+  }
+  /**
+   * Commit-boundary persistence check after a plugin write.
+   * Saves the open editor once, then confirms both editor and disk still match
+   * `expected`. Never copies disk→editor (that would wipe concurrent typing).
+   */
+  private async confirmNotePersisted(path: string, expected: string): Promise<boolean> {
+    const editor = this.findEditor(path);
+    if (editor) {
+      if (editor.getValue() !== expected) return false;
+      const view = this.findMarkdownView(path);
+      if (view && typeof view.save === "function") {
+        try { await view.save(); } catch { return false; }
+      }
+      // User may have typed while save ran — do not treat that as a successful writeback.
+      if (editor.getValue() !== expected) return false;
+    }
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile) || file.path !== path) return false;
+    try {
+      return (await this.app.vault.read(file)) === expected;
+    } catch {
+      return false;
+    }
+  }
+  private findMarkdownView(path: string): MarkdownView | undefined {
+    const workspace = this.app.workspace;
+    const current = workspace.getActiveViewOfType(MarkdownView) ?? workspace.getMostRecentLeaf()?.view;
+    if (current instanceof MarkdownView && current.file?.path === path && current.getMode() === "source") return current;
+    for (const leaf of workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (view instanceof MarkdownView && view.file?.path === path && view.getMode() === "source") return view;
+    }
   }
   private async updateNote(path: string, transform: (text: string) => string): Promise<void> {
     await updateMarkdownNote(() => this.findEditor(path), fn => {
       const file = this.app.vault.getAbstractFileByPath(path);
-      if (!(file instanceof TFile)) throw new Error("笔记不再存在。");
+      if (!(file instanceof TFile)) throw new Error("找不到该笔记，它可能已被移动或删除。");
       return this.app.vault.process(file, current => {
         if (file.path !== path) throw new Error("笔记已移动，请重试。");
         return fn(current);
@@ -394,23 +931,24 @@ export default class MiaoObsidian extends Plugin {
     }, transform);
     this.comments.contentsEdited();
   }
-  private vaultUndoAccess(): VaultUndoAccess {
+  private vaultUndoAccess(noteGate: NoteGate): VaultUndoAccess {
     const root = this.adapter.getBasePath();
     const canonicalRoot = realpath(root);
     const safe = async (relative: string) => {
       const root = await canonicalRoot;
       const joined = path.resolve(root, relative);
       if (!path.relative(root, joined) || path.relative(root, joined).startsWith(".." + path.sep) || relative.split("/").some(part => part.startsWith(".")) ||
-        (await realpath(joined)) !== joined) throw new Error("不可撤销链接文件。");
+        (await realpath(joined)) !== joined) throw new Error("无法撤销此文件的修改（不支持符号链接或隐藏文件）。");
     };
     return {
       update: async (name, transform) => {
         await safe(name);
         const disk = await this.adapter.read(name);
-        await this.updateNote(name, current => {
-          if (this.findEditor(name) && current !== disk) throw new Error("编辑器和磁盘版本尚未同步，请保存或刷新后重试。");
+        // Same noteGate as noteAccess — restore / undo / slash / comments serialize together.
+        await noteGate.run(name, () => this.updateNote(name, current => {
+          if (this.findEditor(name) && current !== disk) throw new Error("编辑器内容与磁盘文件尚未同步，请先保存后再试。");
           return transform(current);
-        });
+        }));
       },
       resolveTarget: value => {
         const name = path.relative(root, path.resolve(root, value.replace(/^@/, ""))).split(path.sep).join("/");
@@ -418,11 +956,25 @@ export default class MiaoObsidian extends Plugin {
           !name.startsWith(this.app.vault.configDir + "/") && !path.isAbsolute(name) ? name : undefined;
       },
       snapshot: async () => {
+        // Real pre-write baselines only (never invent from post-write events, never
+        // reuse a prior turn's map). Rank open/recent first within the 32MB cap;
+        // per-file ceiling stays 512KB so large notes remain undoable.
         const files = this.app.vault.getMarkdownFiles();
         const baseline = new Map<string, string | undefined>(files.map(file => [file.path, undefined]));
         let budget = 32 * 1024 * 1024;
-        const eligible = files.filter(file => {
+        const openPath = this.lastFile?.path;
+        const now = Date.now();
+        // Pure Q&A on large vaults: prefer open + recently touched notes so we
+        // do not re-read the entire tree every turn; older files stay uncaptured.
+        const recentMs = 48 * 60 * 60 * 1000;
+        const ranked = [...files].sort((a, b) => {
+          if (a.path === openPath) return -1;
+          if (b.path === openPath) return 1;
+          return (b.stat.mtime || 0) - (a.stat.mtime || 0);
+        });
+        const eligible = ranked.filter(file => {
           if (file.stat.size > 512 * 1024 || file.stat.size > budget) return false;
+          if (files.length > 80 && file.path !== openPath && now - (file.stat.mtime || 0) > recentMs) return false;
           budget -= file.stat.size;
           return true;
         });
@@ -446,15 +998,15 @@ export default class MiaoObsidian extends Plugin {
       removeCreated: async (name, expected) => {
         const file = this.app.vault.getAbstractFileByPath(name);
         if (!(file instanceof TFile)) {
-          if (await this.adapter.exists(name)) throw new Error("笔记仍在索引中，请重试。");
+          if (await this.adapter.exists(name)) throw new Error("笔记仍在索引中，请稍后重试。");
           return;
         }
         await safe(name);
         if (await this.app.vault.read(file) !== expected || (this.findEditor(name)?.getValue() ?? expected) !== expected || file.path !== name) {
-          throw new Error("新建笔记后来又改过，未移入回收站。");
+          throw new Error("该新建笔记此后已被修改，未移入回收站。");
         }
         if (typeof this.app.fileManager.trashFile === "function") {
-          if (!await this.app.fileManager.trashFile(file)) throw new Error("未移入回收站。");
+          if (!await this.app.fileManager.trashFile(file)) throw new Error("未能将笔记移入回收站，请手动删除。");
         } else await this.app.vault.trash(file, false);
       }
     };
@@ -477,17 +1029,28 @@ export default class MiaoObsidian extends Plugin {
     chat: this.chat, shape: this.shape, setShape: shape => void this.setShape(shape).catch(this.report),
     draft: this.dockerDraft, currentNote: this.noteContext, actions: this.actions,
     openFile: path => void this.app.workspace.openLinkText(path, "", false).catch(this.report),
-    piState: this.piState, detail: this.detail, runtime: this.runtimeSelection
+    runtime: this.chatRuntime,
+    onNewChat: () => {
+      const next = this.entryChoice("chat");
+      this.chatRuntimeBinder.bind(this.chat.session?.id);
+      if (!choiceEquals(this.chatRuntime.value, next)) this.chatRuntime.select(next);
+      if (this.chat.session) this.chat.rememberRuntime(next);
+    }
   });
   private dropCommentDraft(key: string): void {
     this.commentDrafts.get(key)?.draft.dispose(this.actions);
     this.commentDrafts.delete(key);
   }
   private commentProps = (): CommentUI => ({
-    comments: this.comments, piState: this.piState, actions: this.actions, runtime: this.runtimeSelection,
-    sendToAgent: this.preferences.commentToAgent, setSendToAgent: value => { this.preferences.commentToAgent = value; this.settingsChanged(); },
+    comments: this.comments, actions: this.actions,
+    runtime: this.commentRuntime,
+    sendToAgent: this.preferences.entryAgents.comment !== "personal",
     remove: async id => { await this.comments.remove(id); this.dropCommentDraft(id); },
     reveal: this.revealComment,
+    quoteChat: text => {
+      this.dockerDraft.quote(text);
+      void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);
+    },
     draftFor: (key, initial) => {
       let entry = this.commentDrafts.get(key);
       if (!entry) { entry = { draft: new Draft(initial), path: this.comments.path }; this.commentDrafts.set(key, entry); }
@@ -537,7 +1100,7 @@ export default class MiaoObsidian extends Plugin {
     const workspace = this.app.workspace;
     this.sidebarRequest = (async () => {
       const leaf = workspace.getLeavesOfType(COMMENT_VIEW)[0] ?? workspace.getRightLeaf(false);
-      if (!leaf) throw new Error("无法打开评论侧栏。");
+      if (!leaf) throw new Error("无法打开历史评论侧栏。");
       if (leaf.getViewState().type !== COMMENT_VIEW) await leaf.setViewState({ type: COMMENT_VIEW, active: true });
       if (this.disposed) leaf.detach(); else await workspace.revealLeaf(leaf);
     })().catch(this.report).finally(() => { this.sidebarRequest = undefined; });
@@ -569,7 +1132,35 @@ export default class MiaoObsidian extends Plugin {
       this.lastCommentView = view;
       if (view.file?.path !== this.comments.path) this.syncFile(view.file);
     }
+    const armed = this.comments.rebindArmed;
+    if (armed) { void this.comments.rebind(armed, anchor).catch(this.report); return; }
     this.comments.startDraft(anchor);
     this.avoidFloatingChat();
+    const editorEl = view?.contentEl.querySelector<HTMLElement>(".cm-editor");
+    if (editorEl) focusEditorDraft(editorEl);
+  }
+  private async openCommentLink(notePath?: string, id?: string): Promise<void> {
+    if (!notePath || !id) return;
+    const file = this.app.vault.getAbstractFileByPath(notePath);
+    if (!(file instanceof TFile)) { new Notice("找不到这条评论所在的笔记。"); return; }
+    await this.app.workspace.getLeaf(false).openFile(file);
+    await this.comments.open(file.path);
+    const thread = this.comments.threads.find(item => item.id === id);
+    if (!thread) { new Notice("找不到这条评论，它可能已被删除。"); return; }
+    const source = await this.comments.read(file.path);
+    if (this.comments.path !== file.path) return;
+    this.comments.updateSource(source);
+    if (this.comments.isHistorical(thread)) {
+      this.showComments();
+      await this.sidebarRequest;
+      const panel = this.app.workspace.getLeavesOfType(COMMENT_VIEW)[0]?.view.containerEl;
+      const card = panel?.querySelector<HTMLElement>(`[data-comment-id="${CSS.escape(id)}"]`);
+      if (card) {
+        card.scrollIntoView({ block: "center" });
+        card.querySelector("button")?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    this.revealComment(id);
   }
 }

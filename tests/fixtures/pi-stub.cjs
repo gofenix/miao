@@ -1,7 +1,24 @@
 #!/usr/bin/env node
 const prompt = process.argv.at(-1);
 const show = value => console.log(JSON.stringify(value));
-if (prompt === "--list-models" && process.env.MIAO_TEST_CATALOG === "overflow") {
+if (process.argv.includes("rpc")) {
+  require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+    const frame = JSON.parse(line);
+    show({ type: "response", command: frame.type, success: true, data: { sessionId: "sid" } });
+    if (frame.type === "prompt") show({ type: "agent_start" });
+    if (frame.type === "prompt" && frame.message === "slow-tool") {
+      show({ type: "tool_execution_start", toolCallId: "tool", toolName: "read" });
+      setTimeout(() => show({ type: "agent_end" }), 150);
+    }
+    if (frame.type === "prompt" && frame.message === "silent") {
+      show({ type: "message_update", assistantMessageEvent: { type: "start" } });
+    }
+    if (frame.type === "steer") {
+      show({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: frame.message } });
+      show({ type: "agent_end" });
+    }
+  });
+} else if (prompt === "--list-models" && process.env.MIAO_TEST_CATALOG === "overflow") {
   process.stdout.write("provider  model  context  thinking\nalpha     test   128k     yes\n");
   process.stderr.write(Buffer.alloc(4 * 1024 * 1024, 65));
   setInterval(() => {}, 10000);
