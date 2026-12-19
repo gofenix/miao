@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { uid, type Attachment } from "../core/types";
 import { AGENT_LABELS, mentionedAgent, type AgentKind, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AgentIcon } from "./agentIcon";
 import { RuntimeSelector } from "./runtimeSelector";
 import { Draft, Icon, useObservable, type UIActions } from "./shared";
 
@@ -136,8 +137,8 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer, 
         </label>}
         {comment && (mentioned ? <small>本条发送给 {AGENT_LABELS[mentioned]}</small> :
           comment.toAgent ? <RuntimeSelector runtime={runtime} comment /> : <small>仅保存评论</small>)}
-        <button class={comment ? "miao-icon-button" : "miao-pill miao-add-image"} type="button" aria-label="添加图片" title="添加图片"
-          onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="plus" size={14} />{!comment && <span>添加图片</span>}</button>
+        <button class="miao-icon-button miao-add-image" type="button" aria-label="添加图片" title="添加图片"
+          onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="plus" /></button>
         {leading}
       </div>
       <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden ref={picker}
@@ -154,7 +155,7 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer, 
       <span id={menuId + "-label"} hidden>提及 Agent</span>
       {matches.map((agent, index) => <button key={agent} type="button" role="option" aria-selected={index === highlighted}
         onMouseDown={event => event.preventDefault()} onClick={() => insert(agent)}>
-        <Icon name="spark" /><span>@{AGENT_LABELS[agent]}</span>
+        <AgentIcon agent={agent} size={16} /><span>@{AGENT_LABELS[agent]}</span>
       </button>)}
     </div>}
   </div>;

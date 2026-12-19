@@ -5,6 +5,7 @@ import { anchorHeading, canUndoEdit, commentPermalink, type Comments } from "../
 import { noteTitle } from "../core/noteTitle";
 import type { Attachment, CommentEditRecord, CommentThread, Message } from "../core/types";
 import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AgentIcon } from "./agentIcon";
 import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
@@ -33,6 +34,7 @@ export function compactCommentSummary(thread: CommentThread, now = Date.now()) {
   const replies = Math.max(0, thread.messages.length - (root ? 1 : 0));
   const raw = (root?.text || anchorHeading(thread.anchor)).replace(/\s+/g, " ").trim();
   return {
+    agent: root?.role === "assistant" ? root.agent ?? "pi" : undefined,
     author: !root || root.role === "user" ? "你" : AGENT_LABELS[root.agent ?? "pi"],
     time: root ? commentWhen(root.at, now) : "",
     edited: root?.editedAt != null,
@@ -207,7 +209,8 @@ function CommentMessage({ ui, thread, item, source, busy }: {
     }
   };
   return <div class="miao-comment-message" data-miao-message={item.id}>
-    <div class="miao-message-label">{item.role === "user" ? "你" : AGENT_LABELS[item.agent ?? "pi"]}
+    <div class="miao-message-label">
+      {item.role === "user" ? "你" : <><AgentIcon agent={item.agent ?? "pi"} size={16} />{AGENT_LABELS[item.agent ?? "pi"]}</>}
       <time class="miao-comment-when">{commentWhen(item.at)}</time>
       {item.editedAt != null && <time class="miao-comment-edited" dateTime={new Date(item.editedAt).toISOString()}>已编辑 · {commentWhen(item.editedAt)}</time>}
       <CopyMessage text={item.text} actions={actions} />
@@ -307,7 +310,7 @@ export function CommentCard({ ui, thread, source, compact = false, onActivate, n
   if (compact && !selected && !resolved) {
     return <article class="miao-comment-card is-compact">
       <button type="button" class="miao-comment-summary" onClick={open}>
-        <span class="miao-comment-by"><strong>{summary.author}</strong><time>{summary.time}</time>{summary.edited && <em>已编辑</em>}</span>
+        <span class="miao-comment-by">{summary.agent && <AgentIcon agent={summary.agent} size={16} />}<strong>{summary.author}</strong><time>{summary.time}</time>{summary.edited && <em>已编辑</em>}</span>
         <span class="miao-comment-excerpt">{summary.text}</span>
         <span class="miao-comment-replies">{busy ? "正在回复…" : summary.replies ? summary.replies + " 条回复" : "暂无回复"}</span>
       </button>

@@ -93,11 +93,13 @@ describe("RuntimeSelector continuous panel", () => {
     const host = mount(parent.fork(parent.value), 360);
     const panel = open(host);
     expect(panel.classList.contains("is-narrow")).toBe(true);
+    expect(document.activeElement).toBe(panel.querySelector(".miao-model-search"));
 
     act(() => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(document.querySelector(".miao-runtime-panel")).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector("button.miao-pill"));
 
     open(host);
     expect(document.querySelector(".miao-runtime-panel")).toBeTruthy();
@@ -191,9 +193,14 @@ it("shows one header per engine and compact provider details with distinct model
     { agent: "pi", model: "auto/model", thinking: "" }, vi.fn()
   );
   await runtime.load();
-  const panel = open(mount(runtime, 460));
+  const panel = open(mount(runtime, 568));
   expect(panel.classList.contains("is-narrow")).toBe(false);
-  expect(panel.querySelector(".miao-runtime-agents")?.textContent).toBe("PiClaude");
+  expect(panel.querySelector(".miao-runtime-agents")?.textContent).toBe("");
+  expect(panel.querySelectorAll(".miao-runtime-agent svg")).toHaveLength(2);
+  expect(panel.querySelectorAll(".miao-model-list .miao-agent-icon")).toHaveLength(4);
+  expect(panel.querySelector(".miao-model-search")).toBeTruthy();
+  expect(panel.style.width).toBe("552px");
+  expect(panel.style.maxHeight).toBe("346px");
   expect(panel.querySelector(".miao-runtime-refresh")?.getAttribute("aria-label")).toBe("刷新模型列表");
   expect(panel.querySelector(".miao-runtime-refresh svg")).toBeTruthy();
   expect(panel.querySelector(".miao-runtime-source")).toBeNull();
@@ -231,7 +238,7 @@ it.each([1, 10])("shows the provider once above a shared catalog of %i models, i
     return;
   }
   expect(source?.getAttribute("title")).toBe("magpie");
-  expect(source?.nextElementSibling?.classList.contains("miao-runtime-refresh")).toBe(true);
+  expect(source?.previousElementSibling?.classList.contains("miao-model-search")).toBe(true);
   expect(panel.querySelector(".miao-menu-subtext")).toBeNull();
   const input = panel.querySelector<HTMLInputElement>(".miao-model-search")!;
   act(() => {

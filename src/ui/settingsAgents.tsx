@@ -3,6 +3,7 @@ import {
   AGENT_DISPLAY, AGENT_ORDER, effortLabel, type AgentKind, type RuntimeSelection
 } from "../runtime/runtimeSelection";
 import { agentConfigSummary, type Settings } from "../settingsModel";
+import { AgentIcon } from "./agentIcon";
 import { buildModelLabels, modelMatchesQuery, modelPathParts } from "./modelLabels";
 import { MenuItem } from "./popover";
 import { Icon, useObservable } from "./shared";
@@ -126,7 +127,7 @@ function AgentRow({ agent, host, expanded, toggle }: {
       <button type="button" class="miao-agent-toggle" aria-expanded={expanded} onClick={toggle}>
         <Icon name="chevron" size={12} />
         <span class="miao-agent-copy">
-          <strong>{AGENT_DISPLAY[agent]}</strong>
+          <strong><AgentIcon agent={agent} size={16} />{AGENT_DISPLAY[agent]}</strong>
           <small title={state.status === "unavailable" ? state.detail : state.status === "ready" ? state.binary : undefined}>{meta}</small>
         </span>
       </button>

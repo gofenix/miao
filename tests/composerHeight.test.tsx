@@ -17,7 +17,10 @@ it.each([true, false])("skips placeholder measurements and honors preserveHeight
     act(() => render(<Composer draft={draft} runtime={runtime} submit={submit} actions={actions}
       preserveHeightOnSubmit={preserve} placeholder="回复评论…" />, host));
     const area = host.querySelector("textarea")!;
-    expect(host.querySelector(".miao-add-image[aria-label='添加图片']")?.getAttribute("title")).toBe("添加图片");
+    const imageButton = host.querySelector(".miao-add-image[aria-label='添加图片']");
+    expect(imageButton?.getAttribute("title")).toBe("添加图片");
+    expect(imageButton?.textContent).toBe("");
+    expect(imageButton?.querySelector("svg")).toBeTruthy();
     expect(area.style.height).toBe("0px");
     expect(measure).not.toHaveBeenCalled();
     const input = (text: string) => act(() => {

@@ -42,6 +42,8 @@ it("redraws only the live reply over 36 frames and refreshes status, source and 
       currentNote={() => ({ path: "note.md", title: "note" })} openFile={vi.fn()} draft={new Draft()}
       runtime={runtime} actions={{ markdown, attach: vi.fn(), remove: vi.fn(), report: vi.fn() }} />, host));
     const row = host.querySelector(".miao-message.assistant")!;
+    expect(row.querySelector(".miao-message-label .miao-agent-icon")?.getAttribute("width")).toBe("16");
+    expect(host.querySelector(".miao-message.user .miao-agent-icon")).toBeNull();
     const undo = () => row.querySelector<HTMLButtonElement>(".miao-text-button");
     expect(undo()?.disabled).toBe(true);
     markdown.mockClear();

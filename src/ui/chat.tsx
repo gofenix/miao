@@ -4,6 +4,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Shape, NoteContext, Message } from "../core/types";
 import type { VaultChat } from "../core/vaultChatRunner";
 import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AgentIcon } from "./agentIcon";
 import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
@@ -25,7 +26,7 @@ const MessageRow = memo(function MessageRow({ item, chat, text, actions, source,
     undoDisabled: boolean;
   }) {
   return <article class={"miao-message " + item.role}>
-    {item.role === "assistant" ? <div class="miao-message-label"><Icon name="spark" size={12} />{AGENT_LABELS[item.agent ?? "pi"]}
+    {item.role === "assistant" ? <div class="miao-message-label"><AgentIcon agent={item.agent ?? "pi"} size={16} />{AGENT_LABELS[item.agent ?? "pi"]}
       <CopyMessage text={text} actions={actions} /></div> : <CopyMessage text={text} actions={actions} />}
     <ReplyBody message={item} actions={actions} source={source} openFile={openFile} streaming={streaming}
       undo={() => void chat.undoFiles(item.id).catch(actions.report)} undoDisabled={undoDisabled} />
@@ -62,7 +63,7 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
     return () => observer.disconnect();
   }, [session?.id, shape]);
   if (shape === "minimized") return <button class="miao-capsule" type="button" aria-label={agent + " · 展开对话"} onClick={() => setShape("expanded")}>
-    {busy ? <i class="miao-pulse" /> : <Icon name="spark" size={15} />}<span>{agent}</span>
+    {busy ? <i class="miao-pulse" /> : <AgentIcon agent={runtime.value.agent} size={16} />}<span>{agent}</span>
   </button>;
 
   function pick(action: () => void) { close(); trigger.current?.focus({ preventScroll: true }); action(); }
@@ -119,13 +120,13 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
         ? <button type="button" class="miao-text-button" onClick={() => chat.resumeQueue(session.id)}>继续发送 ({items.length})</button>
         : <span>等待发送 · {items.length}</span>}{items.map(item =>
         <div key={item.id}><span>{item.text || item.attachments[0]?.name}</span><IconButton icon="close" label="移除待发送消息" onClick={() => chat.cancelQueued(item.id)} /></div>)}</div>}
-      <Composer draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "输入下一条消息（按回车加入队列）…" : "向 " + agent + " 提问…"}
+      <Composer draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "输入下一条消息（按回车加入队列）…" : "询问 " + agent + "…"}
         steer={activeReply?.agent && active ? { agent: activeReply.agent, send: text => chat.steer(text) } : undefined}
         stop={active && session?.id === active.chatId ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
           aria-label={chat.attachNote ? "已附带当前笔记：" + note.path + "（点击取消）" : "附带当前笔记：" + note.path}
-          aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
-          {chat.attachNote ? <><Icon name="file" size={13} /><span>{filename}</span></> : <><Icon name="plus" size={13} /><span>附带 {filename}</span></>}
+          title={note.path} aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
+          {chat.attachNote ? <><Icon name="file" size={14} /><span>{filename}</span></> : <><Icon name="plus" size={13} /><span>附带 {filename}</span></>}
         </button>}
         submit={(text, files) => {
           const any = mentionedAnyAgent(text, AGENT_ORDER);
