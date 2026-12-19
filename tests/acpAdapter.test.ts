@@ -16,7 +16,7 @@ const observer = { session: vi.fn(), event: vi.fn() };
 let cwd: string, request: RuntimeRequest;
 beforeEach(async () => {
   cwd = await mkdtemp(path.join(os.tmpdir(), "miao-acp-test-"));
-  request = { cwd, binary: "codex", env: { PATH: cwd }, prompt: "hello", handoff: "summary" };
+  request = { cwd, binary: "codex", env: { PATH: cwd }, prompt: "hello", handoff: "summary", sessionId: "acp:x" };
   await writeFile(path.join(cwd, process.platform === "win32" ? "codex-acp.exe" : "codex-acp"), "", { mode: 0o700 });
 });
 afterEach(async () => {
@@ -39,18 +39,31 @@ function exchange(caps: Frame, run: (send: (frame: Frame) => void, calls: Frame[
   });
 }
 
-it("routes native IDs and missing binaries to native but never replays ACP sessions", async () => {
-  await router.run(native, { ...request, sessionId: "old" }, observer);
-  request.env = { PATH: "" };
-  await router.run(native, request, observer);
-  await expect(router.run(native, { ...request, sessionId: "acp:x" }, observer)).rejects.toThrow("找不到");
-  expect(native.run).toHaveBeenCalledTimes(2);
+it.each(["pi", "claude", "codex"] as const)("uses native %s for new sessions even when ACP is installed", async kind => {
+  const command = kind === "claude" ? "claude-agent-acp" : kind + "-acp";
+  await writeFile(path.join(cwd, command + (process.platform === "win32" ? ".exe" : "")), "", { mode: 0o700 });
+  const stdio = vi.spyOn(Stdio.prototype, "exchange").mockRejectedValue(new Error("unexpected ACP request"));
+  const connection = { ...native, kind };
+  const fresh = { ...request, binary: kind, sessionId: undefined };
+  const turns = [fresh, { ...fresh, scratch: true }, { ...fresh, sessionId: "native" },
+    { ...fresh, summaryOnly: true, sessionId: "native" }];
+  for (const turn of turns) await router.run(connection, turn, observer);
+  expect(native.run).toHaveBeenCalledTimes(turns.length);
+  turns.forEach((turn, index) => expect(native.run).toHaveBeenNthCalledWith(index + 1, turn, observer));
+  expect(stdio).not.toHaveBeenCalled();
 });
 
-it("falls back before session creation if the adapter cannot continue a session", async () => {
-  exchange({}, (_, calls) => expect(calls).toEqual([]));
-  await router.run(native, request, observer);
-  expect(native.run).toHaveBeenCalledOnce();
+it("rejects missing or invalid legacy ACP sessions without native replay", async () => {
+  request.env = { PATH: "" };
+  await expect(router.run(native, request, observer)).rejects.toThrow("找不到");
+  await expect(router.run(native, { ...request, sessionId: "acp:" }, observer)).rejects.toThrow("ID 为空");
+  expect(native.run).not.toHaveBeenCalled();
+});
+
+it("rejects adapters that cannot continue a legacy session", async () => {
+  exchange({}, () => { throw new Error("unexpected session call"); });
+  await expect(router.run(native, request, observer)).rejects.toThrow("不支持继续原会话");
+  expect(native.run).not.toHaveBeenCalled();
 });
 
 it.each(["resume", "load"])("uses session/%s without replaying historical updates or granting permissions", async mode => {
@@ -79,7 +92,7 @@ it("binds stdio MCP, negotiates model and thought options, and sends images once
   await writeFile(mcpConfigFile, JSON.stringify({ mcpServers: { history: { command: "node", args: ["file"], env: { KEY: "val" } } } }));
   await writeFile(image, "abc");
   exchange({ loadSession: true, promptCapabilities: { image: true } }, (receive, calls) => {
-    expect(calls[0]).toMatchObject({ method: "session/new", params: { mcpServers: [
+    expect(calls[0]).toMatchObject({ method: "session/load", params: { sessionId: "x", mcpServers: [
       { name: "history", command: "node", args: ["file"], env: [{ name: "KEY", value: "val" }] }
     ] } });
     const option = (category: string, value: string) => ({ id: category, category, type: "select", options: [{ value }] });
@@ -133,7 +146,7 @@ it.each([true, false])("uses Pi's configured binary and only mentions local hist
   const name = process.platform === "win32" ? "pi-acp.exe" : "pi-acp";
   await writeFile(path.join(cwd, name), "", { mode: 0o700 });
   exchange({ loadSession: true }, (receive, calls) => {
-    receive({ id: 2, result: { sessionId: "pi" } });
+    receive({ id: 2, result: {} });
     const text = (calls[1]!.params as { prompt: { text: string }[] }).prompt[0]!.text;
     if (handoff) {
       expect(text).toContain('node "$MIAO_HISTORY_CLI" conversation --query 关键词');
@@ -142,7 +155,7 @@ it.each([true, false])("uses Pi's configured binary and only mentions local hist
     } else expect(text).toBe(request.prompt);
     receive({ id: 3, result: { stopReason: "end_turn" } });
   });
-  await router.run({ ...native, kind: "pi" }, { ...request, binary: "/custom/pi", handoff: handoff ? "summary" : undefined,
+  await router.run({ ...native, kind: "pi" }, { ...request, binary: "/custom/pi", sessionId: "acp:pi", handoff: handoff ? "summary" : undefined,
     env: { ...request.env, MIAO_CONVERSATION: "secret.json", MIAO_HISTORY_CLI: "local.cjs" } }, observer);
   expect(vi.mocked(Stdio.prototype.exchange).mock.calls[0]![0].env?.PI_ACP_PI_COMMAND).toBe("/custom/pi");
 });
@@ -152,7 +165,7 @@ it.skipIf(process.platform === "win32")("aborts an active stdio worker without n
 require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {method,id}=JSON.parse(line);
  if(method==="initialize") console.log(JSON.stringify({id,result:{protocolVersion:1,agentCapabilities:{loadSession:true}}}));
- if(method==="session/new") console.log(JSON.stringify({id,result:{sessionId:"x"}}));
+ if(method==="session/load") console.log(JSON.stringify({id,result:{sessionId:"x"}}));
 });
 `);
   const controller = new AbortController();

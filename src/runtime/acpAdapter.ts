@@ -65,17 +65,17 @@ export class AcpRouter {
 
   async run(native: RuntimeConnection, request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
     request.signal?.throwIfAborted();
-    if (request.sessionId && !request.sessionId.startsWith(prefix)) return native.run(request, observer);
+    // ACP is a compatibility path for previously persisted sessions only.
+    if (!request.sessionId?.startsWith(prefix)) return native.run(request, observer);
+    const sessionId = request.sessionId.slice(prefix.length);
+    if (!sessionId) throw new Error("ACP 会话 ID 为空。");
     const generation = this.generation;
     const check = () => {
       if (generation !== this.generation || request.signal?.aborted) throw new DOMException("已停止", "AbortError");
     };
     const binary = await discover(native.kind, request.env ?? process.env);
     check();
-    if (!binary) {
-      if (request.sessionId) throw new Error("找不到原会话的 ACP 适配器，请检查 " + commands[native.kind].join(" / ") + "。");
-      return native.run(request, observer);
-    }
+    if (!binary) throw new Error("找不到原会话的 ACP 适配器，请检查 " + commands[native.kind].join(" / ") + "。");
 
     const mcpServers = request.summaryOnly ? [] : await servers(request.mcpConfigFile);
     const images = await Promise.all((request.images ?? []).map(async file => ({
@@ -83,8 +83,6 @@ export class AcpRouter {
       mimeType: "image/" + path.extname(file).slice(1).toLowerCase().replace(/^jpg$/, "jpeg")
     })));
     check();
-    let sessionId = request.sessionId?.slice(prefix.length);
-    if (request.sessionId && !sessionId) throw new Error("ACP 会话 ID 为空。");
     // pi-acp 0.0.36 accepts MCP metadata but does not forward it to Pi.
     const tool = native.kind === "pi" && request.handoff && request.env?.MIAO_CONVERSATION
       ? 'node "$MIAO_HISTORY_CLI" conversation --query 关键词' : undefined;
@@ -98,7 +96,7 @@ export class AcpRouter {
     const initial = { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: 1, clientCapabilities } };
     let startupInfo = "";
     // One outstanding request. Never replay on another transport after starting ACP.
-    const fallback = await this.io.exchange<boolean>({ ...request, binary, env }, [], initial, (frame, { send, done }) => {
+    await this.io.exchange<void>({ ...request, binary, env }, [], initial, (frame, { send, done }) => {
       const call = (method: string, params: Frame) => send({ jsonrpc: "2.0", id: ++id, method, params });
       if (frame.method) {
         if (frame.id != null) {
@@ -125,25 +123,20 @@ export class AcpRouter {
       if (id === 1) {
         if (result.protocolVersion !== 1) throw new Error("ACP 协议版本不兼容。");
         const caps = obj(result.agentCapabilities);
-        if (!sessionId && !obj(caps.sessionCapabilities).resume && !caps.loadSession) return done(true);
         if (images.length && !obj(caps.promptCapabilities).image) throw new Error("此 ACP 适配器不支持图片。");
-        const method = !sessionId ? "session/new" : obj(caps.sessionCapabilities).resume ? "session/resume"
+        const method = obj(caps.sessionCapabilities).resume ? "session/resume"
           : caps.loadSession ? "session/load" : undefined;
         if (!method) throw new Error("此 ACP 适配器不支持继续原会话。");
-        call(method, { cwd: request.cwd, mcpServers, ...(sessionId ? { sessionId } : {}) });
+        call(method, { cwd: request.cwd, mcpServers, sessionId });
         return;
       }
       if (prompting) {
         if (result.stopReason === "cancelled") throw new DOMException("已停止", "AbortError");
         if (result.stopReason !== "end_turn") throw new Error("ACP 回复未完成：" + str(result.stopReason));
-        done(false);
+        done();
         return;
       }
-      if (id === 2) {
-        if (native.kind === "pi") startupInfo = str(obj(obj(result._meta).piAcp).startupInfo);
-        sessionId ??= str(result.sessionId);
-        if (!sessionId) throw new Error("未获得 ACP 会话 ID。");
-      }
+      if (id === 2 && native.kind === "pi") startupInfo = str(obj(obj(result._meta).piAcp).startupInfo);
       if (result.configOptions) options = list(result.configOptions);
       while (setting < settings.length) {
         const [category, value] = settings[setting++]!;
@@ -158,10 +151,6 @@ export class AcpRouter {
       call("session/prompt", { sessionId, prompt: [{ type: "text", text: promptWithHandoff(request, tool) }, ...images] });
       if (!request.scratch) observer.session(prefix + sessionId);
     });
-    if (fallback) {
-      check();
-      return native.run(request, observer);
-    }
     observer.event({ type: "completed" });
   }
 }
