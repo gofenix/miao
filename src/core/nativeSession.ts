@@ -44,8 +44,7 @@ export function nativeHandoff(record: NativeSessionRecord & { messages: Message[
   }
   const delta = history.slice(start);
   if (!delta.some(item => item.role === "assistant" && item.agent && item.agent !== agent)) return;
-  // Unrouted user messages in comment threads may be personal annotations.
-  return buildHandoff("anchor" in record ? delta.filter(item => item.role !== "user" || item.agent) : delta);
+  return buildHandoff(delta);
 }
 
 /**

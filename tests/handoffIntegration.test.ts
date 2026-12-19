@@ -82,14 +82,15 @@ describe("cross-engine handoff at dispatch", () => {
     expect(requests[3]?.handoff).not.toContain("origin");
   });
 
-  it("keeps private comments and images out of handoff and scratch, even after deletion and queueing", async () => {
+  it("includes annotation text on a queued engine switch, keeping historical images in scratch only", async () => {
     const { execute, requests, contexts } = documents();
     const comments = new Comments({
       get: async () => undefined, save: async () => {}, rename: async () => {}, delete: async () => []
     }, notes, execute, vi.fn(), vi.fn());
     await comments.open("n.md");
     comments.startDraft(makeAnchor(body, { from: 0, to: 5 })!);
-    await comments.send("private-secret", [{ path: "secret.png", name: "secret.png" }]);
+    await comments.send("personal-note", [{ path: "note.png", name: "note.png" }]);
+    expect(requests).toHaveLength(0);
     const id = comments.selected!;
     const first = comments.send("origin", [], id, pi);
     await comments.send("other", [], id, codex, true);
@@ -99,8 +100,12 @@ describe("cross-engine handoff at dispatch", () => {
     await comments.send("repeat", [], id, pi);
     expectSwitches(requests);
     expect(requests[2]?.handoff).toContain('"other"');
-    expect(contexts.join("")).not.toContain("secret");
-    expect(requests.map(r => r.handoff).join("")).not.toContain("secret");
+    expect(requests[1]?.handoff).toContain("personal-note");
+    expect(requests[2]?.handoff).not.toContain("personal-note");
+    expect(contexts[1]).toContain("note.png");
+    expect(contexts[2]).not.toContain("note.png");
+    expect(requests[1]?.images).toEqual([]);
+    expect(requests[1]?.handoff).not.toContain("note.png");
   });
 
   it("does not advance a stopped inline turn even if the executor returns done", async () => {

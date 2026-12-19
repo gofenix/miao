@@ -99,7 +99,7 @@ export class Comments extends Observable {
       const reply = thread.messages.at(-1)!;
       await active.steering.send(text);
       if (!this.live(active.note, thread)) return;
-      thread.messages.splice(thread.messages.indexOf(reply), 0, { ...message("user", text), agent: reply.agent });
+      thread.messages.splice(thread.messages.indexOf(reply), 0, message("user", text));
       this.publish();
       await this.saveThread(active.note).catch(this.report);
       return;
@@ -120,7 +120,7 @@ export class Comments extends Observable {
     const item = queue?.shift();
     if (!queue?.length) this.queues.delete(thread.id);
     if (!item) return;
-    thread.messages.push({ ...message("user", item.text, item.attachments), agent: item.runtime.agent });
+    thread.messages.push(message("user", item.text, item.attachments));
     await this.dispatch(note, thread, item.runtime, !!item.correction, !item.oneShot);
   }
   private readonly states = new Map<string, NoteState>();
@@ -309,8 +309,7 @@ export class Comments extends Observable {
       this.selected = thread.id;
       this.closeDraft();
     }
-    // Only explicitly addressed user messages may be shared with other engines.
-    thread.messages.push({ ...message("user", text, attachments), agent: runtime?.agent });
+    thread.messages.push(message("user", text, attachments));
     // Caller resolves @Agent / sendToAgent. No hard-coded Pi fallback.
     if (!runtime) {
       thread.personal = true;
@@ -621,11 +620,9 @@ export class Comments extends Observable {
       if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
-        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1)
-          .filter(item => item.role === "assistant" || item.agent)
-          .map(item => ({
-            id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
-          })) },
+        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).map(item => ({
+          id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
+        })) },
         request: {
           steering,
           prompt: user.text,

@@ -5,7 +5,7 @@ import { message, type Message } from "../src/core/types";
 import { runTurn } from "../src/runtime/runTurn";
 
 const pair = (agent: "pi" | "codex", text: string): Message[] => [
-  { ...message("user", text + "-ask"), agent },
+  message("user", text + "-ask"),
   { ...message("assistant", text + "-answer"), agent, status: "done" }
 ];
 const pending = [message("user", "current-question"), message("assistant", "")];
@@ -22,9 +22,9 @@ it("excludes the pending turn, passes only missed history and avoids same-engine
   expect(nativeHandoff({ messages: [...pair("pi", "first"), ...pending] }, "pi")).toBeUndefined();
 });
 
-it("keeps unmarked personal annotations out of comment handoffs", () => {
+it("includes personal annotations and legacy unmarked questions in comment handoffs", () => {
   const thread = { anchor: {}, messages: [message("user", "personal-note"), ...messages] };
-  expect(nativeHandoff(thread, "claude")).not.toContain("personal-note");
+  expect(nativeHandoff(thread, "claude")).toContain("personal-note");
   expect(nativeHandoff(thread, "claude")).toContain("first-ask");
 });
 
