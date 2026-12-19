@@ -401,3 +401,28 @@ it.each(["model not found", "directory does not exist"])("keeps the session on %
   expect(result.sessionLost).toBeUndefined();
   expect(result.sessionId).toBe("abc");
 });
+
+it("keeps ordinary queued inline messages on the selected engine during a one-shot mention", async () => {
+  const board = new PresenceBoard();
+  const preferred = { ...pi, model: "custom", thinking: "high" };
+  const calls: TurnRequest[] = [];
+  const inline = new InlineAgent({
+    read: async () => noteBody, update: async () => {},
+    readTitle: async () => "Note", renameTitle: async () => "Note.md"
+  }, async ({ request }) => {
+    calls.push(request);
+    return { status: "done", text: "ok", segments: [], sessionId: request.runtime!.agent };
+  }, board, vi.fn(), () => preferred);
+  const { id } = inline.beginCompose("n.md", { from: 0, to: 0 }, "one");
+  try {
+    const first = inline.send(id, "@Codex first");
+    await inline.send(id, "second", undefined, true);
+    await first;
+    expect(calls.map(c => c.runtime?.agent)).toEqual(["codex", "pi"]);
+    expect(calls[1]?.runtime).toEqual(preferred);
+    expect(inline.sessions.get(id)?.runtime).toEqual(preferred);
+  } finally {
+    inline.dispose();
+    board.dispose();
+  }
+});

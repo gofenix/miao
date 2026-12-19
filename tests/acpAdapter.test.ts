@@ -160,3 +160,36 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
   await expect(router.run(native, { ...request, signal: controller.signal }, observer)).rejects.toHaveProperty("name", "AbortError");
   expect(native.run).not.toHaveBeenCalled();
 });
+
+it.each([true, false])("keeps Codex configuration notices out of replies and summaries (%s)", async summaryOnly => {
+  exchange({ sessionCapabilities: { resume: {} } }, receive => {
+    receive({ id: 2, result: {} });
+    const update = (data: Frame) => receive({ method: "session/update", params: { sessionId: "x", update: data } });
+    update({ sessionUpdate: "notice", severity: "warning", title: "Codex is ignoring 1 unrecognized configuration setting." });
+    update({ sessionUpdate: "notice", severity: "warning", title: "Under-development features enabled: chronicle." });
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Warning: keep this answer" } });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  });
+  await router.run(native, { ...request, sessionId: "acp:x", summaryOnly }, observer);
+  expect(vi.mocked(Stdio.prototype.exchange).mock.calls[0]![2].params).toMatchObject({
+    clientCapabilities: { session: { notices: {} } }
+  });
+  expect(observer.event.mock.calls).toEqual([[{ type: "text", delta: "Warning: keep this answer" }], [{ type: "completed" }]]);
+});
+
+it.each(["pi v1.6.0\n---\n\n## Skills\n- /private/skill\n\n## Extensions\n- /private/ext\n", "New version available: v1.10.0\n"])(
+  "drops only Pi's advertised first banner chunk", async startupInfo => {
+    await writeFile(path.join(cwd, process.platform === "win32" ? "pi-acp.exe" : "pi-acp"), "", { mode: 0o700 });
+    exchange({ loadSession: true }, receive => {
+      receive({ id: 2, result: { sessionId: "x", _meta: { piAcp: { startupInfo } } } });
+      for (const text of [startupInfo, "收到", startupInfo]) {
+        receive({ method: "session/update", params: { sessionId: "x",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+      }
+      receive({ id: 3, result: { stopReason: "end_turn" } });
+    });
+    await router.run({ ...native, kind: "pi" }, request, observer);
+    expect(observer.event.mock.calls).toEqual([[{ type: "text", delta: "收到" }],
+      [{ type: "text", delta: startupInfo }], [{ type: "completed" }]]);
+  }
+);

@@ -30,6 +30,9 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
   const subtitle = compact
     ? [AGENT_LABELS[agent], modelShort].filter(Boolean).join(" · ")
     : [AGENT_LABELS[agent], modelShort, thinking ? effortLabel(thinking) : undefined].filter(Boolean).join(" · ");
+  const details = selected?.title || comment
+    ? (comment ? "发送给 " : "") + [AGENT_LABELS[agent], selected?.title || model || "CLI 默认", thinking ? effortLabel(thinking) : undefined].filter(Boolean).join(" · ")
+    : undefined;
   const filtered = useMemo(() => {
     if (!query.trim()) return models;
     return models.filter(entry => modelMatchesQuery(entry, query));
@@ -61,8 +64,8 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
 
   return <div class={"miao-runtime-selector" + (compact ? " is-compact" : "")}>
     <button type="button" class={compact ? "miao-text-button miao-inline-runtime" : "miao-pill"} ref={trigger}
-      aria-label={(comment ? "发送给 " : compact ? "当前写作 · " : "Agent 与模型 · ") + subtitle}
-      title={selected?.title ? (comment ? "发送给 " : "") + [AGENT_LABELS[agent], selected.title, thinking ? effortLabel(thinking) : undefined].filter(Boolean).join(" · ") : undefined}
+      aria-label={comment ? details : (compact ? "当前写作 · " : "Agent 与模型 · ") + subtitle}
+      title={details}
       aria-haspopup="dialog" aria-expanded={open}
       onClick={event => {
         event.preventDefault();
@@ -71,7 +74,7 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
         setQuery("");
         setOpen(value => !value);
       }}>
-      <span>{comment ? "发送给 " : ""}{subtitle}</span>{!compact && <Icon name="down" size={12} />}
+      <span>{comment ? "发送给 " + AGENT_LABELS[agent] : subtitle}</span>{!compact && <Icon name="down" size={12} />}
     </button>
     {open && <Popover anchor={trigger} close={close} label="Agent 与模型" width={panelWidth}
       className={"miao-runtime-panel" + (narrow ? " is-narrow" : "")} maxHeight={narrow ? 420 : 360}>

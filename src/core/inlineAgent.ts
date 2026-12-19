@@ -79,6 +79,7 @@ export type InlineDraftStore = {
 };
 
 type ActiveRun = {
+  restoreRuntime?: RuntimeChoice;
   session: InlineSession;
   abort: AbortController;
   steering: import("../runtime/types").Steering;
@@ -270,7 +271,7 @@ export class InlineAgent extends Observable {
       throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他 Agent 或在设置中启用。");
     }
     const mentioned = mentionedAgent(text, this.agents());
-    const turn = runtime ?? (mentioned ? this.choiceFor(mentioned) : session.runtime);
+    const turn = runtime ?? (mentioned ? this.choiceFor(mentioned) : this.active.get(id)?.restoreRuntime ?? session.runtime);
     const oneShot = !!mentioned && !runtime;
     if (this.active.has(id) || this.queues.has(id)) {
       if (!queue) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
@@ -303,7 +304,7 @@ export class InlineAgent extends Observable {
       return;
     }
     if (session.runtime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
-    const item = { id: uid(), text, runtime: session.runtime, correction: true };
+    const item = { id: uid(), text, runtime: session.runtime, correction: true, oneShot: !!active.restoreRuntime };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
     active.abort.abort();
     this.publish();
@@ -507,7 +508,7 @@ export class InlineAgent extends Observable {
   private async dispatch(session: InlineSession, runtime: RuntimeChoice, correction = false, persistRuntime = true): Promise<void> {
     const active: ActiveRun = { session, abort: new AbortController(), steering: {}, writing: false, base: "" };
     this.active.set(session.id, active);
-    const preferred = session.runtime;
+    if (!persistRuntime) active.restoreRuntime = session.runtime;
     // A new turn (including correction re-run) must not inherit a prior incomplete draft UI.
     if (session.draft) {
       delete session.draft;
@@ -526,7 +527,7 @@ export class InlineAgent extends Observable {
       await this.run(session, active, runtime, correction);
     } finally {
       this.active.delete(session.id);
-      if (!persistRuntime) session.runtime = preferred;
+      if (active.restoreRuntime) session.runtime = active.restoreRuntime;
       this.publish();
     }
     const last = session.messages.at(-1);

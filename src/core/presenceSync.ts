@@ -56,7 +56,7 @@ export function syncWorkPresence(board: PresenceBoard, comments: Comments, chat:
     }
     // Attached current note with no concrete file event yet — show approximate presence.
     const attached = activeChat.item.note?.path ?? activeChat.item.sourcePath;
-    if (attached && ![...activeChat.changes.keys()].includes(attached)) {
+    if (attached && !activeChat.changes.has(attached)) {
       const id = "chat:" + activeChat.chatId + ":note";
       board.upsert({
         id,

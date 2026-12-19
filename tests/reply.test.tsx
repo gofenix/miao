@@ -1,3 +1,6 @@
+/** @vitest-environment happy-dom */
+import { act } from "preact/test-utils";
+import { render } from "preact";
 import { isValidElement, toChildArray, type ComponentChildren, type VNode } from "preact";
 import { describe, expect, it, vi } from "vitest";
 import type { Message } from "../src/core/types";
@@ -18,7 +21,7 @@ function trace(overrides: Partial<Message>) {
     id: "reply", role: "assistant", text: "回答", at: 1000,
     segments: [{ type: "thinking", text: "思考" }, { type: "text", text: "回答" }], ...overrides
   };
-  const nodes = elements(ReplyBody({ message, source: "笔记.md", actions: {
+  const nodes = elements(ReplyBody({ message, streaming: true, source: "笔记.md", actions: {
     attach: vi.fn(), remove: vi.fn(), preview: vi.fn(), report: vi.fn()
   } }));
   const status = nodes.find(node => node.props.class === "miao-run-status" || node.type === WorkProcess);
@@ -88,4 +91,52 @@ it("keeps following late Markdown layout but respects manual upward scroll", () 
   el.scrollHeight += 100;
   followBottom(box, follow);
   expect(el.scrollTop).toBe(30);
+});
+
+describe("streaming replies", () => {
+  function mount() {
+    const host = document.createElement("div");
+    const markdown = vi.fn(() => () => {});
+    const actions = { attach: vi.fn(), remove: vi.fn(), preview: vi.fn(), report: vi.fn(), markdown };
+    function draw(text: string, status?: Message["status"], streaming = true) {
+      const message: Message = { id: "answer", role: "assistant", at: 1, text, status,
+        segments: [{ type: "thinking", text: "过程" }, { type: "text", text }] };
+      act(() => render(<ReplyBody message={message} source="笔记.md" actions={actions} streaming={streaming} />, host));
+    }
+    return { host, draw, markdown };
+  }
+
+  it("avoids re-rendering Markdown during a long response and formats the final answer once", () => {
+    const { host, draw, markdown } = mount();
+    let text = "";
+    for (let i = 0; i < 500; i++) {
+      text += "**一段比较长的回复**\n";
+      draw(text);
+    }
+    expect(host.querySelector(".miao-prose")?.textContent).toBe(text);
+    expect(host.querySelector(".miao-work-content")).toBeNull();
+    expect(markdown).not.toHaveBeenCalled();
+    draw(text, "done");
+    expect(host.querySelector(".miao-work-content")).toBeNull();
+    expect(markdown).toHaveBeenCalledTimes(1);
+    act(() => render(null, host));
+  });
+
+  it.each(["error", "stopped"] as const)("preserves manual disclosure and formats on %s", status => {
+    const { host, draw, markdown } = mount();
+    draw("abc");
+    act(() => host.querySelector<HTMLButtonElement>(".miao-work-toggle")!.click());
+    draw("abcd", status);
+    expect(host.querySelector(".miao-work-content")?.textContent).toBe("过程");
+    expect(markdown).toHaveBeenCalledTimes(1);
+    act(() => render(null, host));
+  });
+
+  it("renders statusless historical replies without a live timer", () => {
+    const { host, draw, markdown } = mount();
+    draw("旧回答", undefined, false);
+    expect(markdown).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".miao-elapsed")).toBeNull();
+    act(() => render(null, host));
+  });
 });

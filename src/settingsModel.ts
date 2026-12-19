@@ -63,8 +63,7 @@ export function shortModelLabel(model: string): string {
 export function agentConfigSummary(settings: Settings, agent: AgentKind): string {
   const def = settings.defaults[agent];
   const model = shortModelLabel(def?.model ?? "");
-  const thinking = def?.thinking ? effortLabel(def.thinking) : "CLI 默认";
-  return model + " · " + thinking;
+  return def?.thinking ? model + " · " + effortLabel(def.thinking) : model;
 }
 
 export function entrySummary(settings: Settings, entry: CommentEntryAgent): string {

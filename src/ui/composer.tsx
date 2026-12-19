@@ -33,8 +33,9 @@ export function Composer({ draft, actions, runtime, submit, placeholder, steer, 
   useLayoutEffect(() => {
     if (!area.current || (holdHeight.current && !draft.text)) return;
     holdHeight.current = false;
-    area.current.style.height = "auto";
-    area.current.style.height = area.current.scrollHeight + "px";
+    // An empty placeholder may wrap before the rail has its final width. Let CSS size one row.
+    area.current.style.height = "0px";
+    if (draft.text) area.current.style.height = area.current.scrollHeight + "px";
   }, [draft.text]);
   useLayoutEffect(() => {
     if (!draft.focusQuote || disabled || !area.current) return;

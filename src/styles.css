@@ -43,21 +43,21 @@
 .miao-capsule > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-capsule > svg { color: var(--text-muted); }
 :is(.miao-float, .miao-docked-view, .miao-editor-layer, .miao-menu-host) button.miao-icon-button {
-  display: inline-grid; place-items: center; width: 25px; height: 25px; flex: 0 0 25px; padding: 0;
+  display: inline-grid; place-items: center; width: 26px; height: 26px; flex: 0 0 26px; padding: 0;
   border: 0; border-radius: 6px; background: transparent; color: var(--text-muted);
 }
 :is(.miao-float, .miao-docked-view, .miao-editor-layer, .miao-menu-host) button:is(.miao-icon-button, .miao-pill, .miao-text-button):hover:not(:disabled) {
   background: var(--miao-hover); color: var(--text-normal);
 }
 :is(.miao-float, .miao-docked-view, .miao-editor-layer) button.miao-pill {
-  min-width: 0; height: 25px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px;
-  border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 11.5px; font-weight: 500;
+  min-width: 0; height: 26px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 12px; font-weight: 500;
 }
 .miao-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-pill > svg { flex: none; }
 :is(.miao-float, .miao-docked-view, .miao-editor-layer) button.miao-text-button {
   border: 0; border-radius: 5px; height: auto; min-height: 22px; padding: 2px 5px;
-  background: transparent; color: var(--text-muted); font-size: 11px; white-space: nowrap;
+  background: transparent; color: var(--text-muted); font-size: 12px; white-space: nowrap;
 }
 .miao-pulse { flex: none; width: 6px; height: 6px; display: inline-block; border-radius: 50%; background: var(--miao-accent); animation: miao-pulse 1.5s ease-in-out infinite; }
 @keyframes miao-pulse { 50% { opacity: .35; } }
@@ -74,7 +74,7 @@
 .miao-docked-view .miao-chat { background: var(--miao-surface); }
 .miao-chat-header { display: flex; align-items: center; padding-inline: calc(var(--miao-gutter) - 6px); gap: 3px; flex: 0 0 38px; }
 .miao-docked-view .miao-chat-header { flex-basis: 44px; border-bottom: 1px solid color-mix(in srgb, var(--miao-border) 52%, transparent); }
-.miao-chat .miao-chat-header button.miao-session-trigger { font-size: 13px; font-weight: 600; color: var(--text-normal); max-width: 72%; }
+.miao-chat .miao-chat-header button.miao-session-trigger { font-size: 14px; font-weight: 600; color: var(--text-normal); max-width: 72%; }
 .miao-header-spacer { flex: 1; }
 .miao-chat-header .miao-run-status { margin: 0 4px 0 0; }
 .miao-chat-log { flex: 1; min-height: 0; overflow: auto; padding: 14px var(--miao-gutter) 16px; }
@@ -88,13 +88,13 @@
 .miao-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px; padding: 30px 10px 19px; color: var(--text-muted); }
 .miao-empty strong { color: var(--text-normal); font-weight: 600; }
 .miao-emblem { padding: 7px; color: var(--text-muted); display: flex; }
-.miao-message + .miao-message { margin-top: clamp(18px, 5%, 26px); }
-.miao-message { min-width: 0; overflow-wrap: anywhere; }
+.miao-message + .miao-message { margin-top: 18px; }
+.miao-message { min-width: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6; }
 .miao-message.user {
   margin-inline-start: auto; width: fit-content; max-width: min(84%, 520px); padding: 9px 13px;
-  border-radius: 14px 14px 4px 14px; background: color-mix(in srgb, var(--text-normal) 7%, var(--miao-panel));
+  border-radius: 12px; background: color-mix(in srgb, var(--miao-accent) 6%, var(--miao-panel));
 }
-.miao-message-label { color: var(--text-muted); display: flex; gap: 4px; align-items: center; font-size: 11.5px; font-weight: 600; margin: 0 0 7px; }
+.miao-message-label { color: var(--text-normal); display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; font-size: 13px; font-weight: 600; margin: 0 0 7px; }
 .miao-markdown, .miao-prose, .miao-error, .miao-runtime-error, .miao-diff-lines,
 .miao-comment-card > blockquote { user-select: text; cursor: text; }
 .miao-message-label { position: relative; padding-inline-end: 24px; }
@@ -113,11 +113,11 @@
   --miao-paragraph: 12px;
   --miao-md-fill: color-mix(in srgb, var(--text-normal) 6%, transparent);
   --miao-md-rule: color-mix(in srgb, var(--text-normal) 17%, transparent);
-  font: 400 14px/1.7 var(--font-interface, system-ui);
+  font: 400 14px/1.6 var(--font-interface, system-ui);
   color: var(--text-normal); overflow-wrap: anywhere;
 }
 .miao-markdown :is(p, ul, ol, pre, blockquote, table) { margin: 0 0 var(--miao-paragraph); }
-.miao-comment-card .miao-markdown { --miao-paragraph: 8px; font-size: 13px; line-height: 1.6; }
+.miao-comment-card .miao-markdown { --miao-paragraph: 8px; }
 .miao-markdown :is(h1, h2, h3, h4, h5, h6) {
   margin: 20px 0 10px; line-height: 1.35; font-weight: 600; letter-spacing: normal; color: inherit;
 }
@@ -169,9 +169,13 @@
 .miao-markdown :is(div, li, blockquote) > :last-child { margin-bottom: 0; }
 .miao-markdown img { max-width: 100%; }
 .miao-markdown .miao-inline-link { display: inline; height: auto; border: 0; background: transparent; color: var(--link-color, var(--miao-accent)); padding: 0; text-decoration: underline; font-size: inherit; }
-.miao-error, .miao-runtime-error { color: var(--text-error, var(--color-red)); font-size: 11.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.miao-runtime-error { margin: 0 7px 4px; padding: 4px 6px; border-radius: 6px; background: var(--miao-hover); }
-.miao-run-status { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.miao-error, .miao-runtime-error {
+  color: var(--text-error, var(--color-red)); background: color-mix(in srgb, currentColor 6%, transparent);
+  font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap;
+  min-width: 0; padding: 6px 8px; border-radius: 6px;
+}
+.miao-runtime-error { margin: 0 7px 4px; }
+.miao-run-status { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 .miao-elapsed { color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .miao-work { margin-bottom: 12px; }
 .miao-work button.miao-work-toggle {
@@ -196,7 +200,7 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-trace-summary > summary > :is(svg, i) { flex: none; }
 .miao-trace-summary summary::-webkit-details-marker { display: none; }
 .miao-trace-summary[open] > summary > svg:last-child, .miao-tool-step[open] > summary > svg { transform: rotate(90deg); }
-.miao-trace-body { font-size: 11.5px; margin-block: 3px 6px; max-height: 240px; overflow: auto; overscroll-behavior: contain; }
+.miao-trace-body { font-size: 12px; margin-block: 3px 6px; max-height: 240px; overflow: auto; overscroll-behavior: contain; }
 .miao-tool-track { margin-inline-start: 6px; padding-inline-start: 9px; border-inline-start: 1px solid var(--miao-border); }
 .miao-tool-track.miao-prose { line-height: 1.55; padding-block: 3px; }
 .miao-tool-track .miao-tool-step > summary {
@@ -212,7 +216,7 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-step-detail { margin: 1px 5px 8px 25px; user-select: text; }
 .miao-step-detail pre { margin: 2px 0 5px; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.55 var(--font-monospace, monospace); }
 .miao-files { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 5px; }
-.miao-files span { display: inline-flex; align-items: center; gap: 4px; background: var(--miao-hover); border-radius: 5px; padding: 2px 5px; color: var(--text-muted); font-size: 11px; }
+.miao-files span { display: inline-flex; align-items: center; gap: 4px; background: var(--miao-hover); border-radius: 5px; padding: 2px 5px; color: var(--text-muted); font-size: 12px; }
 .miao-change-list { display: grid; gap: 1px; margin-top: 8px; min-width: 0; }
 .miao-change-head, .miao-change-single { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); }
 .miao-change-head small, .miao-change-single > small { flex: none; margin-inline-start: auto; font-size: 10px; }
@@ -234,23 +238,24 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-change-list button.miao-change-file:hover:not(:disabled) { background: var(--miao-hover); }
 .miao-change-file > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-change-file small { flex: none; color: var(--text-muted); white-space: nowrap; }
-.miao-queue { display: grid; margin-bottom: 5px; padding: 4px 6px; font-size: 11px; background: var(--miao-hover); border-radius: 6px; }
+.miao-queue { display: grid; margin-bottom: 5px; padding: 4px 6px; font-size: 12px; background: var(--miao-hover); border-radius: 6px; }
 .miao-queue > span { color: var(--text-muted); }
 .miao-queue > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .miao-queue > div > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-composer {
-  position: relative; display: flex; flex-direction: column; min-width: 0; gap: 2px; padding: 4px 5px 5px;
-  border: 1px solid var(--miao-border); border-radius: 11px; background: var(--miao-panel);
+  position: relative; display: flex; flex-direction: column; min-width: 0; gap: 4px; padding: 6px;
+  border: 1px solid var(--miao-border); border-radius: 12px; background: var(--miao-panel);
 }
-.miao-composer:focus-within { border-color: color-mix(in srgb, var(--miao-accent) 40%, var(--miao-border)); }
-.miao-chat-footer .miao-composer { padding: 7px 9px; gap: 5px; border-radius: 13px; }
+.miao-composer:focus-within { border-color: color-mix(in srgb, var(--miao-accent) 55%, var(--miao-border)); }
+.miao-chat-footer .miao-composer { padding: 12px; gap: 6px; }
 .miao-docked-view .miao-chat-footer .miao-composer { box-shadow: 0 2px 5px var(--miao-shadow); }
 .miao-composer textarea {
-  display: block; width: 100%; font: 13px/20px var(--font-interface, system-ui); background: none; border: 0; color: var(--text-normal);
-  border-radius: 0; box-shadow: none !important; resize: none; min-height: 26px; max-height: 106px; outline: none; padding: 3px 4px;
+  display: block; width: 100%; font: 14px/1.5 var(--font-interface, system-ui); background: none; border: 0; color: var(--text-normal);
+  border-radius: 0; box-shadow: none !important; resize: none; min-height: 27px; max-height: 111px; outline: none; padding: 3px 4px;
 }
 .miao-composer textarea::placeholder { color: var(--text-muted); }
 .miao-composer-tools { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.miao-composer-tools button:is(.miao-icon-button, .miao-send, .miao-stop) > svg { width: 16px; height: 16px; }
 .miao-composer-leading { display: flex; flex: 1 1 auto; align-items: center; min-width: 0; gap: 2px; }
 .miao-composer-leading > button:first-child { flex-shrink: 0; }
 .miao-composer-leading .miao-note-context.is-on { color: var(--miao-accent); background: var(--miao-tint); }
@@ -259,7 +264,7 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-runtime-selector > button { max-width: 100%; }
 .miao-composer-tools > .miao-runtime-selector { flex: 1 1 auto; min-width: 0; }
 :is(.miao-float, .miao-docked-view, .miao-editor-layer) button:is(.miao-send, .miao-stop) {
-  display: grid; place-items: center; width: 25px; height: 25px; flex: 0 0 25px; padding: 0; border-radius: 7px;
+  display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px; padding: 0; border-radius: 7px;
   color: var(--text-on-accent, white); background: var(--miao-accent); border: 0;
 }
 :is(.miao-float, .miao-docked-view, .miao-editor-layer) button.miao-stop { color: var(--text-muted); background: var(--miao-hover); }
@@ -368,15 +373,16 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 }
 .miao-menu-host button.miao-menu-item {
   min-width: 0; width: 100%; display: flex; align-items: center; gap: 6px; padding: 5px 6px; text-align: start;
-  color: var(--text-normal); background: transparent; border: 0; border-radius: 6px; height: auto; min-height: 26px; font-size: 12px;
+  color: var(--text-normal); background: transparent; border: 0; border-radius: 6px; height: auto; min-height: 26px; font-size: 13px;
 }
+.miao-menu-host button.miao-menu-item[aria-pressed="true"] { background: var(--miao-tint); }
 .miao-menu-host .miao-menu-item:hover:not(:disabled), .miao-menu-host .miao-menu-item:focus-visible { background: var(--miao-hover); }
 .miao-menu-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; align-items: stretch; }
 .miao-menu-copy > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-menu-copy > span.is-wrap { white-space: normal; overflow: visible; text-overflow: unset; word-break: break-word; line-height: 1.35; }
 .miao-menu-subtext {
   display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-muted); font-size: 10.5px; font-weight: 400; line-height: 1.3;
+  color: var(--text-muted); font-size: 12px; font-weight: 400; line-height: 1.3;
 }
 .miao-menu-hint { flex: 0 1 auto; max-width: 47%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
 .miao-menu-item > svg { flex: none; color: var(--text-muted); }
@@ -384,8 +390,8 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
 .miao-menu-item.is-stack > svg { margin-top: 2px; }
 .miao-menu-divider { border-top: 1px solid var(--miao-border); margin: 4px 3px; }
-.miao-menu-heading { display: flex; gap: 5px; align-items: center; font-size: 11px; font-weight: 600; color: var(--text-muted); }
-.miao-menu-empty, .miao-menu-caption { padding: 4px 6px; color: var(--text-muted); font-size: 11px; }
+.miao-menu-heading { display: flex; gap: 5px; align-items: center; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.miao-menu-empty, .miao-menu-caption { padding: 4px 6px; color: var(--text-muted); font-size: 12px; }
 .miao-model-search { width: 100%; margin: 3px 0; min-width: 0; font-size: 12px; }
 .miao-model-list { max-height: min(240px, 42vh); overflow: auto; scrollbar-width: thin; }
 /* Shared runtime picker — three columns on wide windows, stacked when truly narrow */
@@ -409,7 +415,7 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-runtime-agent {
   display: flex; flex-direction: column; align-items: center; gap: 3px;
   width: 100%; min-height: 44px; padding: 6px 4px; border: 0; border-radius: 8px;
-  background: transparent; color: var(--text-muted); font-size: 10.5px; font-weight: 560;
+  background: transparent; color: var(--text-muted); font-size: 13px; font-weight: 560;
   position: relative;
 }
 .miao-runtime-panel.is-narrow .miao-runtime-agent {
@@ -460,24 +466,24 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
   overflow: auto; overflow-x: hidden; min-height: 0; padding: 8px 8px 84px;
 }
 .miao-comment-list > * { min-width: 0; }
-.miao-comment-card { position: relative; background: var(--miao-panel); border: 1px solid var(--miao-border); border-radius: 10px; min-width: 0; }
-.miao-comment-card.is-selected { border-color: color-mix(in srgb, var(--miao-accent) 72%, var(--miao-border)); }
+.miao-comment-card { position: relative; background: var(--miao-panel); border: 1px solid var(--miao-border); border-radius: 12px; min-width: 0; }
+.miao-comment-card.is-selected { border-color: color-mix(in srgb, var(--miao-accent) 45%, var(--miao-border)); }
 .miao-comment-card.is-compact { padding: 0; overflow: hidden; }
 .miao-comment-card.is-compact > button.miao-comment-summary {
-  height: auto; min-height: 0; box-shadow: none; white-space: normal; line-height: 1.45;
+  height: auto; min-height: 0; box-shadow: none; white-space: normal;
   grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-items: start;
-  display: grid; gap: 4px; width: 100%; padding: 8px 34px 8px 11px; border: 0; background: transparent;
-  color: inherit; text-align: start; font: inherit; cursor: pointer;
+  display: grid; gap: 4px; width: 100%; padding: 12px 34px 12px 14px; border: 0; background: transparent;
+  color: inherit; text-align: start; font: 13px/1.5 var(--font-interface, system-ui); cursor: pointer;
 }
 .miao-comment-card.is-compact > button.miao-comment-summary:hover { background: color-mix(in srgb, var(--miao-hover) 70%, transparent); }
-.miao-comment-by { display: flex; align-items: baseline; gap: 6px; min-width: 0; color: var(--text-muted); font-size: 11px; }
-.miao-comment-by strong { color: var(--text-normal); font-weight: 600; }
+.miao-comment-by { display: flex; align-items: baseline; gap: 6px; min-width: 0; color: var(--text-muted); font-size: 12px; }
+.miao-comment-by strong { color: var(--text-normal); font-size: 13px; font-weight: 600; }
 .miao-comment-by em { font-style: normal; opacity: .78; }
 .miao-comment-excerpt {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-  color: var(--text-normal); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere;
+  color: var(--text-normal); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere;
 }
-.miao-comment-replies { color: var(--text-muted); font-size: 11px; }
+.miao-comment-replies { color: var(--text-muted); font-size: 12px; }
 .miao-comment-tools {
   display: flex; flex: none; gap: 1px; opacity: 0; pointer-events: none; transition: opacity 120ms ease;
 }
@@ -488,9 +494,9 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-comment-card:is(:hover, :focus-within) .miao-comment-tools,
 .miao-floating-comment.is-hovered .miao-comment-tools,
 .miao-comment-tools:focus-within { opacity: 1; pointer-events: auto; }
-.miao-comment-head, .miao-draft-title { display: flex; align-items: center; gap: 2px; padding: 4px 6px 4px 11px; min-height: 30px; border-bottom: 1px solid var(--miao-border); color: var(--text-muted); }
+.miao-comment-head, .miao-draft-title { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 14px; min-height: 30px; border-bottom: 1px solid var(--miao-border); color: var(--text-muted); }
 .miao-comment-card.is-selected > :is(.miao-comment-head, .miao-draft-title) {
-  background: var(--miao-tint); border-radius: 9px 9px 0 0; color: var(--text-normal);
+  background: var(--miao-tint); border-radius: 11px 11px 0 0; color: var(--text-normal);
 }
 .miao-comment-head .miao-comment-title {
   display: flex; flex: 1; align-items: center; gap: 5px; padding: 1px 0; border: 0; min-width: 0; height: 25px;
@@ -515,10 +521,9 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 }
 .miao-rebind-note .miao-text-button { margin-inline-start: 4px; }
 .miao-comment-card > blockquote { margin: 7px; border-inline-start: 1.5px solid var(--miao-border); color: var(--text-muted); padding-inline-start: 7px; max-height: 62px; overflow: auto; white-space: pre-wrap; }
-.miao-comment-messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px 11px; min-width: 0; overflow-wrap: anywhere; }
+.miao-comment-messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 12px 14px; min-width: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6; }
 .miao-comment-message { min-width: 0; }
-.miao-comment-message + .miao-comment-message { border-top: 1px solid color-mix(in srgb, var(--miao-border) 55%, transparent); padding-top: 9px; }
-.miao-comment-when, .miao-comment-edited { color: var(--text-muted); font-size: 10.5px; font-weight: 500; }
+.miao-comment-when, .miao-comment-edited { color: var(--text-muted); font-size: 12px; font-weight: 500; }
 .miao-comment-edited { margin-inline-start: 2px; }
 .miao-comment-editor { display: grid; gap: 6px; }
 .miao-comment-editor textarea {
@@ -549,7 +554,7 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-comment-message:is(:hover, :focus-within) .miao-reaction-choices { opacity: 1; pointer-events: auto; }
 .miao-reaction-choices > button:hover { background: var(--miao-hover); }
 .miao-comment-footer { padding: 0 6px 6px; }
-.miao-edit-card { position: relative; margin-top: 5px; padding: 1px 3px; border: 1px solid var(--miao-border); border-radius: 6px; font-size: 11px; color: var(--text-muted); }
+.miao-edit-card { position: relative; margin-top: 5px; padding: 1px 3px; border: 1px solid var(--miao-border); border-radius: 6px; font-size: 12px; color: var(--text-muted); }
 .miao-edit-card.conflict { border-color: color-mix(in srgb, var(--color-orange, #b8701c) 40%, var(--miao-border)); }
 .miao-edit-diff summary, .miao-edit-title { padding: 3px 34px 3px 3px; }
 .miao-edit-diff summary { cursor: pointer; }
@@ -668,7 +673,7 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-floating-comment {
   position: absolute; inset-inline: 8px; pointer-events: auto;
   display: flex; flex-direction: column; overflow: hidden;
-  border-radius: 10px; box-shadow: 0 2px 8px var(--miao-shadow);
+  border-radius: 12px; box-shadow: 0 2px 8px var(--miao-shadow);
 }
 .miao-floating-comment.is-hovered:not(:has(> .miao-comment-card.is-selected)) {
   box-shadow: 0 3px 12px var(--miao-shadow);
@@ -678,19 +683,18 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
   outline: 1px solid color-mix(in srgb, var(--miao-accent) 18%, transparent);
 }
 .miao-floating-comment:has(> .miao-comment-card.is-selected) {
-  box-shadow: 0 5px 16px var(--miao-shadow), 0 2px 7px color-mix(in srgb, var(--miao-accent) 20%, transparent);
+  box-shadow: 0 3px 12px var(--miao-shadow);
 }
 .miao-floating-comment > .miao-comment-card {
   display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; overflow: hidden;
 }
 .miao-floating-comment > .miao-comment-card.is-compact { min-height: 0; }
-.miao-floating-comment > .miao-comment-card.is-selected { border-top: 3px solid var(--miao-accent); }
 .miao-floating-comment > .miao-comment-card > :is(.miao-comment-head, .miao-draft-title, blockquote, .miao-comment-footer, .miao-rebind-note) { flex: none; }
 .miao-floating-comment > .miao-comment-card > .miao-comment-messages {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; align-content: start;
 }
 .miao-floating-comment .miao-comment-footer {
-  padding: 7px 9px 9px; border-top: 1px solid color-mix(in srgb, var(--miao-border) 48%, transparent); background: var(--miao-panel);
+  padding: 8px 12px 12px; background: var(--miao-panel);
 }
 .miao-floating-comment button.miao-comment-reply-trigger {
   width: 100%; height: 28px; justify-content: flex-start; text-align: start; padding: 0 8px;
@@ -769,7 +773,6 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-discussion .miao-comment-card { height: 100%; }
 .miao-discussion .miao-comment-messages { padding: 16px 24px; gap: 16px; }
 .miao-discussion .miao-comment-footer { padding: 12px 18px 16px; }
-.miao-discussion .miao-comment-message .miao-markdown { font-size: 14px; line-height: 1.7; }
 
 /* Slash inline AI — independent light-teal block (prompt never enters the note). */
 .cm-editor .miao-inline-block {

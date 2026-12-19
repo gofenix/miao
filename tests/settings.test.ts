@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  enabledAgents, firstEnabled, normalizeSettings, resolveEntryAgent, syncSettingMirrors
+  agentConfigSummary, entrySummary, enabledAgents, firstEnabled, normalizeSettings, resolveEntryAgent, syncSettingMirrors
 } from "../src/settingsModel";
 import { RuntimeSelection, mentionedAgent, type AgentKind } from "../src/runtime/runtimeSelection";
 import { commentDelivery } from "../src/ui/comments";
@@ -139,4 +139,15 @@ describe("four-layer isolation", () => {
     runtime.invalidate("pi");
     expect(runtime.hasCatalog("pi")).toBe(false);
   });
+});
+
+it.each([
+  ["", "", "CLI 默认"],
+  ["relay/model", "", "model"],
+  ["relay/model", "high", "model · High"],
+  ["", "high", "CLI 默认 · High"]
+])("summarizes model '%s' and effort '%s' without duplicate defaults", (model, thinking, expected) => {
+  const settings = normalizeSettings({ defaults: { pi: { model, thinking } } });
+  expect(agentConfigSummary(settings, "pi")).toBe(expected);
+  expect(entrySummary(settings, "pi")).toBe("Pi · " + expected);
 });

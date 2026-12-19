@@ -127,6 +127,7 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       ? ui.runtime.value
       : preferred;
     target = { lastChoice: thread?.runtimeChoice, runtime: ui.runtime.fork(choice), enabled };
+    target.runtime.useScope(thread ?? draft);
     targets.set(draft, target);
   } else if (target.runtime.value.agent && !ui.runtime.agents.includes(target.runtime.value.agent)) {
     target.runtime.select(ui.runtime.value);
@@ -218,7 +219,7 @@ function CommentMessage({ ui, thread, item, source, busy }: {
         <button type="button" class="miao-text-button" onClick={save}>保存</button>
         <button type="button" class="miao-text-button" onClick={() => { setEditing(false); setText(item.text); }}>取消</button>
       </div>
-    </div> : <ReplyBody message={item} actions={actions} source={comments.path ?? ""} />}
+    </div> : <ReplyBody message={item} streaming={busy && item === thread.messages.at(-1)} actions={actions} source={comments.path ?? ""} />}
     {item.editRecord && <EditCard edit={item.editRecord} busy={busy}
       resolve={action => comments.resolveEdit(thread.id, item.id, action, source).catch(actions.report)} />}
     <div class="miao-reactions" aria-label="表情回应">

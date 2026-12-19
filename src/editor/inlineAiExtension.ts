@@ -614,6 +614,7 @@ function actionsFor(bridge: InlineBridge): InlineActions {
       if (!session || !bridge.runtime) return undefined;
       // Fork with a no-op save so compact picks stay session-local.
       const fork = bridge.runtime.fork(session.runtime);
+      fork.useScope(session);
       const select = fork.select.bind(fork);
       fork.select = (change) => {
         select(change);

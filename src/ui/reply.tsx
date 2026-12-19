@@ -184,11 +184,10 @@ export function processLength(segments: LiveChatSegment[]): number {
 export const WorkProcess = memo(function WorkProcess({ segments, count, finished, actions, source, children }: {
   segments: LiveChatSegment[]; count: number; finished: boolean; actions: UIActions; source: string; children: ComponentChildren;
 }) {
-  const [choice, setChoice] = useState<boolean>();
-  const expanded = choice ?? !finished;
+  const [expanded, setExpanded] = useState(false);
   return <div class="miao-work">
     <button type="button" class="miao-work-toggle" aria-expanded={expanded}
-      title={expanded ? "收起工作过程" : "展开工作过程"} onClick={() => setChoice(!expanded)}>
+      title={expanded ? "收起工作过程" : "展开工作过程"} onClick={() => setExpanded(!expanded)}>
       {children}<Icon name="chevron" size={14} />
     </button>
     {expanded && <div class="miao-work-content">{segments.slice(0, count).map((segment, index) => {
@@ -254,24 +253,28 @@ const ChangeList = memo(function ChangeList({ changes, reversible, openFile, und
   </div>;
 });
 
-export function ReplyBody({ message, source, actions, openFile, undo, undoDisabled }: {
-  message: Message; source: string; actions: UIActions; openFile?: (path: string) => void; undo?: () => void; undoDisabled?: boolean;
+export function ReplyBody({ message, source, actions, streaming = false, openFile, undo, undoDisabled }: {
+  message: Message; source: string; actions: UIActions; streaming?: boolean; openFile?: (path: string) => void; undo?: () => void; undoDisabled?: boolean;
 }) {
   const segments = message.segments ?? [];
   const reversible = message.fileUndo ?? [];
-  const body = (text: string) => message.role === "assistant"
-    ? <MarkdownBlock text={text} source={message.sourcePath ?? source} actions={actions} />
-    : <UserText text={text} />;
+  // A missing status also occurs on legacy transcripts. Only the active tail is mutable.
+  const live = streaming && message.role === "assistant" && !message.status;
+  const body = (text: string, tail = true) => {
+    if (message.role === "user") return <UserText text={text} />;
+    if (live && tail) return <div class="miao-prose">{text}</div>;
+    return <MarkdownBlock text={text} source={message.sourcePath ?? source} actions={actions} />;
+  };
   const count = message.role === "assistant" ? processLength(segments) : 0;
-  const status = !message.status ? <><i class="miao-pulse" />{message.retrying ? "正在重试" : segments.length || message.text ? "处理中" : "等待响应"} <Elapsed at={message.at} /></> :
+  const status = live ? <><i class="miao-pulse" />{message.retrying ? "正在重试" : segments.length || message.text ? "处理中" : "等待响应"} <Elapsed at={message.at} /></> :
     message.status === "stopped" ? "已停止" : message.status === "error" ? "运行失败" :
     message.durationMs != null ? "用时 " + elapsedText(message.durationMs) : count ? "工作过程" : null;
   return <>
     {count ? <WorkProcess segments={segments} count={count} actions={actions} source={message.sourcePath ?? source}
-      finished={!!message.status}>{status}</WorkProcess> :
-      message.role === "assistant" && status && <div class="miao-run-status" title={message.status ? "本次未记录可展开的工作过程" : undefined}>{status}</div>}
+      finished={!live}>{status}</WorkProcess> :
+      message.role === "assistant" && status && <div class="miao-run-status" title={!live ? "本次未记录可展开的工作过程" : undefined}>{status}</div>}
     {segments.length ? segments.slice(count).map((segment, index) => segment.type === "text" &&
-      <div class="miao-reply-segment" key={index + count}>{body(segment.text)}</div>
+      <div class="miao-reply-segment" key={index + count}>{body(segment.text, index + count === segments.length - 1)}</div>
     ) : message.text ? body(message.text) : null}
     {!!message.attachments?.length && <div class="miao-files">{message.attachments.map(file => <span key={file.path}><Icon name="clip" size={13} />{file.name}</span>)}</div>}
     {message.error && <div class="miao-error" role="status">{message.error}</div>}

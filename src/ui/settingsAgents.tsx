@@ -2,17 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import {
   AGENT_DISPLAY, AGENT_ORDER, effortLabel, type AgentKind, type RuntimeSelection
 } from "../runtime/runtimeSelection";
-import type { Settings } from "../settingsModel";
+import { agentConfigSummary, type Settings } from "../settingsModel";
 import { buildModelLabels, modelMatchesQuery, modelPathParts } from "./modelLabels";
 import { MenuItem } from "./popover";
 import { Icon, useObservable } from "./shared";
-
-function rowSummary(settings: Settings, agent: AgentKind): string {
-  const def = settings.defaults[agent];
-  const model = def?.model ? modelPathParts(def.model).leaf : "CLI 默认";
-  const thinking = def?.thinking ? effortLabel(def.thinking) : "CLI 默认";
-  return model + " · " + thinking;
-}
 
 export type AgentAvailability =
   | { status: "unknown" }
@@ -127,7 +120,7 @@ function AgentRow({ agent, host, expanded, toggle }: {
     return (def.model ? catalog.models.find(item => item.id === def.model)?.efforts : undefined) ?? catalog.defaultEfforts;
   })();
   const alone = enabled && host.enabledCount <= 1;
-  const meta = [statusText(state), rowSummary(host.preferences, agent)].filter(Boolean).join(" · ");
+  const meta = [statusText(state), agentConfigSummary(host.preferences, agent)].filter(Boolean).join(" · ");
   return <div class={"miao-agent-row" + (enabled ? "" : " is-disabled") + (expanded ? " is-open" : "")}>
     <div class="miao-agent-row-head">
       <button type="button" class="miao-agent-toggle" aria-expanded={expanded} onClick={toggle}>

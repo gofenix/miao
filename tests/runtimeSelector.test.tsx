@@ -75,11 +75,12 @@ describe("RuntimeSelector continuous panel", () => {
     expect(chat.value.thinking).toBeTruthy();
     expect(document.querySelector(".miao-runtime-panel")).toBeTruthy();
 
+    const chosen = chat.value;
     act(() => { agents[0]!.click(); });
     act(() => { agents[2]!.click(); });
     act(() => { agents[1]!.click(); });
     expect(document.querySelector(".miao-runtime-panel")).toBeTruthy();
-    expect(chat.value.agent).toBe("claude");
+    expect(chat.value).toEqual(chosen);
   });
 
   it("closes on Escape and outside pointer, and stacks on a truly narrow window", async () => {
@@ -144,4 +145,37 @@ describe("RuntimeSelector continuous panel", () => {
     expect(document.querySelector(".miao-runtime-panel")).toBeNull();
     expect(chat.value).toEqual({ agent: "pi", model: "short", thinking: "medium" });
   });
+});
+
+it("remembers local model choices across widget redraws without sharing them across sessions", () => {
+  const defaults = { pi: { model: "short", thinking: "low" } };
+  const root = new RuntimeSelection(
+    { pi: async () => bigCatalog, claude: async () => bigCatalog },
+    { agent: "pi", ...defaults.pi }, vi.fn(), defaults
+  );
+  const session = {};
+  const picker = root.fork(root.value);
+  picker.useScope(session);
+  picker.select({ model: "bulk/model-2", thinking: "medium" });
+  picker.select({ agent: "claude" });
+  const redraw = root.fork(picker.value);
+  redraw.useScope(session);
+  redraw.select({ agent: "pi" });
+  expect(redraw.value).toEqual({ agent: "pi", model: "bulk/model-2", thinking: "medium" });
+  redraw.select({ agent: "claude" });
+  redraw.useScope({});
+  redraw.select({ agent: "pi" });
+  expect(redraw.value).toEqual({ agent: "pi", model: "short", thinking: "low" });
+  expect(root.value).toEqual(redraw.value);
+});
+
+it.each(["", "relay/long-model"])("keeps comment recipients short and full model details accessible (%s)", model => {
+  const runtime = new RuntimeSelection({ pi: async () => bigCatalog }, { agent: "pi", model, thinking: "high" }, vi.fn());
+  const host = document.createElement("div");
+  act(() => render(<RuntimeSelector runtime={runtime} comment />, host));
+  const button = host.querySelector("button")!;
+  expect(button.textContent).toBe("发送给 Pi");
+  expect(button.title).toBe("发送给 Pi · " + (model || "CLI 默认") + " · High");
+  expect(button.getAttribute("aria-label")).toBe(button.title);
+  act(() => render(null, host));
 });

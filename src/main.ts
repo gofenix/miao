@@ -455,7 +455,9 @@ export default class MiaoObsidian extends Plugin {
   }
   private syncChatRuntime = (): void => {
     if (this.disposed || !this.chatRuntime || !this.chatRuntimeBinder) return;
+    const changed = this.chatRuntimeBinder.sessionId !== this.chat.session?.id;
     this.chatRuntimeBinder.sync();
+    if (changed) this.chatRuntime.useScope(this.chat.session);
   };
   private invalidateAgent(agent: AgentKind): void {
     const discovery = agent === "pi" ? this.discovery : this[agent];
@@ -574,7 +576,7 @@ export default class MiaoObsidian extends Plugin {
   private syncPresence = (): void => {
     if (this.disposed || !this.comments || !this.chat) return;
     const path = this.comments.path;
-    const source = path ? this.findEditor(path)?.getValue() : undefined;
+    const source = path && this.comments.active.size ? this.findEditor(path)?.getValue() : undefined;
     syncWorkPresence(this.presence, this.comments, this.chat, source);
   };
   /**

@@ -93,7 +93,10 @@ export class AcpRouter {
     let options: Frame[] = [];
     const settings = [["model", request.model], ["thought_level", request.thinking]] as const;
     let setting = 0;
-    const initial = { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } };
+    // Codex otherwise sends configuration warnings as assistant text, including on resume.
+    const clientCapabilities = native.kind === "codex" ? { session: { notices: {} } } : {};
+    const initial = { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: 1, clientCapabilities } };
+    let startupInfo = "";
     // One outstanding request. Never replay on another transport after starting ACP.
     const fallback = await this.io.exchange<boolean>({ ...request, binary, env }, [], initial, (frame, { send, done }) => {
       const call = (method: string, params: Frame) => send({ jsonrpc: "2.0", id: ++id, method, params });
@@ -104,7 +107,15 @@ export class AcpRouter {
             : { error: { code: -32601, message: "Method not supported" } };
           send({ jsonrpc: "2.0", id: frame.id, ...response });
         } else if (prompting && frame.method === "session/update" && obj(frame.params).sessionId === sessionId) {
-          emitUpdate(obj(obj(frame.params).update), observer);
+          const update = obj(obj(frame.params).update);
+          // pi-acp echoes its exact startup banner (skills, extensions and upgrade notice)
+          // in the first message chunk. Never match later text or filter by keywords.
+          if (startupInfo && update.sessionUpdate === "agent_message_chunk") {
+            const banner = startupInfo;
+            startupInfo = "";
+            if (obj(update.content).text === banner) return;
+          }
+          emitUpdate(update, observer);
         }
         return;
       }
@@ -129,6 +140,7 @@ export class AcpRouter {
         return;
       }
       if (id === 2) {
+        if (native.kind === "pi") startupInfo = str(obj(obj(result._meta).piAcp).startupInfo);
         sessionId ??= str(result.sessionId);
         if (!sessionId) throw new Error("未获得 ACP 会话 ID。");
       }

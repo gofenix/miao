@@ -1,6 +1,7 @@
 import type { JSX } from "preact";
+import { memo } from "preact/compat";
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Shape, NoteContext } from "../core/types";
+import type { Shape, NoteContext, Message } from "../core/types";
 import type { VaultChat } from "../core/vaultChatRunner";
 import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { useQuote } from "./quote";
@@ -15,6 +16,21 @@ export type ChatProps = {
   onNewChat?: () => void;
   drag?: (event: JSX.TargetedPointerEvent<HTMLElement>) => void;
 };
+
+// Only live replies and undo operations need a fresh snapshot on each update.
+// Capture status separately so completion is visible even after in-place mutation.
+const MessageRow = memo(function MessageRow({ item, chat, text, actions, source, openFile, undoDisabled, streaming }:
+  Pick<ChatProps, "chat" | "actions" | "openFile"> & {
+    item: Message; text: string; source: string; status: Message["status"]; streaming: boolean;
+    undoDisabled: boolean;
+  }) {
+  return <article class={"miao-message " + item.role}>
+    {item.role === "assistant" ? <div class="miao-message-label"><Icon name="spark" size={12} />{AGENT_LABELS[item.agent ?? "pi"]}
+      <CopyMessage text={text} actions={actions} /></div> : <CopyMessage text={text} actions={actions} />}
+    <ReplyBody message={item} actions={actions} source={source} openFile={openFile} streaming={streaming}
+      undo={() => void chat.undoFiles(item.id).catch(actions.report)} undoDisabled={undoDisabled} />
+  </article>;
+});
 
 export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, actions, runtime, onNewChat, drag }: ChatProps) {
   useObservable(chat);
@@ -89,12 +105,13 @@ export function ChatView({ chat, shape, setShape, currentNote, openFile, draft, 
         {!session?.messages.length && <EmptyState icon="spark"><strong>和你的知识库聊一聊</strong>
           <span>查找笔记、梳理思路，或把想法写下来。</span>
         </EmptyState>}
-        {session?.messages.map(item => <article class={"miao-message " + item.role} key={item.id}>
-          {item.role === "assistant" ? <div class="miao-message-label"><Icon name="spark" size={12} />{AGENT_LABELS[item.agent ?? "pi"]}
-            <CopyMessage text={item.text} actions={actions} /></div> : <CopyMessage text={item.text} actions={actions} />}
-          <ReplyBody message={item} actions={actions} source={note?.path ?? ""} openFile={openFile}
-            undo={() => void chat.undoFiles(item.id).catch(actions.report)} undoDisabled={busy || !!chat.undoing} />
-        </article>)}
+        {session?.messages.map(item => {
+          const streaming = item === activeReply && item.role === "assistant" && !item.status;
+          const changing = streaming || item.id === chat.undoing;
+          return <MessageRow key={item.id} item={changing ? { ...item } : item} streaming={streaming}
+            chat={chat} actions={actions} source={item.sourcePath ?? note?.path ?? ""} openFile={openFile}
+            text={item.text} status={item.status} undoDisabled={!!item.fileUndo?.length && (busy || !!chat.undoing)} />;
+        })}
       </div>
     </div>}
     <footer class="miao-chat-footer">

@@ -14,7 +14,16 @@ export const effortLabel = (level: string) => ({ xhigh: "XHigh" }[level] ?? leve
 const EMPTY: RuntimeCatalogSnapshot = { models: [], defaultEfforts: [] };
 type CatalogLoader = (refresh: boolean) => Promise<RuntimeCatalogSnapshot>;
 
+// A chat reuses its selector across sessions; inline widgets recreate theirs on redraw.
+const scopedChoices = new WeakMap<object, RuntimeDefaults>();
+
 export class RuntimeSelection extends Observable {
+  private localChoices: RuntimeDefaults = {};
+  useScope(scope: object | undefined): void {
+    if (!scope) { this.localChoices = {}; return; }
+    this.localChoices = scopedChoices.get(scope) ?? {};
+    scopedChoices.set(scope, this.localChoices);
+  }
   private enabledList: AgentKind[];
   readonly loading: Set<AgentKind>;
   private readonly catalogs: Map<AgentKind, RuntimeCatalogSnapshot>;
@@ -115,12 +124,13 @@ export class RuntimeSelection extends Observable {
   select(change: Partial<RuntimeChoice>): void {
     if (change.agent && !this.agents.includes(change.agent)) return;
     const switching = change.agent && change.agent !== this.choice.agent;
-    if (switching && this.persistDefaults) {
-      this.defaults[this.choice.agent] = { model: this.choice.model, thinking: this.choice.thinking };
+    const choices = this.persistDefaults ? this.defaults : this.localChoices;
+    if (switching) {
+      choices[this.choice.agent] = { model: this.choice.model, thinking: this.choice.thinking };
     }
     this.choice = {
       ...(switching
-        ? { agent: change.agent!, model: "", thinking: "", ...(this.persistDefaults ? this.defaults[change.agent!] : this.root().defaults[change.agent!]) }
+        ? { agent: change.agent!, model: "", thinking: "", ...(choices[change.agent!] ?? this.root().defaults[change.agent!]) }
         : this.choice),
       ...change
     };
