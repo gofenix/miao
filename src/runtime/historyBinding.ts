@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { agentLocationJson, type AgentLocation } from "../core/agentLocation";
+import type { Message } from "../core/types";
 import { resolveNodeCommand } from "./nodeBinary";
 
 export type HistoryBinding = {
@@ -117,6 +118,41 @@ export async function prepareHistoryBinding(
       liveBody,
       snapshot,
       nodeCommand,
+      dispose
+    };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}
+
+/** Snapshot only this conversation's earlier dialogue for one CLI invocation. */
+export async function bindConversation(
+  request: { mcpConfigFile?: string; env?: NodeJS.ProcessEnv; piExtension?: string },
+  messages: readonly Message[], historyTool: string, piExtension: string
+) {
+  const config = request.mcpConfigFile
+    ? JSON.parse(await readFile(request.mcpConfigFile, "utf8"))
+    : { mcpServers: {} };
+  const server = config.mcpServers["miao-history"] ??= {
+    command: await resolveNodeCommand({ ...process.env, ...request.env }), args: [historyTool, "mcp"]
+  };
+  const root = await mkdtemp(path.join(os.tmpdir(), "miao-conversation-"));
+  const dispose = () => rm(root, { recursive: true, force: true });
+  try {
+    const conversation = path.join(root, "conversation.json");
+    const mcpConfigFile = path.join(root, "mcp.json");
+    const rows = messages.map(({ role, agent, text, status, editRecord, changes }, index) => ({
+      index, role, agent, text, status,
+      edit: editRecord && { status: editRecord.status, reverted: editRecord.reverted },
+      changes: changes?.map(({ kind, path, oldPath }) => ({ kind, path, oldPath }))
+    }));
+    server.args.push("--conversation", conversation);
+    await writeFile(conversation, JSON.stringify(rows));
+    await writeFile(mcpConfigFile, JSON.stringify(config));
+    return {
+      mcpConfigFile, piExtension: request.piExtension ?? piExtension,
+      env: { ...request.env, MIAO_HISTORY_CLI: historyTool, MIAO_CONVERSATION: conversation },
       dispose
     };
   } catch (error) {

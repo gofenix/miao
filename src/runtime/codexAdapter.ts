@@ -100,7 +100,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
     let threadId = "";
     let pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
     const steering = request.steering;
-    const config = await mcpConfigFromFile(request.mcpConfigFile);
+    const config = request.summaryOnly ? undefined : await mcpConfigFromFile(request.mcpConfigFile);
     try {
       await this.exchange<void>(request, args, init, (frame, { send, done }) => {
         if (frame.id === 4 && pending) {
@@ -113,7 +113,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
         if (frame.id === 1) {
           // No developerInstructions from the plugin — tools arrive via ephemeral mcp_servers config.
           send({ id: 2, method: request.sessionId ? "thread/resume" : "thread/start", params: {
-            threadId: request.sessionId, ephemeral: request.scratch || undefined, cwd: request.cwd, sandbox: "danger-full-access", approvalPolicy: "never",
+            threadId: request.sessionId, ephemeral: request.scratch || undefined, cwd: request.cwd, sandbox: request.summaryOnly ? "read-only" : "danger-full-access", approvalPolicy: "never",
             model: request.model || undefined, config
           } });
         } else if (frame.id === 2) {
@@ -122,7 +122,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
           // Persist the thread with turn/start before publishing the ID. A stop that
           // happens as soon as the ID appears can then resume; thread/start alone leaves no rollout.
           send({ id: 3, method: "turn/start", params: { threadId, cwd: request.cwd,
-            approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" }, model: request.model || undefined,
+            approvalPolicy: "never", sandboxPolicy: { type: request.summaryOnly ? "readOnly" : "dangerFullAccess" }, model: request.model || undefined,
             effort: request.thinking || undefined, input: [{ type: "text", text: promptWithHandoff(request), text_elements: [] },
               ...(request.images ?? []).map(path => ({ type: "localImage", path }))] } });
         } else if (frame.id === 3) {

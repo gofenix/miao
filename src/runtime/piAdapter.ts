@@ -14,7 +14,8 @@ function piOptions(request: RuntimeRequest): string[] {
   if (request.model?.trim()) args.push("--model", request.model.trim());
   if (request.thinking?.trim()) args.push("--thinking", request.thinking.trim());
   // Never append plugin system prompts. Optional instructions stay unused by callers.
-  if (request.piExtension) args.push("--extension", request.piExtension);
+  if (request.summaryOnly) args.push("--no-tools");
+  else if (request.piExtension) args.push("--extension", request.piExtension);
   return args;
 }
 export function piArguments(request: RuntimeRequest): string[] {

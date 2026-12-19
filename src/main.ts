@@ -23,7 +23,9 @@ import { VaultChat } from "./core/vaultChatRunner";
 import { docAgentRunner } from "./core/docAgentRunner";
 import type { NoteHistory, HistorySource } from "./core/noteHistory";
 import { moveFolderHistory, PendingDrafts, vaultHistory } from "./core/noteRecovery";
-import { prepareHistoryBinding } from "./runtime/historyBinding";
+import { summarizeHandoff } from "./core/handoff";
+import { AcpRouter } from "./runtime/acpAdapter";
+import { bindConversation, prepareHistoryBinding } from "./runtime/historyBinding";
 import type { AgentLocation } from "./core/agentLocation";
 import { renameMarkdownTitle, updateMarkdownNote } from "./editor/noteWrite";
 import type { VaultUndoAccess } from "./core/vaultUndo";
@@ -53,6 +55,7 @@ export default class MiaoObsidian extends Plugin {
   private readonly discovery = new RuntimeDiscovery();
   private readonly claude = new RuntimeDiscovery({ command: "claude" });
   private readonly codex = new RuntimeDiscovery({ command: "codex" });
+  private readonly acp = new AcpRouter();
   private readonly codexAdapter = new CodexAdapter();
   private readonly piCatalog = new PiRuntimeCatalog();
   private readonly runtimes: Partial<Record<AgentKind, { adapter: RuntimeConnection; find: () => Promise<FoundRuntime>; catalog: (refresh: boolean) => ReturnType<PiRuntimeCatalog["load"]> }>> = {
@@ -357,6 +360,7 @@ export default class MiaoObsidian extends Plugin {
     this.inline?.dispose();
     this.presence.dispose();
     this.applied.dispose();
+    this.acp.stopAll();
     for (const runtime of Object.values(this.runtimes)) runtime.adapter.stopAll();
     this.piCatalog.dispose();
     this.discovery.dispose();
@@ -489,7 +493,37 @@ export default class MiaoObsidian extends Plugin {
     // Controlled staging body — tools never write the live vault path directly.
     return prepareHistoryBinding(location, this.piHistoryExtension, undefined, { liveBody });
   }
-  private async execute(cwd: string, request: TurnRequest, observer: RuntimeObserver): Promise<void> {
+  private async execute(cwd: string, input: TurnRequest, observer: RuntimeObserver): Promise<void> {
+    const { history, handoffFrom, ...request } = input;
+    if (handoffFrom && !request.summaryOnly) {
+      // A silent first-response retry shares this turn's source, not a second summary request.
+      handoffFrom.summary ??= summarizeHandoff((turn, sink) => this.executeRuntime(cwd, turn, sink),
+        handoffFrom, request.signal).then(summary => {
+          if (!summary) throw new Error("未收到摘要。");
+          return summary;
+        }).catch(error => {
+          request.signal.throwIfAborted();
+          this.report("交接摘要不可用，本轮将继续。详情可按需查询对话历史。" + errorText(error));
+          return undefined;
+        });
+      request.handoff = await handoffFrom.summary;
+    }
+    request.signal.throwIfAborted();
+    const binding = history?.length && !request.summaryOnly
+      ? await bindConversation(request, history, this.historyTool, this.piHistoryExtension).catch(this.report)
+      : undefined;
+    try {
+      if (binding) {
+        request.mcpConfigFile = binding.mcpConfigFile;
+        request.piExtension = binding.piExtension;
+        request.env = binding.env;
+      }
+      await this.executeRuntime(cwd, request, observer);
+    } finally {
+      if (binding) await binding.dispose().catch(this.report);
+    }
+  }
+  private async executeRuntime(cwd: string, request: TurnRequest, observer: RuntimeObserver): Promise<void> {
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const selection = request.runtime ?? this.chatRuntime.value;
     if (this.preferences.enabled[selection.agent] === false) {
@@ -500,7 +534,7 @@ export default class MiaoObsidian extends Plugin {
     const found = await runtime.find();
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const images = request.images.map(image => image.startsWith("attachments/") ? this.attachmentPath(image) : image);
-    await runtime.adapter.run({
+    await this.acp.run(runtime.adapter, {
       ...request, ...found, cwd, images, model: selection.model, thinking: selection.thinking,
       sessionDir: this.adapter.getFullPath(this.storage.path("pi-sessions")),
       mcpConfigFile: request.mcpConfigFile, piExtension: request.piExtension,

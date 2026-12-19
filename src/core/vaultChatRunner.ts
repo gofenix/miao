@@ -3,7 +3,7 @@ import { VaultTurnEdits, undoVaultEdit, type VaultUndoAccess } from "./vaultUndo
 import type { RuntimeChoice } from "../runtime/runtimeSelection";
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
-import { applyNativeSession, nativeHandoff, resumableNativeSession } from "./nativeSession";
+import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 import { threeWayMerge } from "./threeWayMerge";
 import { errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
 import { runTurn, type TurnExecutor, type TurnRequest } from "../runtime/runTurn";
@@ -229,7 +229,7 @@ export class VaultChat extends Observable {
         steering: active.steering,
         prompt: item.text,
         images: item.attachments.map(image => image.path),
-        handoff: nativeHandoff(session, reply.agent),
+        ...conversationContext(session, reply.agent),
         sessionId: resumableNativeSession(session, reply.agent),
         runtime: item.runtime,
         signal: active.abort.signal,

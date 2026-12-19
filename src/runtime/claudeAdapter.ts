@@ -77,13 +77,15 @@ export class ClaudeAdapter extends Stdio implements RuntimeConnection {
   readonly acceptsSteering = false;
   async run(request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
     const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--include-partial-messages", "--permission-mode", "bypassPermissions"];
+      "--include-partial-messages"];
+    if (request.summaryOnly) args.push("--tools", "");
+    else args.push("--permission-mode", "bypassPermissions");
     if (request.scratch) args.push("--no-session-persistence");
     else if (request.sessionId) args.push("--resume", request.sessionId);
     if (request.model) args.push("--model", request.model);
     if (request.thinking) args.push("--effort", request.thinking);
     // Never --append-system-prompt from the plugin.
-    if (request.mcpConfigFile) args.push("--mcp-config", request.mcpConfigFile);
+    if (!request.summaryOnly && request.mcpConfigFile) args.push("--mcp-config", request.mcpConfigFile);
     const images = await Promise.all((request.images ?? []).map(async file => ({
       type: "image", source: { type: "base64", media_type: "image/" + path.extname(file).slice(1).replace(/^jpg$/, "jpeg"),
         data: (await readFile(file)).toString("base64") }

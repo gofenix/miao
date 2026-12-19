@@ -42,13 +42,11 @@ function expectSwitches(requests: TurnRequest[]) {
   expect(requests.map(r => [r.prompt, r.sessionId])).toEqual([
     ["origin", undefined], ["other", undefined], ["back", "pi-id"], ["repeat", "pi-id"]
   ]);
-  expect(requests[0]?.handoff).toBeUndefined();
-  expect(requests[1]?.handoff).toContain("answer-origin");
-  expect(requests[1]?.handoff).not.toContain("other");
-  expect(requests[2]?.handoff).toContain("answer-other");
-  expect(requests[2]?.handoff).not.toContain("origin");
-  expect(requests[2]?.handoff).not.toContain("back");
-  expect(requests[3]?.handoff).toBeUndefined();
+  expect(requests.map(r => r.handoffFrom)).toEqual([
+    undefined, { agent: "pi", sessionId: "pi-id" }, { agent: "codex", sessionId: "codex-id" }, undefined
+  ]);
+  expect(requests.every(r => !r.handoff)).toBe(true);
+  expect(requests[2]?.history?.map(m => m.text)).toEqual(["origin", "answer-origin", "other", "answer-other"]);
 }
 
 describe("cross-engine handoff at dispatch", () => {
@@ -63,7 +61,8 @@ describe("cross-engine handoff at dispatch", () => {
     chat.newChat();
     chat.send("separate", [], undefined, codex);
     await idle();
-    expect(requests[4]?.handoff).toBeUndefined();
+    expect(requests[4]?.handoffFrom).toBeUndefined();
+    expect(requests[4]?.history).toEqual([]);
     expect(requests[4]?.sessionId).toBeUndefined();
   });
 
@@ -78,8 +77,7 @@ describe("cross-engine handoff at dispatch", () => {
     chat.send("retry", [], undefined, pi);
     await idle();
     expect(requests[3]?.sessionId).toBe("pi-id");
-    expect(requests[3]?.handoff).toContain("answer-other");
-    expect(requests[3]?.handoff).not.toContain("origin");
+    expect(requests[3]?.handoffFrom).toEqual({ agent: "codex", sessionId: "codex-id" });
   });
 
   it("includes annotation text on a queued engine switch, keeping historical images in scratch only", async () => {
@@ -99,13 +97,12 @@ describe("cross-engine handoff at dispatch", () => {
     await comments.send("back", [], id, pi);
     await comments.send("repeat", [], id, pi);
     expectSwitches(requests);
-    expect(requests[2]?.handoff).toContain('"other"');
-    expect(requests[1]?.handoff).toContain("personal-note");
-    expect(requests[2]?.handoff).not.toContain("personal-note");
+    expect(requests[1]?.history?.map(m => m.text)).toContain("personal-note");
+    expect(requests[2]?.history?.map(m => m.text)).not.toContain("personal-note");
     expect(contexts[1]).toContain("note.png");
     expect(contexts[2]).not.toContain("note.png");
     expect(requests[1]?.images).toEqual([]);
-    expect(requests[1]?.handoff).not.toContain("note.png");
+    expect(requests[1]?.handoff).toBeUndefined();
   });
 
   it("does not advance a stopped inline turn even if the executor returns done", async () => {
@@ -121,7 +118,7 @@ describe("cross-engine handoff at dispatch", () => {
     await inline.send(id, "cancel", pi);
     expect(inline.sessions.get(id)?.runtimeSessions?.pi?.count).toBe(2);
     await inline.send(id, "retry", pi);
-    expect(requests[3]?.handoff).toContain("answer-other");
+    expect(requests[3]?.handoffFrom).toEqual({ agent: "codex", sessionId: "codex-id" });
     inline.dispose();
     board.dispose();
   });
@@ -144,8 +141,7 @@ describe("cross-engine handoff at dispatch", () => {
       expect(inline.sessions.get(id)?.phase).toBe("conflict");
       await inline.resolveConflict(id, action);
       await inline.send(id, "other", codex);
-      expect(requests[1]?.handoff).toContain('"status":"' + status + '"');
-      expect(requests[1]?.handoff).not.toContain('"conflict"');
+      expect(requests[1]?.history?.at(-1)?.editRecord?.status).toBe(status);
       inline.dispose();
       board.dispose();
     }
@@ -163,7 +159,8 @@ describe("cross-engine handoff at dispatch", () => {
     expectSwitches(requests);
     const second = inline.beginCompose("n.md", { from: 6, to: 6 }, "two");
     await inline.send(second.id, "separate", codex);
-    expect(requests[4]?.handoff).toBeUndefined();
+    expect(requests[4]?.handoffFrom).toBeUndefined();
+    expect(requests[4]?.history).toEqual([]);
     expect(requests[4]?.sessionId).toBeUndefined();
     inline.dispose();
     board.dispose();

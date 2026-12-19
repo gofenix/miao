@@ -9,7 +9,7 @@ import { Serial } from "./storage";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range } from "./types";
 import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice } from "../runtime/runtimeSelection";
-import { applyNativeSession, nativeHandoff, resumableNativeSession } from "./nativeSession";
+import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 
 /** Incomplete / truncated agent output must never auto-merge into the note. */
 function incompleteAgentResult(status: string | undefined, error?: string): boolean {
@@ -578,7 +578,7 @@ export class InlineAgent extends Observable {
           // User prompt only — location lives in scratch context.json / history tools.
           prompt,
           signal: active.abort.signal, runtime, images: [],
-          handoff: nativeHandoff(session, runtime.agent),
+          ...conversationContext(session, runtime.agent),
           sessionId: resumableNativeSession(session, runtime.agent)
         },
         onLive: update => {

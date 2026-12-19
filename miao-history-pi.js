@@ -8,9 +8,14 @@ export default function (pi) {
   const root = process.env.MIAO_HISTORY_ROOT;
   const note = process.env.MIAO_NOTE;
   const body = process.env.MIAO_BODY;
-  if (!cli || !root || !note || !body) return;
-  const args = [cli, "mcp", "--root", root, "--note", note, "--body", body];
-  if (process.env.MIAO_LIVE_BODY) args.push("--live", process.env.MIAO_LIVE_BODY);
+  const conversation = process.env.MIAO_CONVERSATION;
+  if (!cli || (!conversation && !(root && note && body))) return;
+  const args = [cli, "mcp"];
+  if (conversation) args.push("--conversation", conversation);
+  if (root && note && body) {
+    args.push("--root", root, "--note", note, "--body", body);
+    if (process.env.MIAO_LIVE_BODY) args.push("--live", process.env.MIAO_LIVE_BODY);
+  }
   pi.registerMcpServer("miao-history", {
     command: process.execPath,
     args

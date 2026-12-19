@@ -1,6 +1,6 @@
 import { anchorAfterAgentEdit, resolveAnchor } from "./anchorEngine";
 import { lineDiff } from "./lineDiff";
-import { applyNativeSession, nativeHandoff, resumableNativeSession } from "./nativeSession";
+import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 import { proposedTitle } from "./noteTitle";
 import { Observable } from "./observable";
 import { Serial } from "./storage";
@@ -626,7 +626,7 @@ export class Comments extends Observable {
         request: {
           steering,
           prompt: user.text,
-          handoff: nativeHandoff(thread, runtime.agent),
+          ...conversationContext(thread, runtime.agent),
           sessionId: resumableNativeSession(thread, runtime.agent),
           signal: abort.signal, runtime,
           images: user.attachments?.map(item => item.path) ?? []

@@ -1,5 +1,5 @@
 import { it, expect, vi } from "vitest";
-import { applyNativeSession, nativeHandoff, type NativeSessionRecord } from "../src/core/nativeSession";
+import { applyNativeSession, conversationContext, type NativeSessionRecord } from "../src/core/nativeSession";
 import { SESSION_PROTOCOL } from "../src/core/noteHistory";
 import { message, type Message } from "../src/core/types";
 import { runTurn } from "../src/runtime/runTurn";
@@ -11,34 +11,38 @@ const pair = (agent: "pi" | "codex", text: string): Message[] => [
 const pending = [message("user", "current-question"), message("assistant", "")];
 const messages = [...pair("pi", "first"), ...pair("codex", "second"), ...pending];
 
-it("excludes the pending turn, passes only missed history and avoids same-engine wrapping", () => {
-  const record = { messages, runtimeSessions: { pi: { id: "p", count: 2, protocol: SESSION_PROTOCOL } } };
-  const delta = nativeHandoff(record, "pi");
-  expect(delta).toContain("second-ask");
-  expect(delta).toContain("second-answer");
-  expect(delta).not.toContain("first-");
-  expect(delta).not.toContain("current-question");
-  expect(nativeHandoff({ messages }, "claude")).toContain("first-answer");
-  expect(nativeHandoff({ messages: [...pair("pi", "first"), ...pending] }, "pi")).toBeUndefined();
+const codex = { id: "x", count: 4, protocol: SESSION_PROTOCOL };
+const source = { agent: "codex", sessionId: "x" };
+
+it("offers prior messages to the tool and selects only the most recent foreign session", () => {
+  const record = { messages, runtimeSessions: { pi: { id: "p", count: 2, protocol: SESSION_PROTOCOL }, codex } };
+  expect(conversationContext(record, "pi")).toEqual({ history: messages.slice(0, -2), handoffFrom: source });
+  expect(conversationContext(record, "claude").handoffFrom).toEqual(source);
+  expect(conversationContext(record, "codex").handoffFrom).toBeUndefined();
+  expect(conversationContext({ messages }, "claude").handoffFrom).toBeUndefined();
+  const stale = { ...record, runtimeSessions: { ...record.runtimeSessions, codex: { ...codex, protocol: -1 } } };
+  expect(conversationContext(stale, "claude").handoffFrom).toBeUndefined();
 });
 
-it("includes personal annotations and legacy unmarked questions in comment handoffs", () => {
+it("offers personal annotations and legacy questions to the tool only", () => {
   const thread = { anchor: {}, messages: [message("user", "personal-note"), ...messages] };
-  expect(nativeHandoff(thread, "claude")).toContain("personal-note");
-  expect(nativeHandoff(thread, "claude")).toContain("first-ask");
+  const context = conversationContext(thread, "claude");
+  expect(context.history?.map(item => item.text)).toContain("personal-note");
+  expect(context.history?.map(item => item.text)).toContain("first-ask");
+  expect(context.handoffFrom).toBeUndefined();
 });
 
 it.each([99, -1, 4, 2.5])("recovers cursor %s using the last successful matching reply", count => {
-  const record = { messages, runtimeSessions: { pi: { id: "p", count, protocol: SESSION_PROTOCOL } } };
-  expect(nativeHandoff(record, "pi")).toContain("second-answer");
-  expect(nativeHandoff(record, "pi")).not.toContain("first-answer");
+  const record = { messages, runtimeSessions: { pi: { id: "p", count, protocol: SESSION_PROTOCOL }, codex } };
+  expect(conversationContext(record, "pi").handoffFrom).toEqual(source);
 });
 
 it("migrates a legacy binding without marking a later engine's turn delivered", () => {
   const record: NativeSessionRecord & { messages: Message[] } = {
     messages, runtimeAgent: "pi", runtimeSession: "p", sessionProtocol: SESSION_PROTOCOL
   };
-  expect(nativeHandoff(record, "pi")).toContain("second-answer");
+  expect(conversationContext({ ...record, messages: [...pair("pi", "first"), ...pending] }, "claude").handoffFrom)
+    .toEqual({ agent: "pi", sessionId: "p" });
   applyNativeSession(record, "claude", { sessionId: "c", status: "done" }, messages.length);
   expect(record.runtimeSessions?.pi?.count).toBe(2);
   expect(record.runtimeSessions?.claude?.count).toBe(messages.length);
