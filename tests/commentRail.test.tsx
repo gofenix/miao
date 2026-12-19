@@ -1,3 +1,7 @@
+/** @vitest-environment happy-dom */
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { Draft } from "../src/ui/shared";
 import { describe, expect, it, vi } from "vitest";
 import { RuntimeSelection } from "../src/runtime/runtimeSelection";
 import { documentAnchor } from "../src/core/anchorEngine";
@@ -161,7 +165,7 @@ describe("document comment rail", () => {
     comments.updateSource("first last");
     const bridge: CommentBridge = {
       ui: () => ({ comments } as CommentUI), wideThreshold: () => 860,
-      showSidebar: vi.fn(), avoidChat: vi.fn(), bottomReserve: () => 0
+      avoidChat: vi.fn(), bottomReserve: () => 0
     };
     const layer = { querySelectorAll: () => [] } as unknown as HTMLElement;
     const options = {
@@ -173,9 +177,8 @@ describe("document comment rail", () => {
     badge!.props.onClick();
     expect(options.jump).toHaveBeenCalledWith("first");
     const [rail] = commentRail(layer,bridge,"first last",{...options,expanded:true});
-    const scroll = rail!.props.children[1];
-    expect(scroll.props.packed).toBe(true);
-    const [first,last] = scroll.props.children;
+    expect(rail!.props.scroll.packed).toBe(true);
+    const [first,last] = rail!.props.children;
     expect(first.props.children.props.navigation.next).toBe("last");
     expect(last.props["data-miao-placement"]).toBe("last");
     expect(last.props.inert).toBeFalsy();
@@ -195,7 +198,7 @@ describe("document comment rail", () => {
     comments.updateSource(threads.map(item => item.id).join(" "));
     const bridge: CommentBridge = {
       ui: () => ({ comments } as CommentUI), wideThreshold: () => 860,
-      showSidebar: vi.fn(), avoidChat: vi.fn(), bottomReserve: () => 0
+      avoidChat: vi.fn(), bottomReserve: () => 0
     };
     const layer = { querySelectorAll: () => [] } as unknown as HTMLElement;
     const order = threads.map(item => item.id);
@@ -205,19 +208,19 @@ describe("document comment rail", () => {
       min: 4, max: 300, select: vi.fn(), jump: vi.fn()
     };
     const [idle] = commentRail(layer, bridge, order.join(" "), base);
-    const idleScroll = idle!.props.children[1];
-    expect(idleScroll.props.packed).toBe(true);
-    expect(idleScroll.props.focus).toBeUndefined();
-    expect(idleScroll.props.reveal).toBe(0);
-    expect(idleScroll.props.children[0].props.class).toContain("is-in-view");
+    const idleScroll = idle!.props.scroll;
+    expect(idleScroll.packed).toBe(true);
+    expect(idleScroll.focus).toBeUndefined();
+    expect(idleScroll.reveal).toBe(0);
+    expect(idle!.props.children[0].props.class).toContain("is-in-view");
 
     comments.selectInRail("c0");
     const firstReveal = comments.railReveal;
     const [selected] = commentRail(layer, bridge, order.join(" "), {
       ...base, visible: [{ thread: comments.threads[0], id: "c0", selected: true, anchor: 120 }]
     });
-    expect(selected!.props.children[1].props.focus).toBe("c0");
-    expect(selected!.props.children[1].props.reveal).toBe(firstReveal);
+    expect(selected!.props.scroll.focus).toBe("c0");
+    expect(selected!.props.scroll.reveal).toBe(firstReveal);
 
     comments.selectInRail("c0");
     expect(comments.railReveal).toBe(firstReveal + 1);
@@ -228,15 +231,15 @@ describe("document comment rail", () => {
       ]
     });
     // Focus stays with selection, not whichever anchor happened to enter the viewport.
-    expect(again!.props.children[1].props.focus).toBe("c0");
-    expect(again!.props.children[1].props.reveal).toBe(firstReveal + 1);
+    expect(again!.props.scroll.focus).toBe("c0");
+    expect(again!.props.scroll.reveal).toBe(firstReveal + 1);
 
     const sparseThreads = [thread("only"), thread("pair")];
     const sparse = historyFixture(sparseThreads);
     await sparse.comments.open("note.md");
     const sparseBridge: CommentBridge = {
       ui: () => ({ comments: sparse.comments } as CommentUI), wideThreshold: () => 860,
-      showSidebar: vi.fn(), avoidChat: vi.fn(), bottomReserve: () => 0
+      avoidChat: vi.fn(), bottomReserve: () => 0
     };
     const visibleBoth = sparseThreads.map((item, index) => ({
       thread: sparse.comments.threads[index], id: item.id, selected: false, anchor: 80 + index * 40
@@ -245,13 +248,13 @@ describe("document comment rail", () => {
       visible: visibleBoth, order: ["only", "pair"], anchors: [], viewport,
       expanded: true, hasDraft: false, resolvedCount: 0, min: 4, max: 520, select: vi.fn(), jump: vi.fn()
     });
-    expect(sparseRail!.props.children[1].props.packed).toBe(false);
+    expect(sparseRail!.props.scroll.packed).toBe(false);
     const [sparseScrolled] = commentRail(layer, sparseBridge, "only pair", {
       visible: [visibleBoth[0]!], order: ["only", "pair"], anchors: [], viewport,
       expanded: true, hasDraft: false, resolvedCount: 0, min: 4, max: 520, select: vi.fn(), jump: vi.fn()
     });
     // One card leaving the viewport must not flip a sparse rail into packed mode.
-    expect(sparseScrolled!.props.children[1].props.packed).toBe(false);
+    expect(sparseScrolled!.props.scroll.packed).toBe(false);
   });
 
   it("lets a selected offscreen card leave with its anchor instead of sticking to the rail top", async () => {
@@ -261,7 +264,7 @@ describe("document comment rail", () => {
     comments.selectInRail("william");
     const bridge: CommentBridge = {
       ui: () => ({ comments } as CommentUI), wideThreshold: () => 860,
-      showSidebar: vi.fn(), avoidChat: vi.fn(), bottomReserve: () => 0
+      avoidChat: vi.fn(), bottomReserve: () => 0
     };
     const layer = { querySelectorAll: () => [] } as unknown as HTMLElement;
     const min = 4, max = 520, cardsMin = min + 34 + 8;
@@ -271,15 +274,14 @@ describe("document comment rail", () => {
       visible: [], order: ["william"], anchors: [box], viewport: scroller,
       expanded: true, hasDraft: false, resolvedCount: 0, min, max, select: vi.fn(), jump: vi.fn()
     });
-    const scroll = rail!.props.children[1];
-    expect(scroll.props.packed).toBe(false);
-    const card = scroll.props.children[0];
+    expect(rail!.props.scroll.packed).toBe(false);
+    const card = rail!.props.children[0];
     const expected = railRelativeAnchor(box, scroller, min);
     expect(expected).toBeLessThan(cardsMin);
     expect(card.props.style.top).toBe(expected - cardsMin);
     expect(card.props.style.visibility).toBeUndefined();
     expect(card.props.inert).toBeFalsy();
-    const jump = rail!.props.children.find((item: typeof rail) => item?.props?.class === "miao-rail-jump");
+    const jump = rail!.props.jumpButton;
     expect(jump?.props.children).toBe("↑ 上一条评论");
 
     // Short viewport / expanded floating panel: height < 72 would have packed a lone card before;
@@ -292,11 +294,11 @@ describe("document comment rail", () => {
       visible: [], order: ["william"], anchors: [box], viewport: scroller,
       expanded: true, hasDraft: false, resolvedCount: 0, min, max: shortMax, select: vi.fn(), jump: vi.fn()
     });
-    const shortScroll = shortRail!.props.children[1];
-    expect(shortScroll.props.height).toBe(60);
-    expect(railUsesPackedList(1, shortScroll.props.height)).toBe(false);
-    expect(shortScroll.props.packed).toBe(false);
-    expect(shortScroll.props.children[0].props.style.top).toBe(expected - cardsMin);
+    const shortScroll = shortRail!.props.scroll;
+    expect(shortScroll.height).toBe(60);
+    expect(railUsesPackedList(1, shortScroll.height)).toBe(false);
+    expect(shortScroll.packed).toBe(false);
+    expect(shortRail!.props.children[0].props.style.top).toBe(expected - cardsMin);
 
     // A visible neighbor must keep its seat; the offscreen selection cannot pin to min.
     const packed = layoutCards([
@@ -307,12 +309,117 @@ describe("document comment rail", () => {
     expect(packed.find(item => item.id === "visible")?.top).toBe(120);
   });
 
+  it("switches to local history without losing scroll, an in-progress queue edit or the original reply draft", async () => {
+    const { comments } = historyFixture([thread("first"), thread("last"), thread("older", 1), thread("newest", 2)]);
+    await comments.open("note.md");
+    comments.selectInRail("first");
+    const choice = { agent: "pi" as const, model: "", thinking: "" };
+    comments.queues.set("first", [{ id: "next", text: "next", runtime: choice, attachments: [] }]);
+    const layer = document.createElement("div"), draft = new Draft("draft"), jump = vi.fn();
+    document.body.append(layer);
+    const ui: CommentUI = {
+      comments, runtime: new RuntimeSelection({ pi: vi.fn() }, choice, vi.fn()), draftFor: () => draft,
+      sendToAgent: true, remove: vi.fn(), quoteChat: vi.fn(), reveal: vi.fn(),
+      actions: { attach: vi.fn(), remove: vi.fn(), report: vi.fn() }
+    };
+    const bridge: CommentBridge = { ui: () => ui, wideThreshold: () => 860, avoidChat: vi.fn(), bottomReserve: () => 0 };
+    const draw = () => act(() => render(commentRail(layer, bridge, "first last older newest", {
+      visible: [], order: comments.threads.filter(t => !comments.isHistorical(t)).map(t => t.id),
+      anchors: [{ id: "last", top: 520, bottom: 540 }], viewport, expanded: true, hasDraft: !!comments.draft,
+      resolvedCount: resolvedCommentThreads(comments.threads, comments).length, min: 4, max: 180, select: vi.fn(), jump
+    }), layer));
+    const find = (selector: string) => layer.querySelector<HTMLButtonElement>(selector)!;
+    const click = (selector: string) => act(() => find(selector).click());
+    const current = ".miao-rail-menu .miao-rail-count", history = ".miao-rail-history-tab";
+    try {
+      draw();
+      expect(find(".miao-comment-rail")).toBeTruthy();
+      expect(find(current).textContent).toBe("评论 (2)");
+      expect(find(history).textContent).toBe("历史 (2)");
+      expect(find(".miao-rail-history")).toBeNull();
+      expect(find(".miao-rail-jump")).toBeTruthy();
+      const scroll = find(".miao-rail-scroll");
+      scroll.scrollTop = 52;
+      click('[aria-label="编辑待发送消息"]');
+      const area = layer.querySelector("textarea")!;
+      act(() => { area.value = "unsaved edit"; area.dispatchEvent(new InputEvent("input")); });
+      click(current);
+      expect(find(".miao-rail-index")).toBeTruthy();
+      click(history);
+      expect(find(".miao-rail-index")).toBeNull();
+      expect(find(history).getAttribute("aria-pressed")).toBe("true");
+      expect(find(current).getAttribute("aria-pressed")).toBe("false");
+      expect(scroll.getAttribute("aria-hidden")).toBe("true");
+      expect(scroll.inert).toBe(true);
+      expect(find(".miao-rail-jump")).toBeNull();
+      const list = find(".miao-rail-history");
+      expect(Array.from(list.querySelectorAll<HTMLElement>("[data-comment-id]"), el => el.dataset.commentId))
+        .toEqual(["newest", "older"]);
+      list.scrollTop = 26;
+      draw();
+      expect(find(".miao-rail-history")).toBe(list);
+      expect(list.scrollTop).toBe(26);
+      click(current);
+      expect(find(".miao-rail-index")).toBeNull();
+      expect(find(".miao-rail-scroll")).toBe(scroll);
+      expect(scroll.scrollTop).toBe(52);
+      expect(scroll.inert).toBe(false);
+      expect(layer.querySelector("textarea")).toBe(area);
+      expect(area.value).toBe("unsaved edit");
+      expect(draft.text).toBe("draft");
+      expect(jump).not.toHaveBeenCalled();
+      expect(bridge.avoidChat).not.toHaveBeenCalled();
+      click(current);
+      click(".miao-rail-index button");
+      expect(jump).toHaveBeenCalledWith("first");
+
+      click(history);
+      const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      act(() => { find(history).dispatchEvent(escape); });
+      expect(escape.defaultPrevented).toBe(true);
+      expect(find(".miao-rail-history")).toBeNull();
+      click(history);
+      comments.selectInRail("first");
+      draw();
+      expect(find(".miao-rail-history")).toBeNull();
+      click(history);
+      click(".miao-rail-history [data-comment-id=newest] button");
+      await vi.waitFor(() => expect(ui.reveal).toHaveBeenCalledWith("newest"));
+      draw();
+      expect(find(".miao-rail-history")).toBeNull();
+      expect(find(history).textContent).toBe("历史 (1)");
+      click(history);
+      comments.startDraft(documentAnchor());
+      draw();
+      expect(find(".miao-rail-history")).toBeNull();
+      click(history);
+      await comments.open("other.md");
+      draw();
+      expect(find(".miao-rail-history")).toBeNull();
+      click(history);
+      await comments.remove("older");
+      await comments.remove("newest");
+      draw();
+      expect(find(history)).toBeNull();
+      expect(find(".miao-rail-history")).toBeNull();
+      expect(find(current).getAttribute("aria-pressed")).toBe("true");
+      await comments.setResolved("last", true);
+      draw();
+      expect(find(history).textContent).toBe("历史 (1)");
+      expect(find(".miao-rail-history")).toBeNull();
+    } finally {
+      act(() => render(null, layer));
+      layer.remove();
+      comments.dispose();
+    }
+  });
+
   it("renders no chrome for history-only notes and shows a jump once an offscreen rail is expanded", async () => {
     const { comments } = historyFixture([thread("below"), thread("historical", 8)]);
     await comments.open("note.md");
     const bridge: CommentBridge = {
       ui: () => ({ comments } as CommentUI), wideThreshold: () => 860,
-      showSidebar: vi.fn(), avoidChat: vi.fn(), bottomReserve: () => 0
+      avoidChat: vi.fn(), bottomReserve: () => 0
     };
     const layer = { querySelectorAll: () => [] } as unknown as HTMLElement;
     const options = {
@@ -326,8 +433,7 @@ describe("document comment rail", () => {
     toggle?.props.onClick();
     expect(comments.railExpanded(false)).toBe(true);
     const [rail] = commentRail(layer, bridge, "", { ...options, expanded: comments.railExpanded(false) });
-    expect(rail?.props.class).toBe("miao-comment-rail");
-    const jump = rail?.props.children.find((item: typeof rail) => item?.props?.class === "miao-rail-jump");
+    const jump = rail?.props.jumpButton;
     expect(jump?.props.children).toBe("↓ 下一条评论");
     jump?.props.onClick();
     expect(options.jump).toHaveBeenCalledWith("below");

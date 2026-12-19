@@ -1,8 +1,8 @@
 import type { JSX } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { anchorHeading, type Comments } from "../core/comments";
+import { anchorHeading } from "../core/comments";
 import type { CommentThread } from "../core/types";
-import { CommentCard, DraftCard, type CommentUI } from "../ui/comments";
+import { CommentCard, DraftCard, resolvedCommentThreads, type CommentUI } from "../ui/comments";
 import { Icon } from "../ui/shared";
 import { adjacentComment, cardHeightLimit, layoutBadges, layoutCards, offscreenComment, railRelativeAnchor, type CommentAnchorBox } from "./layout";
 
@@ -17,7 +17,6 @@ export type CommentBridge = {
   ui: () => CommentUI;
   wideThreshold: () => number;
   onWidthChange?: () => void;
-  showSidebar: () => void;
   avoidChat: () => void;
   bottomReserve: (viewRect: DOMRect) => number;
 };
@@ -37,16 +36,45 @@ export function commentLabel(thread: CommentThread): string {
   const title = anchorHeading(thread.anchor).slice(0, 24);
   return excerpt ? title + " · " + excerpt : title;
 }
-function UnresolvedIndex({ ids, comments, jump }: { ids: readonly string[]; comments: Comments; jump: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const labels = open ? new Map(comments.threads.map(thread => [thread.id, commentLabel(thread)])) : undefined;
-  return <div class="miao-rail-menu">
-    <button type="button" class="miao-rail-count" aria-expanded={open} onClick={() => setOpen(value => !value)}>评论 ({ids.length})</button>
-    {open && <div class="miao-rail-index" role="menu">{ids.map(id => {
-      const text = labels?.get(id) || "评论";
-      return <button type="button" role="menuitem" key={id} title={text} onClick={() => { setOpen(false); jump(id); }}>{text}</button>;
-    })}</div>}
-  </div>;
+function ExpandedRail({ ui, source, ids, resolvedCount, jump, min, max, controls, scroll, jumpButton, children }: {
+  ui: CommentUI; source: string; ids: readonly string[]; resolvedCount: number; jump: (id: string) => void;
+  min: number; max: number; controls: JSX.Element; scroll: RailScrollProps; jumpButton?: JSX.Element; children: JSX.Element[];
+}) {
+  const { comments } = ui;
+  const [mode, setMode] = useState<"comments" | "index" | "history">("comments");
+  const history = mode === "history" && resolvedCount > 0;
+  const index = mode === "index";
+  const currentLabel = `评论 (${ids.length})`, historyLabel = `历史 (${resolvedCount})`;
+  const labels = index ? new Map(comments.threads.map(thread => [thread.id, commentLabel(thread)])) : undefined;
+  // Only intentional navigation should leave history. Streaming and layout redraws are not navigation.
+  useLayoutEffect(() => { setMode("comments"); }, [comments.railReveal, comments.draft?.key, resolvedCount === 0]);
+  return <aside class="miao-comment-rail" style={{ top: min }} onWheel={event => event.stopPropagation()}
+    onKeyDown={event => {
+      if (!history || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMode("comments");
+    }}>
+    <header class="miao-rail-header">
+      <div class="miao-rail-menu">
+        <button type="button" class="miao-rail-count" data-label={currentLabel} aria-pressed={!history} aria-expanded={index}
+          onClick={() => setMode(mode === "comments" ? "index" : "comments")}>{currentLabel}</button>
+        {index && <div class="miao-rail-index" role="menu">{ids.map(id => {
+          const text = labels?.get(id) || "评论";
+          return <button type="button" role="menuitem" key={id} title={text} onClick={() => { setMode("comments"); jump(id); }}>{text}</button>;
+        })}</div>}
+      </div>
+      {resolvedCount > 0 && <button type="button" class="miao-rail-count miao-rail-history-tab" data-label={historyLabel}
+        aria-pressed={history} onClick={() => setMode("history")}>{historyLabel}</button>}
+      {controls}
+    </header>
+    <RailScroll {...scroll} hidden={history}>{children}</RailScroll>
+    {!history && jumpButton}
+    {history && <div class="miao-rail-history miao-comment-list" style={{ height: Math.max(0, max - min - railHeaderHeight - 8) }}>
+      {resolvedCommentThreads(comments.threads, comments).map(thread =>
+        <CommentCard key={thread.id} ui={ui} thread={thread} source={source} />)}
+    </div>}
+  </aside>;
 }
 
 export function commentScrollBehavior(win: Window): ScrollBehavior {
@@ -69,8 +97,9 @@ export function railScrollTopForFocus(
   if (bottom > list.scrollTop + list.clientHeight) return bottom - list.clientHeight;
 }
 
-function RailScroll({ focus, reveal, height, packed, children }: {
-  focus?: string; reveal: number; height: number; packed: boolean; children: JSX.Element[];
+type RailScrollProps = { focus?: string; reveal: number; height: number; packed: boolean };
+function RailScroll({ focus, reveal, height, packed, hidden, children }: RailScrollProps & {
+  hidden: boolean; children: JSX.Element[];
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // Only intentional reveal tokens move the list. Body scroll, streaming redraws,
@@ -83,7 +112,7 @@ function RailScroll({ focus, reveal, height, packed, children }: {
     const next = railScrollTopForFocus(list, card);
     if (next != null) list.scrollTop = next;
   }, [focus, reveal, packed]);
-  return <div ref={ref} class={"miao-rail-scroll" + (packed ? " is-packed" : "")} style={{ height }}
+  return <div ref={ref} aria-hidden={hidden} inert={hidden} class={"miao-rail-scroll" + (packed ? " is-packed" : "")} style={{ height }}
     onWheel={event => event.stopPropagation()}>{children}</div>;
 }
 
@@ -141,20 +170,19 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
     const focus = cards.find(item => item.selected)?.id;
     const inView = new Set(visible.filter(item => !item.unanchored).map(item => item.id));
     overflow = [];
-    nodes.push(<aside class="miao-comment-rail" style={{ top: min }} key="rail"
-      onWheel={event => event.stopPropagation()}>
-      <header class="miao-rail-header">
-        <UnresolvedIndex ids={order} comments={comments} jump={jump} />
+    nodes.push(<ExpandedRail key={comments.path} ui={ui} source={source} ids={order} resolvedCount={resolvedCount}
+      min={min} max={max} jump={jump} scroll={{ height, focus, reveal: comments.railReveal, packed }}
+      jumpButton={target && max - 30 >= cardsMin ? <button type="button" class="miao-rail-jump" style={{ top: max - min }}
+        onClick={() => jump(target.id)}>{target.direction === "above" ? "↑ 上一条评论" : "↓ 下一条评论"}</button> : undefined}
+      controls={<>
         <RailMenu label={"未发送 " + comments.parkedDrafts.length} items={comments.parkedDrafts.map(item => ({ id: item.key, text: anchorHeading(item.anchor) }))}
           onPick={key => restoreDraft ? restoreDraft(key) : comments.restoreParked(key)} />
         {comments.resolveUndo && <button type="button" class="miao-text-button" title={comments.resolveUndo.quote}
           onClick={() => void comments.undoResolve().catch(ui.actions.report)}>撤销</button>}
         {comments.rebindArmed && <button type="button" class="miao-text-button" onClick={() => comments.cancelRebind()}>取消绑定</button>}
         {hasDraft && !draft && <button type="button" class="miao-text-button" onClick={() => jump("draft")}>草稿</button>}
-        {resolvedCount > 0 && <button type="button" class="miao-text-button" onClick={bridge.showSidebar}>历史 {resolvedCount}</button>}
         <button type="button" class="miao-icon-button" aria-label="收起评论栏" onClick={() => setExpanded(false)}>»</button>
-      </header>
-      <RailScroll height={height} focus={focus} reveal={comments.railReveal} packed={packed}>
+      </>}>
       {cards.map(item => {
         const maxHeight = Math.max(220, cardHeightLimit(item.selected, cardsMin, cardsMax));
         const hinted = !item.selected && inView.has(item.id);
@@ -171,10 +199,7 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
             } : undefined} /> : <DraftCard ui={ui} />}
         </div>;
       })}
-      </RailScroll>
-      {target && max - 30 >= cardsMin && <button type="button" class="miao-rail-jump" style={{ top: max - min }}
-        onClick={() => jump(target.id)}>{target.direction === "above" ? "↑ 上一条评论" : "↓ 下一条评论"}</button>}
-    </aside>);
+    </ExpandedRail>);
   } else {
     overflow = visible.filter(item => item.thread && !item.unanchored);
     nodes.push(<button type="button" key="toggle" class="miao-rail-toggle" style={{ top: min }}

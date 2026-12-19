@@ -202,7 +202,7 @@ function Preview() {
     openFile: file => openFile(file)
   };
   const extension = useRef(commentEditorExtension({ ui: commentUI, path: () => current.current, wideThreshold: () => 860,
-    showSidebar: showComments, avoidChat: () => setShape(shape => shape === "expanded" || shape === "collapsed" ? "minimized" : shape),
+    avoidChat: () => setShape(shape => shape === "expanded" || shape === "collapsed" ? "minimized" : shape),
     bottomReserve: bounds => {
       const rect = editorHost.current?.ownerDocument.querySelector(".miao-float")?.getBoundingClientRect();
       return rect && rect.right > bounds.right - 310 && rect.left < bounds.right ? Math.max(0, Math.ceil(bounds.bottom - rect.top) + 10) : 0;

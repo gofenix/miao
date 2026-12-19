@@ -1137,7 +1137,6 @@ export default class MiaoObsidian extends Plugin {
     ui: () => this.commentProps(),
     wideThreshold: () => this.preferences.floatingThreshold,
     onWidthChange: () => this.syncCommentActions(),
-    showSidebar: () => this.showComments(),
     avoidChat: () => this.avoidFloatingChat(),
     bottomReserve: bounds => {
       if (this.shape === "docked") return 0;

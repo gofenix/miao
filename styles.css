@@ -721,16 +721,29 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 }
 .miao-rail-scroll.is-packed { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
 .miao-rail-scroll.is-packed > .miao-floating-comment { position: relative; inset: auto; flex: none; }
+.miao-rail-scroll[aria-hidden="true"] { visibility: hidden; }
+.miao-rail-history.miao-comment-list {
+  position: absolute; top: 34px; inset-inline: 0; padding: 8px; pointer-events: auto; overscroll-behavior: contain;
+}
 .miao-rail-header {
   height: 34px; display: flex; align-items: center; gap: 4px; padding-inline: 8px 6px;
   border-bottom: 1px solid var(--miao-border); pointer-events: auto; overflow: visible;
 }
-.miao-rail-header > strong { flex: 1; font-size: 12px; font-weight: 600; }
 .miao-rail-header button.miao-icon-button { font-size: 15px; margin-inline-start: auto; }
 .miao-rail-menu { position: relative; flex: none; }
 .miao-rail-header button.miao-rail-count, .miao-rail-menu > button.miao-text-button {
-  height: 26px; padding: 0 6px; border-radius: 6px; font-size: 12px; font-weight: 550;
-  border: 0; color: var(--text-normal); background: transparent;
+  height: 26px; padding: 0 6px; border-radius: 6px; font-size: 12px; border: 0; background: transparent;
+}
+.miao-rail-menu > button.miao-text-button { font-weight: 550; color: var(--text-normal); }
+.miao-rail-header button.miao-rail-count {
+  display: block; position: relative; flex: none; white-space: nowrap; line-height: 26px;
+  font-weight: 400; color: var(--text-muted);
+}
+/* Reserve the active label's width so changing tabs never shifts the next control. */
+.miao-rail-count::before { content: attr(data-label); display: block; visibility: hidden; height: 0; font-weight: 600; }
+.miao-rail-header button.miao-rail-count[aria-pressed="true"] { font-weight: 600; color: var(--text-normal); }
+.miao-rail-count[aria-pressed="true"]::after {
+  content: ""; position: absolute; inset-inline: 6px; bottom: -4px; height: 2px; background: currentColor;
 }
 .miao-rail-header button.miao-rail-count:is(:hover, [aria-expanded="true"]) { background: var(--miao-hover); }
 .miao-rail-index {
