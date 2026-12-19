@@ -1,3 +1,4 @@
+import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Stdio, obj, str } from "./stdio";
@@ -6,18 +7,22 @@ import { OwnedProcess } from "./ownedProcess";
 import { parsePiEvent } from "./piProtocol";
 import { PiFirstResponseTimeout } from "./types";
 import type { RuntimeConnection, RuntimeObserver, RuntimeRequest } from "./types";
-export function piArguments(request: RuntimeRequest): string[] {
-  const args = ["-p", "--mode", "json"];
+function piOptions(request: RuntimeRequest): string[] {
+  const args: string[] = [];
   if (request.sessionDir) args.push("--session-dir", request.sessionDir);
   if (request.sessionId) args.push("--session", request.sessionId);
   if (request.model?.trim()) args.push("--model", request.model.trim());
   if (request.thinking?.trim()) args.push("--thinking", request.thinking.trim());
   // Never append plugin system prompts. Optional instructions stay unused by callers.
   if (request.piExtension) args.push("--extension", request.piExtension);
+  return args;
+}
+export function piArguments(request: RuntimeRequest): string[] {
+  const args = ["-p", "--mode", "json", ...piOptions(request)];
   for (const image of request.images ?? []) args.push("@" + image);
   // Pi parses any positional argument starting with "@" as a file attachment, even after "--".
-  const prompt = request.prompt.startsWith("@") ? " " + request.prompt : request.prompt;
-  return [...args, "--", prompt];
+  const prompt = promptWithHandoff(request);
+  return [...args, "--", prompt.startsWith("@") ? " " + prompt : prompt];
 }
 export class PiAdapter implements RuntimeConnection {
   readonly kind = "pi" as const;
@@ -28,7 +33,7 @@ export class PiAdapter implements RuntimeConnection {
   stopAll(): void { this.rpc.stopAll(); for (const stop of [...this.active]) stop(); }
   private async runRpc(request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
     const steering = request.steering!;
-    const args = ["--mode", "rpc", ...piArguments({ ...request, images: [] }).slice(3, -2)];
+    const args = ["--mode", "rpc", ...piOptions(request)];
     const images = await Promise.all((request.images ?? []).map(async file => ({
       type: "image", data: (await readFile(file)).toString("base64"),
       mimeType: "image/" + path.extname(file).slice(1).replace(/^jpg$/, "jpeg")
@@ -54,7 +59,7 @@ export class PiAdapter implements RuntimeConnection {
             const id = str(obj(frame.data).sessionId);
             if (id) observer.session(id);
             first = setTimeout(() => timeout.abort(), this.firstResponseMs);
-            send({ type: "prompt", message: request.prompt, images });
+            send({ type: "prompt", message: promptWithHandoff(request), images });
           }
           return;
         }

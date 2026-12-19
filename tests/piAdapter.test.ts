@@ -1,3 +1,5 @@
+import { promptWithHandoff } from "../src/core/handoff";
+import { Stdio } from "../src/runtime/stdio";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { runTurn, type TurnExecutor } from "../src/runtime/runTurn";
@@ -79,4 +81,24 @@ describe.skipIf(process.platform === "win32")("Pi first response", () => {
       expect(execute).toHaveBeenCalledTimes(1);
     }
   });
+});
+
+it("sends the handoff once in Pi CLI and RPC user inputs only", async () => {
+  const turn = { ...request, handoff: "prior dialogue", steering: {} };
+  const text = promptWithHandoff(turn);
+  expect(piArguments(turn)).toEqual(["-p", "--mode", "json", "--", text]);
+  const send = vi.fn();
+  const exchange = vi.spyOn(Stdio.prototype, "exchange").mockImplementation(async (_, args, initial, handle) => {
+    expect(args).toEqual(["--mode", "rpc"]);
+    expect(initial).toEqual({ type: "get_state" });
+    const channel = { send, done: vi.fn() };
+    handle({ type: "response", command: "get_state", success: true }, channel);
+    handle({ type: "agent_end" }, channel);
+  });
+  try {
+    await new PiAdapter().run(turn, observer());
+    expect(send.mock.calls).toEqual([[{ type: "prompt", message: text, images: [] }]]);
+  } finally {
+    exchange.mockRestore();
+  }
 });

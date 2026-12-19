@@ -1,3 +1,4 @@
+import { promptWithHandoff } from "../src/core/handoff";
 import { describe, expect, it, vi } from "vitest";
 import { ClaudeAdapter, claudeStream } from "../src/runtime/claudeAdapter";
 import { CodexAdapter, codexStream } from "../src/runtime/codexAdapter";
@@ -99,12 +100,14 @@ describe("CLI event mapping", () => {
 });
 
 describe("native full access", () => {
-  it.each([{ scratch: true }, { sessionId: "previous" }, {}])("keeps CLI permissions for %j", async options => {
+  it.each([{ scratch: true }, { sessionId: "previous", handoff: "prior dialogue" }, {}])("keeps CLI permissions and user input for %j", async options => {
     const request = { binary: "unused", cwd: process.cwd(), prompt: "test", ...options };
     const claude = new ClaudeAdapter();
     const exchange = vi.spyOn(claude, "exchange").mockResolvedValue(undefined);
     await claude.run(request, recorder());
     const args = exchange.mock.calls[0]![1];
+    const text = promptWithHandoff(request);
+    expect(exchange.mock.calls[0]![2]).toMatchObject({ message: { role: "user", content: [{ type: "text", text }] } });
     expect(args[args.indexOf("--permission-mode") + 1]).toBe("bypassPermissions");
     expect(args).not.toContain("--tools");
     expect(args).not.toContain("--strict-mcp-config");
@@ -121,7 +124,7 @@ describe("native full access", () => {
       { method: "initialized" },
       { method: "sessionId" in options ? "thread/resume" : "thread/start",
         params: { sandbox: "danger-full-access", approvalPolicy: "never" } },
-      { method: "turn/start", params: { sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" } }
+      { method: "turn/start", params: { input: [{ type: "text", text }], sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" } }
     ]);
     expect(observer.session).not.toHaveBeenCalled();
   });
@@ -166,6 +169,6 @@ it("targets the exact Codex turn and waits for steer acknowledgement", async () 
     handle({ id: 4, result: { turnId: "active" } }, channel);
     await pending;
   });
-  await codex.run({ binary: "", cwd: "", prompt: "edit", steering }, recorder());
+  await codex.run({ binary: "", cwd: "", prompt: "edit", handoff: "prior dialogue", steering }, recorder());
   expect(steering.send).toBeUndefined();
 });

@@ -5,7 +5,7 @@ import type { RuntimeChoice } from "./runtimeSelection";
 import { PiFirstResponseTimeout, type RuntimeObserver } from "./types";
 export type TurnRequest = {
   steering?: import("./types").Steering;
-  prompt: string; sessionId?: string; scratch?: boolean; signal: AbortSignal; images: string[];
+  prompt: string; handoff?: string; sessionId?: string; scratch?: boolean; signal: AbortSignal; images: string[];
   instructions?: string; runtime?: RuntimeChoice;
   mcpConfigFile?: string; piExtension?: string; env?: NodeJS.ProcessEnv;
 };

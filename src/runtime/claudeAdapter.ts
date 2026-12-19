@@ -1,3 +1,4 @@
+import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -87,7 +88,7 @@ export class ClaudeAdapter extends Stdio implements RuntimeConnection {
       type: "image", source: { type: "base64", media_type: "image/" + path.extname(file).slice(1).replace(/^jpg$/, "jpeg"),
         data: (await readFile(file)).toString("base64") }
     })));
-    const message = { role: "user", content: [...images, { type: "text", text: request.prompt }] };
+    const message = { role: "user", content: [...images, { type: "text", text: promptWithHandoff(request) }] };
     const accept = claudeStream(request.scratch ? { event: observer.event, session: () => {} } : observer);
     await this.exchange<void>(request, args, { type: "user", message }, (frame, channel) => {
       if (accept(frame)) channel.done();

@@ -1,3 +1,4 @@
+import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import { list, obj, str, Stdio, type Frame } from "./stdio";
@@ -122,7 +123,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
           // happens as soon as the ID appears can then resume; thread/start alone leaves no rollout.
           send({ id: 3, method: "turn/start", params: { threadId, cwd: request.cwd,
             approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" }, model: request.model || undefined,
-            effort: request.thinking || undefined, input: [{ type: "text", text: request.prompt, text_elements: [] },
+            effort: request.thinking || undefined, input: [{ type: "text", text: promptWithHandoff(request), text_elements: [] },
               ...(request.images ?? []).map(path => ({ type: "localImage", path }))] } });
         } else if (frame.id === 3) {
           if (!request.scratch) observer.session(threadId);

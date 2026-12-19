@@ -3,7 +3,7 @@ import { VaultTurnEdits, undoVaultEdit, type VaultUndoAccess } from "./vaultUndo
 import type { RuntimeChoice } from "../runtime/runtimeSelection";
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
-import { applyNativeSession, resumableNativeSession } from "./nativeSession";
+import { applyNativeSession, nativeHandoff, resumableNativeSession } from "./nativeSession";
 import { threeWayMerge } from "./threeWayMerge";
 import { errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
 import { runTurn, type TurnExecutor, type TurnRequest } from "../runtime/runTurn";
@@ -229,6 +229,7 @@ export class VaultChat extends Observable {
         steering: active.steering,
         prompt: item.text,
         images: item.attachments.map(image => image.path),
+        handoff: nativeHandoff(session, reply.agent),
         sessionId: resumableNativeSession(session, reply.agent),
         runtime: item.runtime,
         signal: active.abort.signal,
@@ -239,7 +240,8 @@ export class VaultChat extends Observable {
       const result = await runTurn(execute, turn,
         (segments, prose, retrying) => { reply.retrying = retrying; reply.segments = segments; reply.text = prose; this.publish(); });
       // Persist a trusted native ID even when this turn was stopped or errored after attach.
-      applyNativeSession(session, reply.agent, result, session.messages.length);
+      applyNativeSession(session, reply.agent,
+        active.abort.signal.aborted ? { ...result, status: "stopped" } : result, session.messages.length);
       // Apply history-tool restore only on a completed turn — never on error/stopped/abort.
       let restoreApplied: { before: string; after: string } | undefined;
       if (result.status === "done" && !active.abort.signal.aborted && binding?.liveBody && item.note && this.files) {
@@ -277,7 +279,7 @@ export class VaultChat extends Observable {
       const fileUndo = await tracked?.finish();
       const changes = new Map(active.changes);
       for (const item of fileUndo ?? []) changes.set(item.path, { path: item.path, kind: item.before === null ? "create" : "modify" });
-      Object.assign(reply, { text: result.text, segments: result.segments, status: result.status, error: result.error,
+      Object.assign(reply, { text: result.text, segments: result.segments, status: active.abort.signal.aborted ? "stopped" : result.status, error: result.error,
         durationMs: Date.now() - reply.at, changes: [...changes.values()], fileUndo });
       if (item.note && this.onNoteEdit) {
         for (const edit of fileUndo ?? []) {

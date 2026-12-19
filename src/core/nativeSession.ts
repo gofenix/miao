@@ -1,8 +1,11 @@
+import { buildHandoff } from "./handoff";
+import type { Message } from "./types";
 import { SESSION_PROTOCOL } from "./noteHistory";
 import type { AgentKind } from "../runtime/runtimeSelection";
 import type { TurnResult } from "../runtime/runTurn";
 
 export type NativeSessionRecord = {
+  messages?: Message[];
   runtimeSessions?: Partial<Record<AgentKind, { id: string; count: number; protocol?: number }>>;
   runtimeSession?: string;
   runtimeAgent?: AgentKind;
@@ -18,6 +21,33 @@ export function resumableNativeSession(record: NativeSessionRecord, agent: Agent
   return undefined;
 }
 
+// A legacy single-engine record has no cursor. Ignore the in-flight turn and
+// never infer delivery from an interrupted or failed assistant message.
+function lastDelivered(messages: Message[], agent: AgentKind): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const item = messages[i]!;
+    if (item.role === "assistant" && item.agent === agent && item.status === "done") return i + 1;
+  }
+  return 0;
+}
+
+export function nativeHandoff(record: NativeSessionRecord & { messages: Message[] }, agent: AgentKind): string | undefined {
+  const history = record.messages.slice(0, -2);
+  let start = 0;
+  if (resumableNativeSession(record, agent)) {
+    const mapped = record.runtimeSessions?.[agent];
+    const count = mapped?.protocol === SESSION_PROTOCOL && mapped.id ? mapped.count : undefined;
+    // Older migrations could point at another engine's reply.
+    const end = count ? history[count - 1] : undefined;
+    start = count === 0 || (count !== undefined && Number.isInteger(count) && end?.role === "assistant"
+      && end.agent === agent && end.status === "done") ? count : lastDelivered(history, agent);
+  }
+  const delta = history.slice(start);
+  if (!delta.some(item => item.role === "assistant" && item.agent && item.agent !== agent)) return;
+  // Unrouted user messages in comment threads may be personal annotations.
+  return buildHandoff("anchor" in record ? delta.filter(item => item.role !== "user" || item.agent) : delta);
+}
+
 /**
  * Keep a trusted native ID across stop/error. Drop it only when resume never attached.
  * Scratch/fallback turns that return no ID leave the prior stable binding untouched.
@@ -25,17 +55,21 @@ export function resumableNativeSession(record: NativeSessionRecord, agent: Agent
 export function applyNativeSession(
   record: NativeSessionRecord,
   agent: AgentKind,
-  result: Pick<TurnResult, "sessionId" | "sessionLost">,
+  result: Partial<Pick<TurnResult, "sessionId" | "sessionLost" | "status">>,
   count: number
 ): void {
   const sessions = record.runtimeSessions ??= {};
   // Preserve a single-engine binding from older records before switching engines.
   const prior = record.runtimeAgent ?? "pi";
   if (record.runtimeSession && record.sessionProtocol === SESSION_PROTOCOL && !sessions[prior])
-    sessions[prior] = { id: record.runtimeSession, count, protocol: SESSION_PROTOCOL };
+    sessions[prior] = { id: record.runtimeSession, count: lastDelivered(record.messages?.slice(0, -2) ?? [], prior), protocol: SESSION_PROTOCOL };
   record.runtimeAgent = agent;
   if (result.sessionLost) delete sessions[agent];
-  else if (result.sessionId) sessions[agent] = { id: result.sessionId, count, protocol: SESSION_PROTOCOL };
+  else if (result.sessionId) {
+    const old = sessions[agent];
+    const previous = old?.id === result.sessionId && old.protocol === SESSION_PROTOCOL ? old.count : 0;
+    sessions[agent] = { id: result.sessionId, count: result.status === "done" ? count : previous, protocol: SESSION_PROTOCOL };
+  }
   const kept = sessions[agent];
   if (kept?.id && kept.protocol === SESSION_PROTOCOL) {
     record.runtimeSession = kept.id;

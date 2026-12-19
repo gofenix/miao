@@ -9,7 +9,7 @@ import { Serial } from "./storage";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range } from "./types";
 import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice } from "../runtime/runtimeSelection";
-import { applyNativeSession, resumableNativeSession } from "./nativeSession";
+import { applyNativeSession, nativeHandoff, resumableNativeSession } from "./nativeSession";
 
 /** Incomplete / truncated agent output must never auto-merge into the note. */
 function incompleteAgentResult(status: string | undefined, error?: string): boolean {
@@ -333,9 +333,15 @@ export class InlineAgent extends Observable {
     const session = this.sessions.get(id);
     const draft = session?.draft;
     if (!session || session.phase !== "conflict" || !draft) return;
+    const reply = session.messages.at(-1);
+    const setEdit = (edit: CommentEditRecord) => {
+      session.editRecord = edit;
+      // A restored draft has no transcript. Otherwise keep the outcome shared for undo and handoff.
+      if (reply?.role === "assistant") reply.editRecord = edit;
+    };
     if (action === "keep") {
       session.phase = "done";
-      session.editRecord = editRecord(draft.base, draft.proposed, "kept", draft.current, draft.current);
+      setEdit(editRecord(draft.base, draft.proposed, "kept", draft.current, draft.current));
       delete session.draft;
       void this.clearDraft(session.id);
       this.syncPresence(session);
@@ -362,7 +368,7 @@ export class InlineAgent extends Observable {
       }).catch(async error => {
         if (error === stale && latest !== undefined && session.draft === draft && this.sessions.get(id) === session) {
           session.draft = { base: draft.base, current: latest, proposed: draft.proposed };
-          session.editRecord = editRecord(draft.base, draft.proposed, "conflict", latest);
+          setEdit(editRecord(draft.base, draft.proposed, "conflict", latest));
           this.publish();
           await this.persistDraft(session);
         }
@@ -371,18 +377,19 @@ export class InlineAgent extends Observable {
     });
     if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");
     session.phase = "done";
-    session.editRecord = {
+    const applied = {
       ...editRecord(draft.base, draft.proposed, "applied", draft.current, next),
       autoMerged: true
     };
+    setEdit(applied);
     delete session.draft;
     void this.clearDraft(session.id);
     this.syncPresence(session);
     this.publish();
-    const before = session.editRecord.beforeApply ?? session.editRecord.base;
-    const after = session.editRecord.appliedText ?? before;
+    const before = applied.beforeApply ?? applied.base;
+    const after = applied.appliedText ?? before;
     this.onApplied?.({
-      sessionId: session.id, notePath: session.notePath, edit: session.editRecord, range: session.range,
+      sessionId: session.id, notePath: session.notePath, edit: applied, range: session.range,
       changed: this.changedOf(before, after)
     });
     this.scheduleQuiet(session.id);
@@ -571,6 +578,7 @@ export class InlineAgent extends Observable {
           // User prompt only — location lives in scratch context.json / history tools.
           prompt,
           signal: active.abort.signal, runtime, images: [],
+          handoff: nativeHandoff(session, runtime.agent),
           sessionId: resumableNativeSession(session, runtime.agent)
         },
         onLive: update => {
@@ -584,7 +592,8 @@ export class InlineAgent extends Observable {
       });
       // Never drop staged edits just because the teal chrome was dismissed mid-run.
       if (this.sessions.get(session.id) !== session) this.sessions.set(session.id, session);
-      applyNativeSession(session, runtime.agent, result, session.messages.length);
+      applyNativeSession(session, runtime.agent,
+        active.abort.signal.aborted ? { ...result, status: "stopped" } : result, session.messages.length);
       const aborted = active.abort.signal.aborted;
       Object.assign(reply, {
         text: result.text, status: aborted ? "stopped" : result.status,

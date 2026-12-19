@@ -1,6 +1,6 @@
 import { anchorAfterAgentEdit, resolveAnchor } from "./anchorEngine";
 import { lineDiff } from "./lineDiff";
-import { applyNativeSession, resumableNativeSession } from "./nativeSession";
+import { applyNativeSession, nativeHandoff, resumableNativeSession } from "./nativeSession";
 import { proposedTitle } from "./noteTitle";
 import { Observable } from "./observable";
 import { Serial } from "./storage";
@@ -99,7 +99,7 @@ export class Comments extends Observable {
       const reply = thread.messages.at(-1)!;
       await active.steering.send(text);
       if (!this.live(active.note, thread)) return;
-      thread.messages.splice(thread.messages.indexOf(reply), 0, message("user", text));
+      thread.messages.splice(thread.messages.indexOf(reply), 0, { ...message("user", text), agent: reply.agent });
       this.publish();
       await this.saveThread(active.note).catch(this.report);
       return;
@@ -120,7 +120,7 @@ export class Comments extends Observable {
     const item = queue?.shift();
     if (!queue?.length) this.queues.delete(thread.id);
     if (!item) return;
-    thread.messages.push(message("user", item.text, item.attachments));
+    thread.messages.push({ ...message("user", item.text, item.attachments), agent: item.runtime.agent });
     await this.dispatch(note, thread, item.runtime, !!item.correction, !item.oneShot);
   }
   private readonly states = new Map<string, NoteState>();
@@ -309,7 +309,8 @@ export class Comments extends Observable {
       this.selected = thread.id;
       this.closeDraft();
     }
-    thread.messages.push(message("user", text, attachments));
+    // Only explicitly addressed user messages may be shared with other engines.
+    thread.messages.push({ ...message("user", text, attachments), agent: runtime?.agent });
     // Caller resolves @Agent / sendToAgent. No hard-coded Pi fallback.
     if (!runtime) {
       thread.personal = true;
@@ -473,7 +474,11 @@ export class Comments extends Observable {
     if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
     if (thread.messages.length === 1) return this.setResolved(id, true, true);
     const files = entry.attachments?.map(file => file.path) ?? [];
-    thread.messages = thread.messages.filter(item => item !== entry);
+    const removedIndex = thread.messages.indexOf(entry);
+    for (const binding of Object.values(thread.runtimeSessions ?? {})) {
+      if (binding && removedIndex < binding.count) binding.count--;
+    }
+    thread.messages.splice(removedIndex, 1);
     this.publish();
     await this.saveThread(note);
     await Promise.all(files.map(path => this.cleanup(path)));
@@ -616,12 +621,15 @@ export class Comments extends Observable {
       if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
-        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).map(item => ({
-          id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
-        })) },
+        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1)
+          .filter(item => item.role === "assistant" || item.agent)
+          .map(item => ({
+            id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
+          })) },
         request: {
           steering,
           prompt: user.text,
+          handoff: nativeHandoff(thread, runtime.agent),
           sessionId: resumableNativeSession(thread, runtime.agent),
           signal: abort.signal, runtime,
           images: user.attachments?.map(item => item.path) ?? []
@@ -630,7 +638,8 @@ export class Comments extends Observable {
       });
       // Even if the rail selection moved away, keep writeback — staged edits must not vanish with the UI.
       active.writing = true;
-      applyNativeSession(thread, runtime.agent, result, thread.messages.length);
+      applyNativeSession(thread, runtime.agent,
+        abort.signal.aborted ? { ...result, status: "stopped" } : result, thread.messages.length);
       Object.assign(reply, { text: result.text, status: abort.signal.aborted ? "stopped" : result.status, segments: result.segments, error: result.error, durationMs: Date.now() - reply.at });
       const nextTitle = result.proposedTitle == null ? undefined : proposedTitle(result.proposedTitle, beforeTitle);
       const title = nextTitle == null ? undefined : { before: beforeTitle, after: nextTitle };
