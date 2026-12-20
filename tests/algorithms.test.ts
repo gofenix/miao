@@ -43,6 +43,25 @@ describe("AnchorEngine", () => {
     const updated = anchorAfterAgentEdit(anchor, text, "new\nmargin\nold\n");
     expect(resolveAnchor(updated, "new\nmargin\nold\n")).toEqual({ status: "updatedByAgent", range: { from: 0, to: 3 } });
   });
+  it("preserves a heading selection across distant edits and changes on both sides of its line", () => {
+    const text = "## 来源：附录\n旧内容";
+    const original = makeAnchor(text, { from: 3, to: 5 })!;
+    const legacy = { ...original, updatedQuote: original.quote, status: "updatedByAgent" as const };
+    expect(resolveAnchor(legacy, text).status).toBe("anchored");
+    for (const next of ["## 来源：附录\n全新内容", "新增\n" + text, "### 资料来源（已核实）\n新内容"]) {
+      const moved = anchorAfterAgentEdit(legacy, text, next);
+      const from = next.indexOf("来源");
+      expect(moved).toEqual(makeAnchor(next, { from, to: from + 2 }));
+      expect(resolveAnchor(moved, next).status).toBe("anchored");
+    }
+    const edited = text.replace("来源", "参考");
+    const updated = anchorAfterAgentEdit(original, text, edited);
+    expect(updated).toMatchObject({ quote: "来源", updatedQuote: "参考", status: "updatedByAgent" });
+    expect(anchorAfterAgentEdit(updated, edited, "新增\n" + edited)).toMatchObject({
+      quote: "来源", updatedQuote: "参考", status: "updatedByAgent", offsetHint: 6
+    });
+    expect(anchorAfterAgentEdit(updated, edited, text)).toEqual(original);
+  });
   it("updates the anchored selection on agent rewrite and handles undo", () => {
     const anchor = makeAnchor("first\nold\nlast", { from: 6, to: 9 })!;
     const after = "first\nnew plan\nlast";

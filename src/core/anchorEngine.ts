@@ -124,7 +124,7 @@ export function makeAnchorFromPlainSelection(markdown: string, quote: string, pr
 }
 export function resolveAnchor(anchor: TextAnchor, text: string): ResolvedAnchor {
   if (anchor.target === "document") return { status: "anchored" };
-  const preferred = anchor.updatedQuote ? [anchor.updatedQuote, anchor.quote] : [anchor.quote];
+  const preferred = anchor.updatedQuote && anchor.updatedQuote !== anchor.quote ? [anchor.updatedQuote, anchor.quote] : [anchor.quote];
   for (const quote of preferred) {
     if (!quote) {
       // Empty quote = zero-width insertion (slash / EOF / blank line). Prefer a
@@ -169,7 +169,7 @@ export function resolveAnchor(anchor: TextAnchor, text: string): ResolvedAnchor 
       } else if (score === best.score && distance === best.distance) tied = true;
     }
     if (tied) return { status: "ambiguous" };
-    if (best) return { status: quote === anchor.updatedQuote ? "updatedByAgent" : "anchored",
+    if (best) return { status: quote === anchor.quote ? "anchored" : "updatedByAgent",
       range: { from: best.from, to: best.from + quote.length } };
   }
   return { status: "orphaned" };
@@ -188,10 +188,24 @@ export function anchorAfterAgentEdit(anchor: TextAnchor, before: string, after: 
     }
     return position + shift;
   };
-  const range = { from: map(old.from, false), to: map(old.to, true) };
+  let range = { from: map(old.from, false), to: map(old.to, true) };
   const wholeTitle = anchor.target === "title" && old.from === 0 && old.to === before.length;
+  // A line hunk can span unrelated edits on both sides of the same quote.
+  // Only narrow within that hunk, never to an unchanged duplicate elsewhere.
+  const quote = before.slice(old.from, old.to);
+  if (!wholeTitle && quote && range.to - range.from > quote.length) {
+    const hunk = edits.find(edit => edit.from <= old.from && old.to <= edit.to);
+    if (hunk) {
+      const left = before.slice(hunk.from, hunk.to);
+      const at = hunk.text.indexOf(quote);
+      if (at >= 0 && at === hunk.text.lastIndexOf(quote) && left.indexOf(quote) === left.lastIndexOf(quote)) {
+        range = { from: range.from + at, to: range.from + at + quote.length };
+      }
+    }
+  }
   const updated = (wholeTitle ? undefined : makeAnchor(after, range, anchor.target)) ??
     (anchor.target === "title" ? makeAnchor(after, { from: 0, to: after.length }, "title") : undefined);
+  if (updated?.quote === anchor.quote) return updated;
   return updated ? { ...updated, quote: anchor.quote, updatedQuote: updated.quote, status: "updatedByAgent" }
     : { ...anchor, updatedQuote: undefined, status: "orphaned", offsetHint: range.from };
 }

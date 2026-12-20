@@ -205,7 +205,7 @@ export class Comments extends Observable {
       const quote = anchor.updatedQuote || anchor.quote;
       if (mapped && quote && mapped.to - mapped.from === quote.length && source.startsWith(quote, mapped.from) &&
           source.endsWith(anchor.prefix, mapped.from) && source.startsWith(anchor.suffix, mapped.to)) {
-        result = { status: anchor.updatedQuote ? "updatedByAgent" : "anchored", range: mapped };
+        result = { status: quote === anchor.quote ? "anchored" : "updatedByAgent", range: mapped };
       } else result = resolveAnchor(anchor, source);
       this.resolutions.set(anchor, result);
     }

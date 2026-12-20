@@ -132,7 +132,8 @@ it("keeps personal text and images out of the same thread's workspace and paged 
     turns.push({ files: await readdir(cwd), context: await readFile(path.join(cwd, "context.json"), "utf8"),
       handoff: request.handoff, sessionId: request.sessionId, binding });
     observer.session(request.runtime!.agent);
-    observer.event({ type: "text", delta: "reply " + request.prompt });
+    expect(request.prompt).toMatch(/^\[评论于全文\]\n\n(first|second|third)$/);
+    observer.event({ type: "text", delta: "reply " + request.prompt.split("\n\n")[1] });
   }, file => path.join(root, path.basename(file)));
   const comments = new Comments({
     get: async () => ({ id: "n", threads: [] }), save: async () => {}, rename: vi.fn(), delete: vi.fn()

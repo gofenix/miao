@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 describe("zero injection across engines", () => {
-  it("keeps user prompts verbatim for comment/slash scratch turns", async () => {
+  it("adds only the current selection to the outbound comment without system instructions", async () => {
     const seen: TurnRequest[] = [];
     const run = docAgentRunner(async (cwd, request, observer) => {
       seen.push(request);
@@ -24,7 +24,7 @@ describe("zero injection across engines", () => {
       request: { prompt: "@Pi 恢复昨天的图", signal: new AbortController().signal, images: [] },
       onLive: vi.fn()
     });
-    expect(seen[0]?.prompt).toBe("@Pi 恢复昨天的图");
+    expect(seen[0]?.prompt).toBe("[评论于「body」· L1]\n\n@Pi 恢复昨天的图");
     expect(seen[0]?.instructions).toBeUndefined();
   });
 

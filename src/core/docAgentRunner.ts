@@ -6,12 +6,31 @@ import type { AgentLocation } from "./agentLocation";
 import type { DocExecutor } from "./comments";
 import { runTurn, type TurnRequest } from "../runtime/runTurn";
 import type { RuntimeObserver } from "../runtime/types";
-import { errorText } from "./types";
+import { errorText, type AnchorTarget, type Range } from "./types";
 import { proposedTitle } from "./noteTitle";
 import { prepareHistoryBinding } from "../runtime/historyBinding";
 
 function isExistError(error: unknown): boolean {
   return !!error && typeof error === "object" && "code" in error && (error as NodeJS.ErrnoException).code === "EEXIST";
+}
+
+// The runtime sees the same selection as context.json. Do not decorate stored messages or steers.
+function commentPrompt(prompt: string, target: AnchorTarget | undefined, source: string, range?: Range): string {
+  if (target === "document") return `[评论于全文]\n\n${prompt}`;
+  if (!range || range.from >= range.to) return prompt;
+  const selected = source.slice(range.from, range.to).replace(/\s+/gu, " ").trim();
+  if (!selected) return prompt;
+  // Limit by code point without allocating an array for the entire selection.
+  const chars = Array.from(selected.slice(0, 162));
+  const quote = chars.length > 80 ? chars.slice(0, 80).join("") + "…" : selected;
+  if (target === "title") return `[评论于标题「${quote}」]\n\n${prompt}`;
+  let first = 1, last = 1;
+  // Half-open UTF-16 range. A selected trailing LF belongs to its preceding line.
+  for (let i = source.indexOf("\n"); i >= 0 && i < range.to - 1; i = source.indexOf("\n", i + 1)) {
+    if (i < range.from) first++;
+    last++;
+  }
+  return `[评论于「${quote}」· L${first}${first === last ? "" : "-L" + last}]\n\n${prompt}`;
 }
 
 export type DocAgentPaths = {
@@ -54,7 +73,8 @@ export function docAgentRunner(
       const titleFile = path.join(cwd, "title.txt");
       const originals = new Set([...thread.messages.flatMap(item => item.attachments?.map(image => image.path) ?? []), ...request.images]);
       const copies = new Map([...originals].map(relative => [relative, path.basename(relative)]));
-      const range = block ?? resolveAnchor(thread.anchor, thread.anchor.target === "title" ? beforeTitle : base).range;
+      const source = thread.anchor.target === "title" ? beforeTitle : base;
+      const range = block ?? resolveAnchor(thread.anchor, source).range;
       const location: AgentLocation = {
         note: note.path,
         files: { body: "target.md", title: "title.txt", source: "before.md" },
@@ -79,13 +99,12 @@ export function docAgentRunner(
             files: { ...location.files, body: target }
           }, paths.piExtension, request.env)
           : undefined;
-        // User prompt verbatim — no "read refreshed context" wrapper.
         const result = await runTurn((attempt, observer) => execute(cwd, attempt, observer),
           {
             ...request,
             scratch: !ownedStable,
             sessionId: fellBack ? undefined : request.sessionId,
-            prompt: request.prompt,
+            prompt: block ? request.prompt : commentPrompt(request.prompt, thread.anchor.target, source, range),
             images,
             instructions: undefined,
             mcpConfigFile: binding?.mcpConfigFile,

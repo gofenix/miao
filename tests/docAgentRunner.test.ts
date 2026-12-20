@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { Comments } from "../src/core/comments";
 import { makeAnchor } from "../src/core/anchorEngine";
 import { docAgentRunner } from "../src/core/docAgentRunner";
 import { proposedTitle } from "../src/core/noteTitle";
@@ -32,7 +33,7 @@ it("prepares an isolated note snapshot and attachment copies, then removes the w
       });
       expect(context).not.toHaveProperty("messages");
       expect(context).not.toHaveProperty("writeScope");
-      expect(request.prompt).toBe("@Pi edit");
+      expect(request.prompt).toBe("[评论于「select me」· L2]\n\n@Pi edit");
       expect(request.instructions).toBeUndefined();
       expect((await readdir(cwd)).sort()).toEqual(["before.md", "context.json", "new.png", "old.png", "target.md", "title.txt"]);
       expect(request.images).toEqual([path.join(cwd, "new.png")]);
@@ -62,7 +63,7 @@ it("resolves a title anchor only against title.txt and reads the title edit inde
       files: { title: "title.txt" },
       anchor: { from: 2, to: 4, target: "title" }
     });
-    expect(request.prompt).toBe("改标题");
+    expect(request.prompt).toBe("[评论于标题「交付」]\n\n改标题");
     expect(request.instructions).toBeUndefined();
     await writeFile(path.join(cwd, "title.txt"), "  项目验收手册\r\n");
     observer.event({ type: "text", delta: "标题已改" });
@@ -93,7 +94,7 @@ it("recreates a clean thread directory and restores the native session with curr
     expect(req.sessionId).toBe(paths.length === 1 ? undefined : "native");
     const ctx = JSON.parse(await readFile(path.join(cwd, "context.json"), "utf8"));
     expect(ctx).not.toHaveProperty("messages");
-    expect(req.prompt).toBe("continue");
+    expect(req.prompt).toBe("[评论于「version」· L1]\n\ncontinue");
     expect(await readFile(path.join(cwd, "target.md"), "utf8")).toBe("version " + paths.length);
     observer.session("native");
   }, x => x);
@@ -324,4 +325,50 @@ it.each(["deleted", "invalid UTF-8", "invalid title"])("rejects a block edit wit
   expect(result.error).toBeTruthy();
   expect(result.proposed).toBeUndefined();
   expect(result.proposedTitle).toBeUndefined();
+});
+
+it("refreshes queued comment previews after heading relocation and rewrite without changing stored messages", async () => {
+  let body = "## 来源：介绍\n正文";
+  const prompts: string[] = [], handoffs: (string | undefined)[] = [];
+  const run = docAgentRunner(async (cwd, request, observer) => {
+    prompts.push(request.prompt);
+    handoffs.push(request.handoff);
+    if (prompts.length === 1) await writeFile(path.join(cwd, "target.md"), "新段\n### 资料来源（已核实）\n正文");
+    if (prompts.length === 2) await writeFile(path.join(cwd, "target.md"), body.replace("来源", "参考"));
+    observer.session("same");
+    observer.event({ type: "text", delta: "好" });
+  }, name => name);
+  const comments = new Comments({ get: vi.fn(), save: async () => {}, rename: vi.fn(), delete: vi.fn() }, {
+    read: async () => body, update: async (_, edit) => { body = edit(body); }, readTitle: async () => "n", renameTitle: vi.fn()
+  }, run, vi.fn(), vi.fn());
+  const pi = { agent: "pi", model: "", thinking: "" } as const;
+  try {
+    await comments.open("n.md");
+    const anchor = makeAnchor(body, { from: 3, to: 5 })!;
+    expect(comments.resolveBody({ ...anchor, updatedQuote: "来源", status: "updatedByAgent" }, body, { from: 3, to: 5 }).status).toBe("anchored");
+    comments.startDraft(anchor);
+    const first = comments.send("调整标题", [], undefined, pi);
+    const thread = comments.threads[0]!;
+    await comments.send("换个词", [], thread.id, pi, true);
+    await comments.send("那你移除掉啊", [], thread.id, pi, true);
+    await first;
+    expect(prompts).toEqual(["[评论于「来源」· L1]\n\n调整标题", "[评论于「来源」· L2]\n\n换个词", "[评论于「参考」· L2]\n\n那你移除掉啊"]);
+    expect(handoffs).toEqual([undefined, undefined, undefined]);
+    expect(thread.messages.filter(m => m.role === "user").map(m => m.text)).toEqual(["调整标题", "换个词", "那你移除掉啊"]);
+  } finally { comments.dispose(); }
+});
+
+it("uses half-open CRLF line spans and bounded Unicode previews, omitting unresolved locations", async () => {
+  const seen: string[] = [];
+  const run = docAgentRunner(async (_, request) => { seen.push(request.prompt); }, name => name);
+  const prompt = " 原话\n保留 ";
+  const prefix = "第一行\r\n", selected = "来源\r\n  文献\r\n";
+  for (const [quote, text] of [[selected, selected], ["🌱".repeat(100), "🌱".repeat(100)], ["旧文", "已删除"]] as const) {
+    await run({
+      note: { path: "n.md", title: "n" }, base: prefix + text + "最后一行",
+      thread: { id: "a", anchor: makeAnchor(prefix + quote, { from: prefix.length, to: prefix.length + quote.length })!, messages: [message("user", prompt)] },
+      request: { prompt, signal: new AbortController().signal, images: [] }, onLive: vi.fn()
+    });
+  }
+  expect(seen).toEqual(["[评论于「来源 文献」· L2-L3]\n\n" + prompt, "[评论于「" + "🌱".repeat(80) + "…」· L2]\n\n" + prompt, prompt]);
 });
