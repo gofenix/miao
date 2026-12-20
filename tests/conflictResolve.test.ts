@@ -633,7 +633,7 @@ it("does not hide a write with a follow-up, or drop a conflict on reopen or retr
     expect(session.quiet).toBeFalsy();
     inline.resumeCompose(id);
     expect(session.prompt).toBe("change again");
-    expect(session.turnStartedAt).toBeUndefined();
+    expect(session.turnStartedAt).toBeDefined();
     const second = inline.send(id, session.prompt);
     await inline.send(id, "later", undefined, true);
     inline.updateCompose(id, "unsent");

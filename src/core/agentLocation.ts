@@ -9,8 +9,6 @@ export type AgentLocation = {
     source?: string;
   };
   anchor?: HistoryLocation;
-  /** Half-open UTF-16 offsets in the original body, before this turn's edits. */
-  writeScope?: { file: "target.md"; from: number; to: number };
   tools: {
     history: string;
   };

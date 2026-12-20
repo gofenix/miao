@@ -13,6 +13,7 @@ import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { mentionedAgent, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
 export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
+  /** Exact focus in the inline note snapshot, independent of the places edited. */
   block?: Range;
   onLive: (result: Pick<TurnResult, "segments" | "text"> & { retrying?: boolean }) => void;
 };

@@ -225,6 +225,7 @@ function InlineComposer({ paint, actions, selector }: PanelProps & { selector?: 
     const input = area.current!;
     const modifier = event.metaKey || event.ctrlKey;
     if (editing && event.key === "Escape") setEditing();
+    else if (event.key === "Escape" && phase === "compose" && !input.value.trim()) actions.cancelCompose(id);
     else if (!editing && event.key === "ArrowUp" && event.altKey && !input.selectionStart && !input.selectionEnd) {
       const last = queue.items.at(-1);
       if (!last || last.correction || queue.action(last.id) === "busy") return;

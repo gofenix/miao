@@ -1,0 +1,161 @@
+import { expect, it, vi } from "vitest";
+import { InlineAgent, type InlineAppliedNotice } from "../src/core/inlineAgent";
+import { PresenceBoard } from "../src/core/presence";
+import type { AppliedEditBoard } from "../src/core/appliedEdits";
+import { Window } from "happy-dom";
+import { Text } from "@codemirror/state";
+import { build } from "esbuild";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+
+// Obsidian ships declarations only. Load the real plugin entry with just its
+// host base classes replaced, leaving receipt callbacks and observers intact.
+async function loadPlugin() {
+  const root = await mkdtemp(path.join(os.tmpdir(), "miao-host-"));
+  try {
+    const stub = path.join(root, "host.cjs"), outfile = path.join(root, "plugin.cjs");
+    await writeFile(stub, `module.exports = {
+      Plugin: class {}, ItemView: class {}, PluginSettingTab: class {},
+      Notice: class {
+        constructor(message) {
+          this.el = document.createElement("div");
+          this.el.append(message);
+          document.body.append(this.el);
+        }
+        hide() { this.el.remove(); }
+      }
+    };`);
+    await build({ bundle: true, platform: "node", entryPoints: ["src/main.ts"], outfile, alias: { obsidian: stub } });
+    return createRequire(import.meta.url)(outfile).default;
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+it("keeps a real host receipt across a long follow-up draft, then drops it on dispatch", async () => {
+  const Plugin = await loadPlugin();
+  vi.useFakeTimers();
+  vi.stubGlobal("document", { querySelectorAll: () => [] });
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  vi.stubGlobal("HTMLTextAreaElement", class {});
+  const host = new Plugin() as {
+    inline: InlineAgent; applied: AppliedEditBoard; syncInlineReceipts: () => void;
+    showInlineEdit(notice: InlineAppliedNotice): void; findEditor: () => undefined;
+    announceOffscreenDone: () => void;
+  };
+  const board = new PresenceBoard();
+  let body = "old";
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  host.findEditor = () => undefined;
+  host.announceOffscreenDone = () => { throw new Error("editor closed during notification"); };
+  const inline = host.inline = new InlineAgent({
+    read: async () => body, update: async (_, change) => { body = change(body); },
+    readTitle: async () => "note", renameTitle: vi.fn()
+  }, async () => ({ status: "done", text: "done", proposed: "new", segments: [] }),
+  board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }), notice => host.showInlineEdit(notice));
+  inline.subscribe(host.syncInlineReceipts);
+  try {
+    const session = inline.openCompose("n.md", { from: 0, to: 3 }, "", body);
+    const id = "slash:" + session.id;
+    await inline.send(session.id, "write");
+    expect(warn).toHaveBeenCalledOnce();
+    expect(session.phase).toBe("done");
+    expect(session.draft).toBeUndefined();
+    expect(body).toBe("new");
+    vi.advanceTimersByTime(29 * 60_000);
+    host.applied.get(id)!.actions.continueAdjust();
+    expect(host.applied.get(id)?.hidden).toBe(true);
+    vi.advanceTimersByTime(31 * 60_000);
+    inline.cancelCompose(session.id);
+    expect(host.applied.get(id)?.hidden).toBe(false);
+    vi.advanceTimersByTime(29 * 60_000);
+    host.applied.get(id)!.actions.continueAdjust();
+    inline.updateCompose(session.id, "draft");
+    inline.cancelCompose(session.id);
+    vi.advanceTimersByTime(31 * 60_000);
+    host.applied.get(id)!.actions.continueAdjust();
+    expect(session.prompt).toBe("draft");
+    await inline.send(session.id, "ask");
+    expect(host.applied.get(id)).toBeUndefined();
+
+    body = "old";
+    const undo = inline.openCompose("undo.md", { from: 0, to: 3 }, "", body);
+    await inline.send(undo.id, "write again");
+    await host.applied.get("slash:" + undo.id)!.actions.undo!();
+    expect(body).toBe("old");
+    expect(host.applied.get("slash:" + undo.id)).toBeUndefined();
+
+    const last = inline.openCompose("last.md", { from: 0, to: 3 }, "", body);
+    await inline.send(last.id, "last write");
+    expect(host.applied.get("slash:" + last.id)).toBeDefined();
+    vi.advanceTimersByTime(31 * 60_000);
+    expect(inline.sessions.has(last.id)).toBe(false);
+    expect(host.applied.get("slash:" + last.id)).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals(); inline.dispose(); board.dispose(); host.applied.dispose(); warn.mockRestore(); vi.useRealTimers();
+  }
+});
+
+it("shows a live multi-edit jump only while the receipt is available", async () => {
+  const Plugin = await loadPlugin();
+  const win = new Window();
+  vi.useFakeTimers();
+  vi.stubGlobal("document", win.document);
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  vi.stubGlobal("HTMLTextAreaElement", win.HTMLTextAreaElement);
+  vi.stubGlobal("CSS", win.CSS);
+  const host = new Plugin();
+  const board = new PresenceBoard();
+  const dispatch = vi.fn();
+  let body = "";
+  const cm = { get state() { return { doc: Text.of(body.split("\n")) }; }, dispatch };
+  host.findEditor = () => ({ cm, offsetToPos: vi.fn(), scrollIntoView: vi.fn() });
+  host.announceOffscreenDone = vi.fn();
+  let draft = false, queued = false;
+  const inline: InlineAgent = host.inline = new InlineAgent({
+    read: async () => body, update: async (_, change) => { body = change(body); },
+    readTitle: async () => "note", renameTitle: vi.fn()
+  }, async () => {
+    if (draft) inline.updateCompose(session.id, "unfinished");
+    if (queued && session.prompt !== "next") await inline.send(session.id, "next", undefined, true);
+    return { status: "done", text: "done", proposed: "A\nunchanged\nZ", segments: [] };
+  }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }),
+  notice => host.showInlineEdit(notice));
+  inline.subscribe(host.syncInlineReceipts);
+  let session: ReturnType<InlineAgent["openCompose"]>;
+  try {
+    for (const action of ["jump", "continueAdjust", "viewProcess", "undo", "draft", "queue"] as const) {
+      body = "a\nunchanged\nz";
+      draft = action === "draft";
+      queued = action === "queue";
+      session = inline.openCompose(action + ".md", { from: 0, to: 1 }, "", body);
+      await inline.send(session.id, "change two places");
+      expect(win.document.body.lastElementChild).not.toBeNull();
+      const message = win.document.body.lastElementChild!;
+      expect(message.textContent).toContain("Pi 已修改 2 处");
+      const receipt = (host.applied as AppliedEditBoard).get("slash:" + session.id)!;
+      const button = message.querySelector("button");
+      if (action === "queue") {
+        expect(session.prompt).toBe("next");
+        expect(button).toBeNull();
+      } else if (action === "draft") {
+        expect(session.inputDraft).toBe("unfinished");
+        expect(receipt.hidden).toBe(true);
+        expect(button).toBeNull();
+      } else {
+        expect(button?.textContent).toBe("查看修改");
+        if (action === "jump") {
+          button!.click();
+          expect(dispatch).toHaveBeenCalledOnce();
+        } else {
+          await receipt.actions[action]!();
+          expect(message.querySelector("button")).toBeNull();
+        }
+      }
+      message.remove();
+    }
+  } finally {
+    inline.dispose(); board.dispose(); host.applied.dispose();
+    vi.unstubAllGlobals(); vi.useRealTimers(); await win.happyDOM.close();
+  }
+});

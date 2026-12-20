@@ -71,3 +71,34 @@ it("keeps a legacy out-of-scope draft available to discard, never to write", asy
     expect(s.draft).toBeUndefined();
   } finally { inline.dispose(); board.dispose(); }
 });
+
+it("restores interrupted multi-site work, merges only on confirmation, and undoes the entire turn", async () => {
+  const board = new PresenceBoard();
+  const base = "one\nkeep\ntwo\nkeep\nthree";
+  let doc = base;
+  const notes: NoteAccess = { read: async () => doc, readTitle: async () => "n", renameTitle: async () => "n",
+    update: async (_, transform) => { doc = transform(doc); } };
+  let saved!: Parameters<InlineDraftStore["save"]>[1];
+  const create = () => new InlineAgent(notes, async () => ({
+    status: "stopped", text: "", segments: [], proposed: "ONE\nkeep\nTWO\nkeep\nthree"
+  }), board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }), undefined, undefined, undefined,
+  { save: async (_, draft) => { saved = structuredClone(draft); }, remove: async () => {} });
+  const inline = create(), reopened = create();
+  try {
+    const s = inline.openCompose("n.md", { from: 9, to: 12 });
+    await inline.send(s.id, "adjust");
+    expect(doc).toBe(base);
+    expect(s.phase).toBe("conflict");
+    inline.dispose();
+    const draft = reopened.restorePersisted(s.id, saved)!;
+    expect(draft.draft?.readOnly).toBe(false);
+    const latest = doc = "human\nkeep\ntwo\nkeep\nmanual";
+    await expect(reopened.resolveConflict(s.id, "overwrite")).rejects.toThrow("有更新");
+    expect(doc).toBe(latest);
+    await reopened.resolveConflict(s.id, "overwrite", latest);
+    expect(doc).toBe("ONE\nkeep\nTWO\nkeep\nmanual");
+    expect(draft.anchor?.quote).toBe("TWO");
+    await reopened.undo(s.id);
+    expect(doc).toBe(latest);
+  } finally { reopened.dispose(); board.dispose(); }
+});

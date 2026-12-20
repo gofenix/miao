@@ -399,7 +399,9 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
   }
 
   // Before a tool finishes, the live prose may already be in the expanded timeline.
-  const prose = expanded && count === state.segments?.length && state.segments.some(item => item.type === "text")
+  // Only the host can confirm that a proposed edit reached the note.
+  const prose = state.phase === "writing" || state.phase === "error" || state.phase === "conflict" || state.phase === "stopped" ||
+    expanded && count === state.segments?.length && state.segments.some(item => item.type === "text")
     ? "" : replyProse(state.segments, state.liveText);
   let live = host.querySelector(".miao-inline-live") as HTMLElement | null;
   if (prose) {

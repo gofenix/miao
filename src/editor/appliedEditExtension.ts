@@ -1,4 +1,4 @@
-import { StateEffect, StateField, type Extension } from "@codemirror/state";
+import { StateEffect, StateField, type Text, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import {
   type AppliedEdit, type AppliedEditBoard
@@ -7,6 +7,38 @@ import { AGENT_COLORS } from "../core/presence";
 import { slashReceipt, type Box, type SlashMenu } from "./slashReceipt";
 
 const setApplied = StateEffect.define<AppliedEdit[]>();
+
+// Use logical lines from the whole document, including CM's offscreen content.
+// A leading newline belongs to an insertion, not the line preceding it.
+export function slashGroups(doc: Text, entries: AppliedEdit[]) {
+  const lines = new Map<number, string>();
+  for (const entry of entries) {
+    if (entry.source !== "slash" || entry.hidden) continue;
+    for (const range of entry.ranges) {
+      let from = Math.max(0, Math.min(range.from, doc.length));
+      const to = Math.max(from, Math.min(range.to, doc.length));
+      while (from < to && from === doc.lineAt(from).to) from++;
+      const last = doc.lineAt(Math.max(from, to - 1)).number;
+      for (let n = doc.lineAt(from).number; n <= last; n++) lines.set(n, entry.id);
+    }
+  }
+  const groups = new Map<string, { first: number; last: number }[]>();
+  for (const line of [...lines.keys()].sort((a, b) => a - b)) {
+    const id = lines.get(line)!;
+    const items = groups.get(id) ?? [];
+    const prior = items.at(-1);
+    if (prior && line === prior.last + 1) prior.last = line;
+    else items.push({ first: line, last: line });
+    groups.set(id, items);
+  }
+  return groups;
+}
+
+const reveal = StateEffect.define<{ id: string; first: number }>();
+export function revealSlash(view: EditorView, id: string, first: number): void {
+  view.dispatch({ effects: [EditorView.scrollIntoView(view.state.doc.line(first).from, { y: "center" }),
+    reveal.of({ id, first })] });
+}
 
 type AppliedPaint = {
   id: string;
@@ -38,20 +70,15 @@ const appliedField = StateField.define<DecorationSet>({
     for (const effect of tr.effects) if (effect.is(setApplied)) {
       const widgets = [];
       const doc = tr.state.doc;
-      // The board keeps the exact diff. Only slash receipts own whole display
-      // lines, and the last write wins if multiple sessions touch the same line.
-      const slashLines = new Map<number, string>();
       for (const entry of effect.value) {
+        if (entry.source === "slash") continue;
         const paint: AppliedPaint = {
           id: entry.id, phase: entry.phase, agent: entry.agent, author: entry.author
         };
         for (const range of entry.ranges) {
           const from = Math.max(0, Math.min(range.from, doc.length));
           const to = Math.max(from, Math.min(range.to, doc.length));
-          if (entry.source === "slash") {
-            const last = doc.lineAt(Math.max(from, to - 1)).number;
-            for (let n = doc.lineAt(from).number; n <= last; n++) slashLines.set(n, entry.id);
-          } else if (to > from) {
+          if (to > from) {
             widgets.push(Decoration.mark({
               class: "miao-applied-mark" + (entry.phase === "flash" ? " is-flash" : " is-ready"),
               attributes: {
@@ -67,14 +94,13 @@ const appliedField = StateField.define<DecorationSet>({
           }
         }
       }
-      let hunk = "";
-      for (const n of [...slashLines.keys()].sort((a, b) => a - b)) {
-        const id = slashLines.get(n)!;
-        if (slashLines.get(n - 1) !== id) hunk = String(n);
-        widgets.push(Decoration.line({
-          class: "miao-slash-mark",
-          attributes: { "data-miao-applied": id, "data-miao-hunk": hunk }
-        }).range(doc.line(n).from));
+      for (const [id, groups] of slashGroups(doc, effect.value)) {
+        for (const { first, last } of groups) for (let n = first; n <= last; n++) {
+          widgets.push(Decoration.line({
+            class: "miao-slash-mark",
+            attributes: { "data-miao-applied": id, "data-miao-hunk": String(first) }
+          }).range(doc.line(n).from));
+        }
       }
       value = Decoration.set(widgets, true);
     }
@@ -170,6 +196,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let lastSig: string | undefined = "";
       let tip: TipState | undefined;
+      let jumping: ReturnType<typeof setTimeout> | undefined;
       let hover: ReturnType<typeof setTimeout> | undefined;
       let flashes: HTMLElement[] = [];
       const clearFlash = () => { flashes.forEach(layer => layer.remove()); flashes = []; };
@@ -196,7 +223,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         const path = bridge.path(view);
         const entry = path ? bridge.applied.list(path).find(item => item.id === id) : undefined;
         // Slash hover can interrupt its outline. Comments retain their existing delay.
-        if (!entry || (entry.source === "comment" && entry.phase !== "ready")) return;
+        if (!entry || entry.hidden || (entry.source === "comment" && entry.phase !== "ready")) return;
         if (entry.source === "slash") clearFlash();
         if (tip?.id === id && tip.hunk === anchor.dataset.miaoHunk) {
           clearTimeout(tip.hideTimer);
@@ -205,7 +232,13 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         }
         hideTip(true);
         const close = () => hideTip(true);
-        const receipt = entry.source === "slash" ? slashReceipt(view, entry, anchor, close, bridge.menu) : undefined;
+        const groups = entry.source === "slash" ? slashGroups(view.state.doc, bridge.applied.list(entry.notePath)).get(id) : undefined;
+        const index = groups?.findIndex(group => String(group.first) === anchor.dataset.miaoHunk) ?? -1;
+        const jump = groups && groups.length > 1 && index >= 0 ? {
+          label: (index + 1) + "/" + groups.length + " 处",
+          run: () => revealSlash(view, id, groups[(index + 1) % groups.length]!.first)
+        } : undefined;
+        const receipt = entry.source === "slash" ? slashReceipt(view, entry, anchor, close, bridge.menu, jump) : undefined;
         const el = entry.source === "comment" ? buildTip(entry, close) : receipt?.el;
         if (!el) return;
         el.addEventListener("mouseenter", () => {
@@ -218,7 +251,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
 
       const refresh = () => {
         const path = bridge.path(view);
-        const visible = path ? bridge.applied.list(path) : [];
+        const visible = path ? bridge.applied.list(path).filter(entry => !entry.hidden) : [];
         const sig = visible.map(item =>
           item.id + "/" + item.createdAt + "/" + item.phase + "/" + item.ranges.map(r => r.from + "-" + r.to).join(",")
         ).join("|");
@@ -284,7 +317,11 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
       };
       const leave = () => { if (tip?.safe) hideTip(); };
       const dismiss = () => { hideSlash(); clearFlash(); };
-      const keydown = (event: KeyboardEvent) => { if (event.key === "Escape") dismiss(); };
+      const keydown = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        clearTimeout(jumping);
+        dismiss();
+      };
       const off = bridge.applied.subscribe(schedule);
       view.dom.ownerDocument.addEventListener("keydown", keydown, true);
       view.dom.addEventListener("mousemove", track);
@@ -298,6 +335,16 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
       return {
         update(update) {
           const path = bridge.path(update.view);
+          if (update.docChanged || update.selectionSet) clearTimeout(jumping);
+          for (const tr of update.transactions) for (const effect of tr.effects) if (effect.is(reveal)) {
+            const { id, first } = effect.value;
+            clearTimeout(jumping);
+            // Let CM materialize the destination viewport before measuring it.
+            jumping = setTimeout(() => {
+              const line = view.contentDOM.querySelector<HTMLElement>(`[data-miao-hunk="${first}"]`);
+              if (line?.dataset.miaoApplied === id) showTip(id, line);
+            }, 100);
+          }
           if (update.docChanged || update.selectionSet) dismiss();
           else if (update.geometryChanged) hideSlash();
           const entries = path ? bridge.applied.list(path) : [];
@@ -329,6 +376,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         },
         destroy() {
           clearTimeout(timer);
+          clearTimeout(jumping);
           dismiss();
           view.dom.ownerDocument.removeEventListener("keydown", keydown, true);
           view.dom.removeEventListener("mousemove", track);

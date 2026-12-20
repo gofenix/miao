@@ -51,11 +51,11 @@ it("outlines changed hunks separately, then opens actions at the column edge wit
     const bar = q.bar()!;
     expect(bar.style.left).toBe("330px");
     expect(bar.style.top).toBe("62px");
-    expect(bar.textContent).toBe("Pi查看过程撤销继续调整");
+    expect(bar.textContent).toBe("Pi1/2 处查看过程撤销本轮继续调整");
     q.mark().dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: bar }));
     vi.advanceTimersByTime(600);
     expect(q.bar()).toBe(bar);
-    bar.querySelectorAll("button")[2]!.click();
+    bar.querySelectorAll("button")[3]!.click();
     expect(q.actions.continueAdjust).toHaveBeenCalledOnce();
     expect(q.bar()).toBeNull();
     expect(q.view.state.doc.toString()).toBe(q.doc);
@@ -85,7 +85,7 @@ it("flips below occupied text, dismisses on Escape and scrolling, and uses a men
     expect(q.bar()).toBeNull();
     q.view.dom.querySelector<HTMLButtonElement>(".miao-slash-launcher")!.click();
     expect(q.menu).toHaveBeenCalledOnce();
-    expect(q.menu.mock.calls[0]![1].map((item: { label: string }) => item.label)).toEqual(["查看过程", "撤销", "继续调整"]);
+    expect(q.menu.mock.calls[0]![1].map((item: { label: string }) => item.label)).toEqual(["1/2 处", "查看过程", "撤销本轮", "继续调整"]);
   } finally { q.destroy(); }
 });
 
@@ -183,5 +183,49 @@ it("regroups when a newline moves and the line count stays unchanged", () => {
     expect(q.view.state.doc.lines).toBe(3);
     expect(q.applied.get("slash:id")!.ranges).toEqual(ranges);
     expect(q.view.dom.querySelectorAll(".miao-slash-frame")).toHaveLength(1);
+  } finally { q.destroy(); }
+});
+
+it("cycles between separate logical blocks and uses the same jump in the narrow menu", () => {
+  const q = setup();
+  try {
+    q.enter();
+    vi.advanceTimersByTime(250);
+    q.bar()!.querySelector("button")!.click();
+    vi.advanceTimersByTime(120);
+    expect(q.bar()?.textContent).toContain("2/2 处");
+    q.bar()!.querySelector("button")!.click();
+    vi.advanceTimersByTime(120);
+    expect(q.bar()?.textContent).toContain("1/2 处");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    q.ink.mockReturnValue([new DOMRect(80, 65, 460, 100)] as unknown as DOMRectList);
+    q.enter();
+    vi.advanceTimersByTime(250);
+    q.view.dom.querySelector<HTMLButtonElement>(".miao-slash-launcher")!.click();
+    q.menu.mock.calls[0]![1][0].run();
+    vi.advanceTimersByTime(120);
+    expect(q.bar()?.textContent).toContain("2/2 处");
+    expect(q.view.state.doc.toString()).toBe(q.doc);
+  } finally { q.destroy(); }
+});
+
+it("skips a leading newline and keeps the exact receipt through a hidden whole-block replacement", () => {
+  const q = setup();
+  try {
+    const id = "slash:id";
+    q.applied.record({ ...q.applied.get(id)!, ranges: [{ from: 5, to: 15 }] });
+    vi.advanceTimersByTime(60);
+    expect(q.mark().textContent).toBe("untouched");
+    q.applied.setHidden(id, true);
+    vi.advanceTimersByTime(60);
+    expect(q.mark()).toBeNull();
+    q.view.dispatch({ changes: { from: 5, to: 15, insert: "\nnew" } });
+    expect(q.applied.get(id)?.ranges).toEqual([{ from: 5, to: 9 }]);
+    q.applied.setHidden(id, false);
+    vi.advanceTimersByTime(60);
+    expect(q.mark().textContent).toBe("new");
+    q.enter();
+    vi.advanceTimersByTime(250);
+    expect(q.bar()?.textContent).toBe("Pi查看过程撤销继续调整");
   } finally { q.destroy(); }
 });

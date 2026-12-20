@@ -107,11 +107,11 @@ it("does not run against unrelated text replacing a background selection", async
 });
 
 it.each([
-  { base: "abc", proposed: "Xabc", from: 1, to: 2 },
-  { base: "abc", proposed: "abX", from: 1, to: 1 },
-  { base: "aaaa", proposed: "aaa", from: 2, to: 2 },
+  { base: "abc", proposed: "Xabc", from: 1, to: 2, proposedTitle: "changed" },
+  { base: "abc", proposed: "abX", from: 1, to: 1, proposedTitle: "changed" },
+  { base: "abc", proposed: "abc", from: 2, to: 2, proposedTitle: "changed" },
   { base: "abc", proposed: "aXc", from: 1, to: 2, proposedTitle: "changed" }
-])("refuses out-of-block work, including stopped drafts and retries ($proposed)", async sample => {
+])("refuses title changes, including stopped drafts and retries ($proposed)", async sample => {
   const board = new PresenceBoard(), update = vi.fn(), save = vi.fn();
   let attempts = 0;
   const inline = new InlineAgent({
@@ -162,16 +162,16 @@ it("owns the whole inserted block through queue, continuation and a repeated pre
   } finally { inline.dispose(); board.dispose(); }
 });
 
-it("never transfers a deleted block to its identical sibling, even on explicit adoption", async () => {
+it.each(["", "extra"])("never transfers a deleted block to its identical sibling (other edit: %s)", async extra => {
   const board = new PresenceBoard();
-  let doc = "a\na\n";
+  let doc = "a\na\nkeep\n";
   const inline = new InlineAgent({
     read: async () => doc, readTitle: async () => "note", renameTitle: vi.fn(),
     update: async (_, transform) => { doc = transform(doc); }
   }, async () => {
-    doc = "a\n";
+    doc = "a\nkeep\n";
     inline.mapNote("n.md", [{ from: 0, to: 2, insert: "" }]);
-    return { status: "done", text: "", segments: [], proposed: "b\na\n" };
+    return { status: "done", text: "", segments: [], proposed: "b\na\nkeep\n" + extra };
   }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }));
   try {
     const s = inline.openCompose("n.md", { from: 0, to: 2 }, "", doc);
@@ -179,7 +179,7 @@ it("never transfers a deleted block to its identical sibling, even on explicit a
     expect(s.phase).toBe("conflict");
     expect(s.range).toEqual({ from: 0, to: 0 });
     await expect(inline.resolveConflict(s.id, "overwrite")).rejects.toThrow("无法安全定位");
-    expect(doc).toBe("a\n");
+    expect(doc).toBe("a\nkeep\n");
   } finally { inline.dispose(); board.dispose(); }
 });
 
@@ -196,4 +196,108 @@ it("keeps internal replacements and excludes insertions at either edge", () => {
     inline.mapNote("n.md", [{ from: 3, to: 3, insert: "!" }, { from: 2, to: 2, insert: "?" }]);
     expect(s.range).toEqual({ from: 3, to: 4 });
   } finally { inline.dispose(); board.dispose(); }
+});
+
+it.each([true, false])("tracks the original focus and precise receipts across multi-site writes (edit focus: %s)", async editFocus => {
+  const board = new PresenceBoard(), applied = vi.fn();
+  const original = "start\nkeep\ncat\nkeep\ncat\nkeep\nend";
+  const focus = original.lastIndexOf("cat");
+  let doc = original;
+  const changed = original.replace("start", "BEGINNING").replace("end", "END");
+  const proposed = editFocus ? changed.replace("cat\nkeep\nEND", "cAt\nkeep\nEND") : changed;
+  const calls: unknown[] = [];
+  const inline = new InlineAgent({
+    read: async () => doc, readTitle: async () => "note", renameTitle: vi.fn(),
+    update: async (_, transform) => { doc = transform(doc); }
+  }, async ({ block, request }) => {
+    calls.push([block, request.sessionId]);
+    return { status: "done", text: "", segments: [], proposed, sessionId: "native" };
+  }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }), applied);
+  try {
+    const s = inline.openCompose("n.md", { from: focus, to: focus + 3 }, "", original);
+    const pending = inline.send(s.id, "adjust");
+    await inline.send(s.id, "next", undefined, true);
+    await pending;
+    const from = proposed.lastIndexOf(editFocus ? "cAt" : "cat");
+    expect(doc).toBe(proposed);
+    expect(s.range).toEqual({ from, to: from + 3 });
+    expect(calls[1]).toEqual([s.range, "native"]);
+    const { changed: ranges, edit } = applied.mock.calls[0]![0];
+    expect(ranges.map((r: { from: number; to: number }) => doc.slice(r.from, r.to)))
+      .toEqual(editFocus ? ["cAt", "BEGINNING", "END"] : ["BEGINNING", "END"]);
+    await inline.undo(s.id, edit);
+    expect(doc).toBe(original);
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it("restores a quiet receipt after cancelling a continuation without losing the previous run", async () => {
+  const board = new PresenceBoard();
+  let doc = "hello";
+  const inline = new InlineAgent({
+    read: async () => doc, readTitle: async () => "note", renameTitle: vi.fn(),
+    update: async (_, transform) => { doc = transform(doc); }
+  }, async () => ({ status: "done", text: "ok", segments: [{ type: "text", text: "ok" }], proposed: "hello!" }),
+  board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }));
+  try {
+    const s = inline.openCompose("n.md", 5);
+    await inline.send(s.id, "punctuate");
+    const { editRecord, segments, turnStartedAt } = s;
+    inline.resumeCompose(s.id);
+    inline.updateCompose(s.id, "later");
+    inline.cancelCompose(s.id);
+    expect(inline.sessions.get(s.id)).toBe(s);
+    expect(s).toMatchObject({ phase: "done", quiet: true, liveText: "ok", prompt: "punctuate", inputDraft: "later", turnStartedAt });
+    expect(s.editRecord).toBe(editRecord);
+    expect(s.segments).toBe(segments);
+    expect(s.messages).toHaveLength(2);
+    await inline.undo(s.id);
+    expect(doc).toBe("hello");
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it("undo keeps later unrelated edits and refuses to partially revert a multi-site write after overlap", async () => {
+  const board = new PresenceBoard();
+  let doc = "a\na\nkeep\nmiddle\nkeep\nz";
+  const inline = new InlineAgent({
+    read: async () => doc, readTitle: async () => "note", renameTitle: vi.fn(),
+    update: async (_, transform) => { doc = transform(doc); }
+  }, async () => ({ status: "done", text: "", segments: [], proposed: "b\na\nkeep\nmiddle\nkeep\nZ" }),
+  board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }));
+  try {
+    const s = inline.openCompose("n.md", { from: 0, to: 2 }, "", doc);
+    await inline.send(s.id, "change first and last");
+    expect(s.anchor?.quote).toBe("b\n");
+    const later = doc = "b\na\nkeep\nmy edit\nkeep\nnew ending";
+    await expect(inline.undo(s.id)).rejects.toThrow("未撤销");
+    expect(s.editRecord?.reverted).toBe(false);
+    expect(doc).toBe(later);
+    doc = doc.replace("new ending", "Z");
+    await inline.undo(s.id);
+    expect(doc).toBe("a\na\nkeep\nmy edit\nkeep\nz");
+    expect(s.editRecord?.reverted).toBe(true);
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it.each([true, false])("keeps two distant changes separate on the same side of the focus (before: %s)", async before => {
+  const { writtenRanges } = await import("../src/core/inlineBlock");
+  const sides = "甲\n保持不变\n乙";
+  const base = before ? sides + "\n正文" : "正文\n" + sides;
+  const from = base.indexOf("正文"), block = { from, to: from + 2 };
+  const next = base.replace("甲", "甲方").replace("乙", "乙方");
+  const { range, changed, touched } = writtenRanges(base, next, block);
+  expect(touched).toBe(false);
+  expect(next.slice(range.from, range.to)).toBe("正文");
+  expect(changed.map(r => next.slice(r.from, r.to))).toEqual(["方", "方"]);
+});
+
+it("keeps long-note ranges precise for repeated lines and unbroken text", async () => {
+  const { writtenRanges } = await import("../src/core/inlineBlock");
+  const base = "甲\n甲\n" + "中间段落\n".repeat(20000);
+  const repeated = writtenRanges(base, "乙" + base.slice(1) + "结尾", { from: 0, to: 2 });
+  expect(repeated.range).toEqual({ from: 0, to: 2 });
+  expect(repeated.changed).toEqual([repeated.range, { from: base.length, to: base.length + 2 }]);
+  const line = "甲".repeat(100000), block = { from: 45000, to: 45020 };
+  const edges = writtenRanges(line, "乙" + line.slice(1, -1) + "丙", block);
+  expect(edges.range).toEqual(block);
+  expect(edges.changed).toEqual([{ from: 0, to: 1 }, { from: 99999, to: 100000 }]);
 });

@@ -288,3 +288,46 @@ it("shows an old out-of-block draft read-only and lets the user discard it", asy
     expect(app.note()).toBe("text");
   } finally { app.dispose(); }
 });
+
+it("restores the completed receipt on empty Escape or close before a follow-up is sent", async () => {
+  const app = mountInline();
+  const { inline, session, input, find, finish, execute } = app;
+  try {
+    await vi.waitFor(() => expect(input()).toBeTruthy());
+    type(input(), "write");
+    key(input(), "Enter");
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    finish({ status: "done", text: "written", proposed: "changed", segments: [] });
+    await vi.waitFor(() => expect(session.quiet).toBe(true));
+    const edit = session.editRecord;
+    for (const draft of ["", "not sent"]) {
+      inline.resumeCompose(session.id);
+      await vi.waitFor(() => expect(input()).toBeTruthy());
+      expect(find(".miao-inline-progress")).toBeNull();
+      expect(find(".miao-inline-clock")).toBeNull();
+      if (draft) { type(input(), draft); find(".miao-inline-cancel").click(); }
+      else key(input(), "Escape");
+      await vi.waitFor(() => expect(input()).toBeNull());
+      expect(session.quiet).toBe(true);
+      expect(session.editRecord).toBe(edit);
+      expect(session.prompt).toBe("write");
+      expect(session.inputDraft ?? "").toBe(draft);
+    }
+    expect(execute).toHaveBeenCalledOnce();
+    expect(app.note()).toBe("changed");
+  } finally { app.dispose(); }
+});
+
+it("reports a failed write instead of displaying the model's success claim", async () => {
+  const app = mountInline();
+  try {
+    await vi.waitFor(() => expect(app.input()).toBeTruthy());
+    type(app.input(), "write");
+    key(app.input(), "Enter");
+    await vi.waitFor(() => expect(app.execute).toHaveBeenCalledOnce());
+    app.finish({ status: "done", text: "已写入", segments: [{ type: "text", text: "已写入" }], proposedTitle: "unexpected" });
+    await vi.waitFor(() => expect(app.find(".miao-error")).toBeTruthy());
+    expect(app.find(".miao-inline-progress").textContent).not.toContain("已写入");
+    expect(app.note()).toBe("text");
+  } finally { app.dispose(); }
+});

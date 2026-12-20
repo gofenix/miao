@@ -290,9 +290,9 @@ it.each(["", "原文🌱"])("describes an inline block %j in full-note UTF-16 co
   const block = { from: prefix.length, to: prefix.length + selected.length };
   const run = docAgentRunner(async (cwd, request, observer) => {
     const location = JSON.parse(await readFile(path.join(cwd, "context.json"), "utf8"));
-    expect(location.writeScope).toEqual({ file: "target.md", ...block });
+    expect(location).not.toHaveProperty("writeScope");
     expect(location.anchor).toEqual({ target: "body", ...block });
-    expect(base.slice(location.writeScope.from, location.writeScope.to)).toBe(selected);
+    expect(base.slice(location.anchor.from, location.anchor.to)).toBe(selected);
     expect(request.prompt).toBe(prompt);
     expect(request.instructions).toBeUndefined();
     for (const file of ["target.md", "before.md"]) expect(await readFile(path.join(cwd, file), "utf8")).toBe(base);

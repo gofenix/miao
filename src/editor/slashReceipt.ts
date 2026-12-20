@@ -31,11 +31,12 @@ function bounds(view: EditorView, id: string): Map<string, Box> {
 }
 
 function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box, anchor: HTMLElement, entry: AppliedEdit,
-  close: () => void, menu?: SlashMenu): Box {
+  close: () => void, menu?: SlashMenu, jump?: Action): Box {
   const doc = view.dom.ownerDocument;
   const scroll = view.scrollDOM.getBoundingClientRect();
   const actions: Action[] = [{ label: "查看过程", run: entry.actions.viewProcess }];
-  if (entry.actions.undo) actions.push({ label: "撤销", run: entry.actions.undo });
+  if (jump) actions.unshift(jump);
+  if (entry.actions.undo) actions.push({ label: jump ? "撤销本轮" : "撤销", run: entry.actions.undo });
   actions.push({ label: "继续调整", run: entry.actions.continueAdjust });
   const bar = doc.createElement("div");
   bar.className = "miao-slash-toolbar miao-slash-applied-toolbar";
@@ -48,6 +49,7 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
     const button = doc.createElement("button");
     button.type = "button";
     button.textContent = label;
+    if (run === jump?.run) button.title = "跳到下一处修改";
     button.onclick = event => { event.stopPropagation(); close(); run(); };
     bar.append(button);
   }
@@ -106,7 +108,7 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
 }
 
 export function slashReceipt(view: EditorView, entry: AppliedEdit, anchor?: HTMLElement,
-  close?: () => void, menu?: SlashMenu): { el: HTMLElement; safe?: Box } | undefined {
+  close?: () => void, menu?: SlashMenu, jump?: Action): { el: HTMLElement; safe?: Box } | undefined {
   const boxes = bounds(view, entry.id);
   if (!boxes.size) return;
   const doc = view.dom.ownerDocument;
@@ -129,7 +131,7 @@ export function slashReceipt(view: EditorView, entry: AppliedEdit, anchor?: HTML
   view.dom.append(layer);
   const box = anchor && boxes.get(anchor.dataset.miaoHunk!);
   if (!anchor || !box || !close) return { el: layer };
-  const bar = controls(view, host, layer, box, anchor, entry, close, menu);
+  const bar = controls(view, host, layer, box, anchor, entry, close, menu, jump);
   return { el: layer, safe: {
     left: Math.min(box.left, bar.left), right: Math.max(box.right, bar.right),
     top: Math.min(box.top, bar.top), bottom: Math.max(box.bottom, bar.bottom)

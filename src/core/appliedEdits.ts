@@ -1,3 +1,4 @@
+import { mapBlock } from "./inlineBlock";
 import { editsWithOffsets } from "./lineDiff";
 import { Observable } from "./observable";
 import { mapRangeThrough, type TextChange } from "./positionMap";
@@ -24,6 +25,7 @@ export type AppliedEdit = {
   ranges: Range[];
   /** True when there is no precise body span — tip still available via offscreen/status. */
   approximate: boolean;
+  hidden?: boolean;
   author: string;
   phase: AppliedEditPhase;
   createdAt: number;
@@ -93,6 +95,7 @@ export class AppliedEditBoard extends Observable {
     notePath: string;
     agent: AgentKind;
     source: AppliedEditSource;
+    hidden?: boolean;
     ranges: Range[];
     author: string;
     actions: AppliedEditActions;
@@ -127,9 +130,19 @@ export class AppliedEditBoard extends Observable {
         this.publish();
       }, flashMs));
     }
-    this.dropTimers.set(entry.id, setTimeout(() => this.remove(entry.id), READY_TTL_MS));
+    // Slash receipts follow InlineAgent's session lifetime, including unsent drafts.
+    if (entry.source !== "slash") {
+      this.dropTimers.set(entry.id, setTimeout(() => this.remove(entry.id), READY_TTL_MS));
+    }
     this.publish();
     return entry;
+  }
+
+  setHidden(id: string, hidden: boolean): void {
+    const entry = this.entries.get(id);
+    if (!entry || !!entry.hidden === hidden) return;
+    this.entries.set(id, { ...entry, hidden });
+    this.publish();
   }
 
   mapNote(notePath: string, changes: TextChange[]): void {
@@ -140,6 +153,10 @@ export class AppliedEditBoard extends Observable {
       const next: Range[] = [];
       let lost = false;
       for (const range of entry.ranges) {
+        if (entry.source === "slash") {
+          next.push(mapBlock(range, changes));
+          continue;
+        }
         if (range.from === range.to) {
           // Zero-width deletion marks map as points.
           const at = mapRangeThrough({ from: range.from, to: range.from }, changes);

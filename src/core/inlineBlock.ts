@@ -1,9 +1,9 @@
 import { diffChars } from "diff";
-import { minimalEdit } from "./lineDiff";
-import { mapPoint, mapRange, type TextChange } from "./positionMap";
+import { editsWithOffsets, minimalEdit } from "./lineDiff";
+import { mapPoint, mapRange, mapPos, type TextChange } from "./positionMap";
 import type { Range } from "./types";
 
-export const outsideBlock = "行内写作只能修改当前选区或在光标处插入内容。若要修改其他位置或标题，请使用 Vault Chat。";
+export const titleError = "行内写作只能修改当前笔记正文。如需修改标题，请使用 Vault Chat。";
 
 // Offsets belong to the immutable dispatch snapshot. Prefix and suffix must
 // not overlap, even when both contain the same text.
@@ -42,7 +42,58 @@ export function currentBlock(base: string, current: string, block: Range, confir
     while (left > 0 && base[left - 1 + edit.to - edit.from] === current[left - 1 + edit.text.length]) left--;
     if (left < edit.from && left < block.to && edit.to >= block.from) return;
   }
-  const parts = diffChars(base.slice(edit.from, edit.to), edit.text, { timeout: 80 });
+  const changes = focusChanges(base, current, block, edit);
+  for (const { from, to } of changes) {
+    if (from === to && from === block.from && from === block.to) return;
+    if (to <= block.from || from >= block.to) continue;
+    if (!confirmed || from < block.from || to > block.to) return;
+  }
+  return mapBlock(block, changes.reverse());
+}
+
+// Never tokenize an entire note to locate two distant edits. Refine small
+// spans as a whole (including edits entirely before or after the focus).
+function focusChanges(before: string, after: string, block: Range, span = minimalEdit(before, after)): TextChange[] {
+  const limit = 4096;
+  if (Math.max(span.to - span.from, span.text.length) <= limit) {
+    const changes = charChanges(before, span);
+    if (changes) return changes;
+  }
+  const edits = editsWithOffsets(before, after);
+  const changes: TextChange[] = [];
+  for (let i = 0; i < edits.length; i++) {
+    const edit = edits[i]!;
+    const { from, to, text } = edit;
+    // Refine only at the two focus boundaries. Repeated lines can produce
+    // an insert/delete pair, so compare that pair together when it fits.
+    const next = edits[i + 1];
+    const crosses = (end: number) => (from <= block.from && end >= block.from) || (from <= block.to && end >= block.to);
+    const pair = next && crosses(next.to) && next.to - from + text.length + next.text.length <= limit;
+    if (pair || (edits.length > 1 && crosses(to) && Math.max(to - from, text.length) <= limit)) {
+      const precise = charChanges(before, pair
+        ? { from, to: next.to, text: text + before.slice(to, next.from) + next.text }
+        : edit);
+      if (precise) {
+        changes.push(...precise);
+        if (pair) i++;
+        continue;
+      }
+    }
+    // Very long unbroken lines have no line boundary to split on. If the
+    // focus is unchanged in place, trim the two sides independently.
+    if (from < block.from && block.from < block.to && to > block.to && text.length === to - from &&
+        before.slice(block.from, block.to) === text.slice(block.from - from, block.to - from)) {
+      for (const [start, end] of [[from, block.from], [block.to, to]] as const) {
+        const part = minimalEdit(before.slice(start, end), text.slice(start - from, end - from));
+        changes.push({ from: start + part.from, to: start + part.to, insert: part.text });
+      }
+    } else changes.push({ from, to, insert: text });
+  }
+  return changes;
+}
+
+function charChanges(base: string, edit: Range & { text: string }): TextChange[] | undefined {
+  const parts = diffChars(base.slice(edit.from, edit.to), edit.text, { timeout: 8 });
   if (!parts) return;
   let pos = edit.from;
   const changes: TextChange[] = [];
@@ -55,10 +106,35 @@ export function currentBlock(base: string, current: string, block: Range, confir
     }
     if (!part.added) pos += part.value.length;
   }
-  for (const { from, to } of changes) {
-    if (from === to && from === block.from && from === block.to) return;
-    if (to <= block.from || from >= block.to) continue;
-    if (!confirmed || from < block.from || to > block.to) return;
+  return changes;
+}
+
+// Keep the selection as the focus even when the same turn changes other
+// paragraphs. Never infer its position by searching for the replacement.
+export function writtenRanges(before: string, after: string, block: Range) {
+  if (before === after) return { range: block, changed: [], touched: false };
+  const local = blockText(before, after, block);
+  if (local !== undefined) {
+    const range = { from: block.from, to: block.from + local.length };
+    return { range, changed: [range], touched: true };
   }
-  return mapBlock(block, changes.reverse());
+  const changed: Range[] = [];
+  let shift = 0, touched = false, range = block;
+  // Line diffs can represent a replacement among repeated lines as an
+  // insertion beside the focus and a deletion of its identical sibling.
+  const changes = focusChanges(before, after, block);
+  for (const change of changes) {
+    const from = change.from + shift, to = change.to + shift;
+    const next = { from, to, insert: change.insert };
+    if (from === to ? from >= range.from && from <= range.to : from < range.to && to > range.from) {
+      touched = true;
+      range = { from: mapPos(range.from, next, -1), to: mapPos(range.to, next, 1) };
+    } else {
+      changed.push({ from, to: from + change.insert.length });
+      range = mapBlock(range, [next]);
+    }
+    shift += change.insert.length - (to - from);
+  }
+  if (touched) changed.unshift(range);
+  return { range, changed, touched };
 }

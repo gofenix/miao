@@ -5,7 +5,7 @@ import {
 } from "obsidian";
 import { commentEditorExtension, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
-import { appliedEditExtension } from "./editor/appliedEditExtension";
+import { appliedEditExtension, revealSlash, slashGroups } from "./editor/appliedEditExtension";
 import { focusInlineCompose, inlineAiEditorExtension } from "./editor/inlineAiExtension";
 import { presenceEditorExtension } from "./editor/presenceExtension";
 import { ReadingCommentLayer } from "./editor/readingCommentLayer";
@@ -277,7 +277,7 @@ export default class MiaoObsidian extends Plugin {
       if (!session || session.id !== this.chatRuntimeBinder.sessionId) return;
       this.chat.rememberRuntime(this.chatRuntime.value);
     }));
-    this.register(this.inline.subscribe(this.syncPresence));
+    this.register(this.inline.subscribe(this.syncInlineReceipts));
     this.registerView(CHAT_VIEW, leaf => new VaultChatView(leaf, this.chatProps, () => {
       if (!this.disposed && this.shape === "docked") { this.shape = "minimized"; this.refresh(); }
     }));
@@ -784,7 +784,24 @@ export default class MiaoObsidian extends Plugin {
     }
     this.reading?.schedule();
   }
+  private syncInlineReceipts = (): void => {
+    this.syncPresence();
+    for (const entry of this.applied.list()) {
+      if (entry.source !== "slash") continue;
+      const session = this.inline.sessions.get(entry.id.slice("slash:".length));
+      if (session?.editRecord?.status !== "applied" || session.editRecord.reverted) this.applied.remove(entry.id);
+      else this.applied.setHidden(entry.id, !session.quiet);
+    }
+  };
+
   private showInlineEdit(notice: import("./core/inlineAgent").InlineAppliedNotice): void {
+    // The body is already persisted. A stale editor or unavailable Notice
+    // must not turn a successful write into a conflict with a second draft.
+    try { this.presentInlineEdit(notice); }
+    catch (error) { console.warn("MiaoObsidian: cannot display inline edit", error); }
+  }
+
+  private presentInlineEdit(notice: import("./core/inlineAgent").InlineAppliedNotice): void {
     if (this.disposed) return;
     const { sessionId, notePath, edit, changed } = notice;
     const session = this.inline?.sessions.get(sessionId);
@@ -792,16 +809,25 @@ export default class MiaoObsidian extends Plugin {
     const author = AGENT_LABELS[agent];
     const ranges = changed?.length ? changed : [];
     const appliedId = "slash:" + sessionId;
-    this.applied.record({
+    const revealBlock = () => {
+      if (!session) return;
+      const editor = this.findEditor(session.notePath);
+      if (!editor) return;
+      const from = editor.offsetToPos(session.range.from);
+      editor.scrollIntoView({ from, to: from }, true);
+    };
+    const receipt = this.applied.record({
       id: appliedId,
       notePath,
       agent,
       source: "slash",
+      hidden: !session?.quiet,
       ranges,
       author,
       actions: {
         viewProcess: () => {
           if (this.disposed) return;
+          revealBlock();
           this.inline.setExpanded(sessionId, true);
           const el = document.querySelector(`[data-miao-inline="${CSS.escape(sessionId)}"]`);
           el?.scrollIntoView({ block: "nearest" });
@@ -813,12 +839,43 @@ export default class MiaoObsidian extends Plugin {
           } catch (error) { this.report(error); }
         } : undefined,
         continueAdjust: () => {
-          this.applied.remove(appliedId);
-          if (session?.editRecord === edit) this.inline?.resumeCompose(sessionId);
+          if (session?.editRecord !== edit) return;
+          revealBlock();
+          this.inline.resumeCompose(sessionId);
           focusInlineCompose(sessionId);
         }
       }
     });
+    const editorView = () => (this.findEditor(session?.notePath ?? notePath) as { cm?: import("@codemirror/view").EditorView } | undefined)?.cm;
+    const cm = ranges.length > 1 && editorView();
+    const groups = cm && slashGroups(cm.state.doc, [{ ...receipt, hidden: false }]).get(appliedId);
+    if (groups && groups.length > 1) {
+      const message = document.createDocumentFragment();
+      message.append(author + " 已修改 " + groups.length + " 处");
+      if (!session?.quiet) new Notice(message, 5000);
+      else {
+        const button = document.createElement("button");
+        button.textContent = "查看修改";
+        message.append("  ", button);
+        const toast = new Notice(message, 5000);
+        // A draft, process view or undo can retire the destination before the toast expires.
+        const unsubscribe = this.applied.subscribe(() => {
+          const current = this.applied.get(appliedId);
+          if (current && !current.hidden && session.editRecord === edit) return;
+          unsubscribe();
+          button.remove();
+        });
+        setTimeout(unsubscribe, 5000);
+        button.onclick = () => {
+          unsubscribe();
+          toast.hide();
+          const view = editorView();
+          if (!view || this.disposed || !session.quiet || session.editRecord !== edit || edit.reverted) return;
+          const first = slashGroups(view.state.doc, this.applied.list(session.notePath)).get(appliedId)?.[0];
+          if (first) revealSlash(view, appliedId, first.first);
+        };
+      }
+    }
     this.announceOffscreenDone({
       id: "done:" + sessionId,
       agent,

@@ -59,7 +59,6 @@ export function docAgentRunner(
         note: note.path,
         files: { body: "target.md", title: "title.txt", source: "before.md" },
         anchor: { from: range?.from, to: range?.to, target: block ? "body" : thread.anchor.target ?? "body" },
-        ...(block ? { writeScope: { file: "target.md" as const, from: block.from, to: block.to } } : {}),
         tools: { history: paths?.historyTool ?? "" },
         historyRoot: paths?.historyRoot ?? ""
       };
