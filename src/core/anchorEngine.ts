@@ -131,13 +131,28 @@ export function resolveAnchor(anchor: TextAnchor, text: string): ResolvedAnchor 
       // prefix+suffix-validated caret; fall back to a clamped offsetHint so
       // context.json never reports orphaned for a legitimate insert point.
       const hint = Math.min(Math.max(0, anchor.offsetHint), text.length);
-      const prefixOk = !anchor.prefix || text.slice(Math.max(0, hint - anchor.prefix.length), hint) === anchor.prefix
-        || text.endsWith(anchor.prefix, hint);
-      const suffixOk = !anchor.suffix || text.startsWith(anchor.suffix, hint);
-      if (prefixOk && suffixOk) return { status: "anchored", range: { from: hint, to: hint } };
-      // Soft recover: still expose the hint so agents edit at the caret, not doc start.
-      if (Number.isFinite(anchor.offsetHint)) return { status: "anchored", range: { from: hint, to: hint } };
-      continue;
+      if (!Number.isFinite(hint)) continue;
+      const { prefix, suffix } = anchor;
+      if (text.endsWith(prefix, hint) && text.startsWith(suffix, hint))
+        return { status: "anchored", range: { from: hint, to: hint } };
+      // A change above the caret can truncate the left context. Prefer a
+      // complete pair, then the nearest intact side, finally the old offset.
+      let at = hint, best = 0, distance = Infinity;
+      for (const [part, shift] of [[prefix, prefix.length], [suffix, 0]] as const) {
+        if (!part) continue;
+        for (let i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + 1)) {
+          const pos = i + shift;
+          const score = (text.endsWith(prefix, pos) ? prefix.length : 0) +
+            (text.startsWith(suffix, pos) ? suffix.length : 0);
+          const delta = Math.abs(pos - hint);
+          if (score > best || (score === best && delta < distance)) {
+            at = pos;
+            best = score;
+            distance = delta;
+          }
+        }
+      }
+      return { status: "anchored", range: { from: at, to: at } };
     }
     let best: { from: number; score: number; distance: number } | undefined;
     let tied = false;

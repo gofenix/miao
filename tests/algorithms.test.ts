@@ -263,3 +263,13 @@ describe("non-overlapping floating card layout", () => {
     expect(layoutBadges(targets, 8, 70)).toMatchObject({ scroll: true, badges: { length: 4 } });
   });
 });
+
+it("relocates zero-width anchors by intact context, nearest duplicate, then bounded fallback", () => {
+  const caret = insertionAnchor("left|right", 4);
+  expect(resolveAnchor(caret, "heading\nleft|right").range?.from).toBe(12);
+  expect(resolveAnchor(caret, "changed|right").range?.from).toBe(7);
+  expect(resolveAnchor({ ...caret, offsetHint: 14 }, "left|right-left|right").range?.from).toBe(15);
+  expect(resolveAnchor(caret, "ab").range).toEqual({ from: 2, to: 2 });
+  expect(resolveAnchor(insertionAnchor("end", 3), "intro\nend").range?.from).toBe(9);
+  expect(resolveAnchor(insertionAnchor("body", 0), "new\nbody").range?.from).toBe(4);
+});

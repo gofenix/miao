@@ -1,14 +1,14 @@
-import { insertionAnchor, makeAnchor } from "./anchorEngine";
+import { insertionAnchor, makeAnchor, resolveAnchor } from "./anchorEngine";
 import { changedRanges } from "./appliedEdits";
 import type { DocExecutor, NoteAccess } from "./comments";
-import { lineDiff } from "./lineDiff";
+import { editsWithOffsets, lineDiff } from "./lineDiff";
 import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
-import { mapPoint, mapRangeThrough, rangesOverlap, type TextChange } from "./positionMap";
+import { mapPoint, mapPos, mapRangeThrough, rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
 import { NoteGate } from "./noteGate";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
-import { errorText, incompleteAgentResult, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range } from "./types";
+import { errorText, incompleteAgentResult, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range, type TextAnchor } from "./types";
 import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
@@ -16,6 +16,35 @@ import { applyNativeSession, conversationContext, resumableNativeSession } from 
 function composeRange(at: number | Range): Range {
   const from = Math.max(0, typeof at === "number" ? at : at.from);
   return { from, to: typeof at === "number" ? from : Math.max(from, at.to) };
+}
+
+type EditorText = { sliceString(from: number, to: number): string };
+
+function inlineAnchor(source: string | EditorText, range: Range): TextAnchor {
+  // CM6 maps on every transaction. Read only the selection and enough UTF-16
+  // units for both 64-code-point contexts instead of copying the whole note.
+  const start = typeof source === "string" ? 0 : Math.max(0, range.from - 128);
+  const text = typeof source === "string" ? source : source.sliceString(start, range.to + 128);
+  const from = range.from - start;
+  const anchor = makeAnchor(text, { from, to: range.to - start }) ?? insertionAnchor(text, from);
+  anchor.offsetHint += start;
+  return anchor;
+}
+
+function afterWrite(session: InlineSession, original: Range, before: string, after: string): void {
+  let at = session.range.from;
+  // An open editor has already mapped the position. Background writes have
+  // no CM transaction, so account for both external drift and this write.
+  if (session.range === original) {
+    if (session.anchor) at = resolveAnchor(session.anchor, before).range?.from ?? at;
+    if (before.slice(0, at) !== after.slice(0, at)) {
+      for (const edit of editsWithOffsets(before, after).reverse()) {
+        at = mapPos(at, { from: edit.from, to: edit.to, insert: edit.text }, -1);
+      }
+    }
+  }
+  session.anchor = insertionAnchor(after, at);
+  session.range = { from: session.anchor.offsetHint, to: session.anchor.offsetHint };
 }
 
 export type InlinePhase = "compose" | "running" | "writing" | "done" | "conflict" | "stopped" | "error";
@@ -33,6 +62,7 @@ export type InlineSession = RuntimeScope & {
   notePath: string;
   /** Exact selection or caret in the note. The widget and presence mark only use its start. */
   range: Range;
+  anchor?: TextAnchor;
   /** True when the insertion point was deleted; avoid rewriting at doc start. */
   approximate: boolean;
   phase: InlinePhase;
@@ -137,12 +167,13 @@ export class InlineAgent extends Observable {
     return this.list(notePath).filter(item => !item.quiet);
   }
 
-  beginCompose(notePath: string, range: Range, prompt = ""): InlineSession {
+  beginCompose(notePath: string, range: Range, prompt = "", source?: string): InlineSession {
     const session: InlineSession = {
       id: uid(), notePath, range: composeRange(range), approximate: false,
       phase: "compose", prompt, runtime: this.runtimeOf(),
       startedAt: Date.now(), liveText: "", messages: [], expanded: false
     };
+    if (source !== undefined) session.anchor = inlineAnchor(source, session.range);
     this.sessions.set(session.id, session);
     this.syncPresence(session);
     this.publish();
@@ -153,12 +184,13 @@ export class InlineAgent extends Observable {
    * Open a single teal compose block at `at`, or reuse the one already there.
    * Protects non-empty drafts and in-flight runs — never stacks a second block.
    */
-  openCompose(notePath: string, at: number | Range, prompt = ""): InlineSession {
+  openCompose(notePath: string, at: number | Range, prompt = "", source?: string): InlineSession {
     const range = composeRange(at);
     const hit = this.list(notePath).find(item => item.range.from === range.from);
-    if (!hit) return this.beginCompose(notePath, range, prompt);
+    if (!hit) return this.beginCompose(notePath, range, prompt, source);
     if (typeof at !== "number" && !this.active.has(hit.id) && !hit.draft && !this.queues.has(hit.id)) {
       hit.range = range;
+      hit.anchor = source === undefined ? undefined : inlineAnchor(source, range);
       hit.approximate = false;
     }
     if (hit.quiet) this.resumeCompose(hit.id);
@@ -179,6 +211,7 @@ export class InlineAgent extends Observable {
     }
     if (range) {
       session.range = composeRange(range);
+      delete session.anchor;
       session.approximate = false;
     }
     this.publish();
@@ -239,21 +272,18 @@ export class InlineAgent extends Observable {
     this.publish();
   }
 
-  mapNote(notePath: string, changes: TextChange[]): void {
+  mapNote(notePath: string, changes: TextChange[], doc?: EditorText): void {
     if (!changes.length) return;
     for (const session of this.sessions.values()) {
       if (session.notePath !== notePath) continue;
-      if (session.range.from < session.range.to) {
-        const mapped = mapRangeThrough(session.range, changes);
-        if (mapped) {
-          session.range = mapped;
-          continue;
-        }
+      const mapped = session.range.from < session.range.to ? mapRangeThrough(session.range, changes) : undefined;
+      // A collapsed or deleted selection follows the block widget's left association.
+      if (mapped) session.range = mapped;
+      else {
+        const at = mapPoint(session.range.from, changes, -1);
+        session.range = { from: at, to: at };
       }
-      // Zero-width anchors use assoc=-1 to match block widget side:-1 — same-point typing
-      // stays below the block; edits above still shift the anchor forward.
-      const next = mapPoint(session.range.from, changes, -1);
-      session.range = { from: next, to: next };
+      session.anchor = doc ? inlineAnchor(doc, session.range) : undefined;
     }
     // Presence ranges are mapped once by presenceExtension; syncPresence would double-shift them.
     this.publish();
@@ -439,6 +469,7 @@ export class InlineAgent extends Observable {
     let latest: string | undefined;
     const stale = new Error("正文在查看之后有更新，已刷新预览，请重新确认后再采用 AI 版本。");
     await this.writes.run(session.notePath, async () => {
+      const original = session.range;
       await this.notes.update(session.notePath, current => {
         // A second click queued before a refresh cannot confirm the new preview.
         if (session.draft !== draft || this.sessions.get(id) !== session) throw stale;
@@ -459,6 +490,7 @@ export class InlineAgent extends Observable {
         throw error;
       });
       if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");
+      afterWrite(session, original, draft.current, next);
     });
     session.phase = "done";
     session.error = undefined;
@@ -570,6 +602,7 @@ export class InlineAgent extends Observable {
     if (this.closed || this.sessions.has(id)) return this.sessions.get(id);
     const session: InlineSession = {
       id, notePath: saved.notePath, range: saved.range, approximate: false,
+      anchor: inlineAnchor(saved.current, saved.range),
       phase: "conflict", prompt: saved.prompt, runtime: this.runtimeOf(),
       startedAt: Date.now(), liveText: "", messages: [], expanded: true,
       draft: { base: saved.base, current: saved.current, proposed: saved.proposed },
@@ -656,7 +689,17 @@ export class InlineAgent extends Observable {
       if (this.closed || active.abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       active.base = base;
       const prompt = session.messages.filter(item => item.role === "user").at(-1)?.text ?? session.prompt;
-      const anchor = makeAnchor(base, session.range) ?? insertionAnchor(base, session.range.from);
+      if (session.anchor) {
+        const resolved = resolveAnchor(session.anchor, base).range;
+        if (!resolved) throw new Error("原选区已改变或无法定位，请重新选择正文后再发送。");
+        if (resolved.from !== session.range.from || resolved.to !== session.range.to) {
+          session.range = resolved;
+          this.syncPresence(session);
+          this.publish();
+        }
+      }
+      const anchor = inlineAnchor(base, session.range);
+      session.anchor = anchor;
       const thread = {
         id: session.id,
         anchor: structuredClone(anchor),
@@ -800,6 +843,7 @@ export class InlineAgent extends Observable {
   private async apply(session: InlineSession, base: string, proposed: string, signal?: AbortSignal): Promise<CommentEditRecord> {
     let decision: { current: string; next: string; merged: boolean } | undefined;
     const conflict = new Error("正文有冲突。");
+    const original = session.range;
     try {
       await this.notes.update(session.notePath, current => {
         if (signal?.aborted) throw new DOMException("已停止", "AbortError");
@@ -829,9 +873,7 @@ export class InlineAgent extends Observable {
       session.draft = { base, current, proposed };
       return editRecord(base, proposed, "conflict", current, proposed);
     }
-    // The editor has already mapped the write. Never re-anchor to the surrounding line.
-    const at = Math.min(session.range.from, decision.next.length);
-    session.range = { from: at, to: at };
+    afterWrite(session, original, decision.current, decision.next);
     return {
       ...editRecord(base, proposed, "applied", decision.current, decision.next),
       autoMerged: decision.merged

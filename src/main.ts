@@ -23,6 +23,7 @@ import { PluginStorage, Serial } from "./core/storage";
 import { canUndoEdit } from "./core/comments";
 import { ChatStore } from "./core/chatStore";
 import { CommentStore } from "./core/commentStore";
+import { readChatNote } from "./core/chatNote";
 import { VaultChat } from "./core/vaultChatRunner";
 import { docAgentRunner } from "./core/docAgentRunner";
 import type { NoteHistory, HistorySource } from "./core/noteHistory";
@@ -198,7 +199,7 @@ export default class MiaoObsidian extends Plugin {
     const noteGate = new NoteGate(path => this.app.vault.getAbstractFileByPath(path));
     this.chat = new VaultChat(new ChatStore(this.storage), (request, observer) => this.execute(this.adapter.getBasePath(), request, observer),
       this.actions.remove, this.report, this.vaultUndoAccess(noteGate),
-      note => this.bindNoteHistory(note),
+      note => this.bindNoteHistory(note, noteGate),
       info => { void this.recordHistory(info.notePath, info.source ?? "chat", info); });
     const noteAccess = {
       gate: noteGate,
@@ -344,6 +345,7 @@ export default class MiaoObsidian extends Plugin {
     this.registerEvent(vault.on("modify", file => { this.track(file, "modify"); if (file.path === this.comments.path) this.comments.contentsEdited(); }));
     this.registerEvent(vault.on("rename", (file, oldPath) => {
       this.track(file, "rename", oldPath);
+      this.chat.renameNote(oldPath, file.path);
       this.inline?.renameNote(oldPath, file.path);
       if (!(file instanceof TFile) || /\.md$/i.test(oldPath)) {
         void inlineDrafts.rename(oldPath, file.path).catch(this.report);
@@ -564,18 +566,21 @@ export default class MiaoObsidian extends Plugin {
       this.authorship.recorded(notePath);
     } catch (error) { this.report(error); }
   }
-  private async bindNoteHistory(note: NoteContext | undefined) {
-    if (!note?.path || !this.historyTool) return undefined;
-    const liveBody = this.adapter.getFullPath(note.path);
+  private async bindNoteHistory(note: NoteContext | undefined, gate: NoteGate) {
+    if (!note) return;
+    if (!this.historyTool) throw new Error("无法准备笔记工具，请检查插件安装。");
+    const current = await readChatNote(note, gate, path => this.app.vault.read(this.markdownFile(path)),
+      path => this.findMarkdownView(path));
+    const liveBody = this.adapter.getFullPath(current.path);
     const location: AgentLocation = {
-      note: note.path,
-      anchor: note.editor?.anchor,
+      note: current.path,
+      anchor: current.anchor,
       files: { body: liveBody },
       tools: { history: this.historyTool },
       historyRoot: this.historyRoot
     };
     // Controlled staging body — tools never write the live vault path directly.
-    return prepareHistoryBinding(location, this.piHistoryExtension, undefined, { liveBody, snapshot: note.editor?.snapshot });
+    return prepareHistoryBinding(location, this.piHistoryExtension, undefined, { liveBody, snapshot: current.snapshot });
   }
   private async execute(cwd: string, input: TurnRequest, observer: RuntimeObserver): Promise<void> {
     const { history, ...request } = input;
@@ -667,7 +672,7 @@ export default class MiaoObsidian extends Plugin {
         from = to = editor.posToOffset(lineStart);
       }
     }
-    const session = this.inline.openCompose(path, { from, to });
+    const session = this.inline.openCompose(path, { from, to }, "", editor.getValue());
     focusInlineCompose(session.id);
   }
   private syncCommentViews = (): void => {
@@ -1039,12 +1044,13 @@ export default class MiaoObsidian extends Plugin {
     return {
       update: async (name, transform) => {
         await safe(name);
-        const disk = await this.adapter.read(name);
-        // Same noteGate as noteAccess — restore / undo / slash / comments serialize together.
-        await noteGate.run(name, () => this.updateNote(name, current => {
-          if (this.findEditor(name) && current !== disk) throw new Error("编辑器内容与磁盘文件尚未同步，请先保存后再试。");
-          return transform(current);
-        }));
+        await noteGate.run(name, async () => {
+          const disk = await this.adapter.read(name);
+          await this.updateNote(name, current => {
+            if (this.findEditor(name) && current !== disk) throw new Error("编辑器内容与磁盘文件尚未同步，请先保存后再试。");
+            return transform(current);
+          });
+        });
       },
       resolveTarget: value => {
         const name = path.relative(root, path.resolve(root, value.replace(/^@/, ""))).split(path.sep).join("/");

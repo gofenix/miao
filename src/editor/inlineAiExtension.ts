@@ -528,7 +528,7 @@ export function inlineAiEditorExtension(bridge: InlineBridge): Extension {
             changes.push({ from: fromA, to: toA, insert: inserted.toString() });
           });
           // CM6 reports old-document offsets. Map right to left so earlier edits cannot shift later offsets.
-          if (changes.length) bridge.inline.mapNote(path, changes.reverse());
+          if (changes.length) bridge.inline.mapNote(path, changes.reverse(), update.state.doc);
         },
         destroy() {
           clearTimeout(timer);

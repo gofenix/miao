@@ -6,6 +6,7 @@ import { editPending, finishSteering, liveAction, promoteSteer, type QueuedActio
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
+import { noteTitle } from "./noteTitle";
 import { threeWayMerge } from "./threeWayMerge";
 import { errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
 import { runTurn, type TurnExecutor, type TurnRequest } from "../runtime/runTurn";
@@ -103,7 +104,7 @@ export class VaultChat extends Observable {
     else if (!this.session.runtimeChoice && selector) this.rememberRuntime(selector);
     if (this.deleting.has(this.session!.id)) throw new Error("正在删除当前对话，请切换到其他对话。");
     this.queue = [...this.queue, { id: uid(), chatId: this.session!.id, text: text.trim(), attachments,
-      note: this.attachNote ? note : undefined, sourcePath: note?.path, runtime: runtime && { ...runtime } }];
+      note: this.attachNote && note ? { ...note } : undefined, sourcePath: note?.path, runtime: runtime && { ...runtime } }];
     this.publish();
     this.drain();
   }
@@ -208,6 +209,21 @@ export class VaultChat extends Observable {
     this.publish();
   }
   dispose(): void { this.closed = true; this.queue.forEach(entry => this.cancelQueued(entry.id)); this.stop(); }
+  renameNote(from: string, to: string): void {
+    const moved = (path: string) => path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path;
+    for (const item of this.active ? [...this.queue, this.active.item] : this.queue) {
+      if (item.sourcePath) item.sourcePath = moved(item.sourcePath);
+      if (item.note && moved(item.note.path) !== item.note.path) {
+        item.note.path = moved(item.note.path);
+        item.note.title = noteTitle(item.note.path);
+      }
+    }
+    if (this.active) {
+      const reply = this.sessions.get(this.active.chatId)?.messages.at(-1);
+      if (reply?.role === "assistant") reply.sourcePath = this.active.item.sourcePath;
+    }
+    this.publish();
+  }
   fileChanged(change: FileChange): void {
     const active = this.active;
     if (!active) return;
@@ -233,8 +249,7 @@ export class VaultChat extends Observable {
     this.queue = this.queue.filter(entry => entry !== item);
     const session = this.sessions.get(item.chatId);
     if (!session) { void Promise.all(item.attachments.map(file => this.cleanup(file.path))).catch(this.report); this.drain(); return; }
-    const agent = item.runtime?.agent ?? "pi";
-    const active: ActiveChat = { canSteer: supportsSteer(agent, resumableNativeSession(session, agent)), steering: {}, item, chatId: item.chatId, at: Date.now(), abort: new AbortController(), changes: new Map<string, FileChange>() };
+    const active: ActiveChat = { canSteer: false, steering: {}, item, chatId: item.chatId, at: Date.now(), abort: new AbortController(), changes: new Map<string, FileChange>() };
     this.active = active;
     void this.run(session, item, active).catch(this.report).finally(() => {
       if (this.queue.some(entry => active.failedKeys?.has(entry.id))) this.paused.add(active.chatId);
@@ -247,24 +262,51 @@ export class VaultChat extends Observable {
     if (!session.messages.length) session.title = Array.from(item.text || item.attachments[0]?.name || "新对话").slice(0, 32).join("");
     const reply = message("assistant", "");
     reply.agent = item.runtime?.agent ?? "pi";
-    reply.sourcePath = item.sourcePath;
     session.messages.push(message("user", item.text, item.attachments));
     session.updatedAt = Date.now();
     this.touch(session);
     await this.store.save(session).catch(this.report);
+    reply.sourcePath = item.sourcePath;
     session.messages.push(reply);
     this.publish();
     // Fresh pre-write baselines each turn (never reuse a prior turn's cache).
     // Pure Q&A: snapshot still runs, but main.ts ranks open/recent files and
     // caps per-file size so large vaults stay bounded without shrinking undo.
-    let tracked: VaultTurnEdits | undefined;
+    let baseline: Map<string, string | undefined> | undefined;
     if (this.files) {
-      try { tracked = new VaultTurnEdits(await this.files.snapshot(), this.files); }
+      try { baseline = await this.files.snapshot(); }
       catch (error) { this.report(error); }
     }
-    // Fresh binding per turn/note — never reuse a prior note's temp location/MCP files.
-    const binding = await this.bindHistory?.(item.note).catch(error => { this.report(error); return undefined; });
+    let binding: HistoryBinding | undefined;
     try {
+      try {
+        active.abort.signal.throwIfAborted();
+        binding = await this.bindHistory?.(item.note);
+        if (binding && item.note) {
+          const { note: path, anchor } = binding.location;
+          // A vault-wide undo scan can precede a queued writer or skip an unsaved
+          // buffer. Recheck this one path through the same safe disk access.
+          if (baseline && this.files && baseline.get(path) !== binding.snapshot) {
+            const disk = await this.files.disk(path).catch(() => null);
+            baseline.set(path, disk === binding.snapshot ? disk : undefined);
+          }
+          if (path !== item.note.path) throw new Error("笔记已移动，请重新发送。");
+          if (anchor?.from != null && anchor.to != null) {
+            item.note.editor = { snapshot: binding.snapshot, anchor: { from: anchor.from, to: anchor.to, target: "body" } };
+          }
+        }
+        active.abort.signal.throwIfAborted();
+      } catch (error) {
+        const stopped = active.abort.signal.aborted;
+        reply.status = stopped ? "stopped" : "error";
+        if (!stopped) reply.error = errorText(error);
+        this.touch(session);
+        await this.store.save(session);
+        return;
+      }
+      const tracked = baseline && this.files ? new VaultTurnEdits(baseline, this.files) : undefined;
+      active.canSteer = supportsSteer(reply.agent, resumableNativeSession(session, reply.agent));
+      this.publish();
       const execute: TurnExecutor = (request, observer) => this.execute(request, {
         session: observer.session,
         event: event => { tracked?.push(event); observer.event(event); }
@@ -290,12 +332,13 @@ export class VaultChat extends Observable {
       let restoreApplied: { before: string; after: string } | undefined;
       if (result.status === "done" && !active.abort.signal.aborted && binding?.liveBody && item.note && this.files) {
         try {
+          const { snapshot } = binding;
           const proposed = await readFile(binding.location.files.body, "utf8");
-          if (proposed !== binding.snapshot) {
+          if (proposed !== snapshot) {
             await this.files.update(item.note.path, current => {
               // Re-check abort under the shared noteGate lock before mutating.
               if (active.abort.signal.aborted) return current;
-              const merge = threeWayMerge(binding.snapshot, current, proposed);
+              const merge = threeWayMerge(snapshot, current, proposed);
               if (merge.kind === "conflict") throw new Error("恢复与后来编辑冲突，未写入。");
               if (merge.text === current) return current;
               restoreApplied = { before: current, after: merge.text };
