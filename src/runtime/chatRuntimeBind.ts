@@ -22,6 +22,8 @@ export function resolveSessionRuntimeChoice(
   const stored = session.runtimeChoice;
   if (stored && options.enabled[stored.agent] !== false) return { ...stored };
   if (session.runtimeAgent && options.enabled[session.runtimeAgent] !== false) {
+    const remembered = session.runtimeChoices?.[session.runtimeAgent];
+    if (remembered) return { agent: session.runtimeAgent, ...remembered };
     return options.choiceFor(session.runtimeAgent);
   }
   return options.entryChoice;

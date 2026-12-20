@@ -55,14 +55,14 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
 
   const pickAgent = (kind: AgentKind) => {
     if (kind === agent) return;
-    runtime.select({ agent: kind });
+    runtime.pick({ agent: kind });
     setQuery("");
   };
   const pickModel = (id: string) => {
-    runtime.select({ model: id });
+    runtime.pick({ model: id });
   };
   const pickThinking = (level: string) => {
-    runtime.select({ thinking: level });
+    runtime.pick({ thinking: level });
   };
 
   return <div class={"miao-runtime-selector" + (compact ? " is-compact" : "")}>

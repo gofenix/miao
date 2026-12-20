@@ -214,7 +214,7 @@ describe("async catalog load does not clobber fork selection", () => {
   });
 });
 
-it("restores per-engine chat picks after a reload and isolates identical selectors across chats", async () => {
+it("restores per-engine chat picks after a reload and does not copy them into a blank new chat", async () => {
   const rows = new Map<string, ChatSession>();
   const store = {
     list: async () => [], get: async (id: string) => structuredClone(rows.get(id)),

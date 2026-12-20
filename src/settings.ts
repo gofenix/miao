@@ -61,7 +61,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
           if (!prefs.enabled[value]) return;
           prefs.agent = value;
           const def = prefs.defaults[value];
-          this.host.runtime.select({ agent: value, model: def?.model ?? "", thinking: def?.thinking ?? "" });
+          this.host.runtime.adopt({ agent: value, model: def?.model ?? "", thinking: def?.thinking ?? "" });
           syncSettingMirrors(prefs);
           this.host.change();
           this.display();
@@ -74,7 +74,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
     this.entryRow(containerEl, "AI 写作", "Slash 菜单与命令面板", "slash", false);
     containerEl.createEl("p", {
       cls: "miao-settings-note setting-item-description",
-      text: "这些设置适用于新对话、新评论和新的 AI 写作任务。使用 @Agent 只会更改当前消息的接收方。"
+      text: "这些设置适用于新对话、新评论和新的 AI 写作任务。在聊天、评论或 /AI 中主动改选引擎、模型或思考强度后，会按引擎记住并用于之后的新建。打开历史记录只恢复该会话自己的选择。使用 @Agent 只会更改当前消息的接收方。"
     });
 
     new Setting(containerEl).setName("Agent 管理").setHeading();
@@ -158,7 +158,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
           if (prefs.agent === agent) {
             prefs.agent = firstEnabled(prefs.enabled);
             const def = prefs.defaults[prefs.agent];
-            this.host.runtime.select({ agent: prefs.agent, model: def?.model ?? "", thinking: def?.thinking ?? "" });
+            this.host.runtime.adopt({ agent: prefs.agent, model: def?.model ?? "", thinking: def?.thinking ?? "" });
             new Notice("已将默认 Agent 切换为 " + AGENT_DISPLAY[prefs.agent] + "。");
           }
           for (const key of ["chat", "comment", "slash"] as const) {

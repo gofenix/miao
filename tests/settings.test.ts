@@ -12,6 +12,15 @@ describe("normalizeSettings compatibility", () => {
     expect(normalizeSettings({ showAuthors: false }).showAuthors).toBe(false);
   });
 
+  it("keeps an explicit CLI-default harness memory after reload", () => {
+    const settings = normalizeSettings({
+      agent: "pi",
+      defaults: { pi: { model: "", thinking: "" }, claude: { model: "sonnet", thinking: "high" } }
+    });
+    expect(settings.defaults.pi).toEqual({ model: "", thinking: "" });
+    expect(settings.defaults.claude).toEqual({ model: "sonnet", thinking: "high" });
+  });
+
   it("migrates legacy model/thinking into defaults[agent]", () => {
     const settings = normalizeSettings({
       agent: "claude",

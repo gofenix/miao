@@ -36,18 +36,19 @@ import type { AgentLocation } from "./core/agentLocation";
 import { renameMarkdownTitle, updateMarkdownNote } from "./editor/noteWrite";
 import type { VaultUndoAccess } from "./core/vaultUndo";
 import { makeAnchor } from "./core/anchorEngine";
-import { errorText, type FileChange, type FileUndo, type NoteContext, type Range, type Shape } from "./core/types";
+import { errorText, type ChatSession, type FileChange, type FileUndo, type NoteContext, type Range, type Shape } from "./core/types";
 import { ClaudeAdapter, claudeCatalog } from "./runtime/claudeAdapter";
 import { CodexAdapter } from "./runtime/codexAdapter";
 import { PiAdapter } from "./runtime/piAdapter";
 import { CliRuntimeCatalog } from "./runtime/runtimeCatalog";
-import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, RuntimeSelection, type AgentKind, type RuntimeChoice } from "./runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, RuntimeSelection, sessionHasRememberedChoice, type AgentKind, type RuntimeChoice } from "./runtime/runtimeSelection";
 import { ChatRuntimeBinder, choiceEquals, resolveSessionRuntimeChoice } from "./runtime/chatRuntimeBind";
 import { RuntimeDiscovery, type FoundRuntime } from "./runtime/runtimeDiscovery";
 import type { TurnRequest } from "./runtime/runTurn";
 import type { RuntimeConnection, RuntimeObserver } from "./runtime/types";
 import {
-  enabledAgents, firstEnabled, MiaoSettingsTab, normalizeSettings, resolveEntryAgent, syncSettingMirrors
+  enabledAgents, firstEnabled, MiaoSettingsTab, normalizeSettings, rememberHarnessChoice, resolveEntryAgent,
+  seedPreferencesFromHistory, syncSettingMirrors
 } from "./settings";
 import type { AgentAvailability } from "./ui/settingsAgents";
 import { COMMENT_VIEW, CHAT_VIEW, CommentSidebarView, VaultChatView, mountFloatingChat, unmount } from "./obsidianViews";
@@ -123,6 +124,7 @@ export default class MiaoObsidian extends Plugin {
   private lastFile?: TFile;
   private readonly titleMoves = new Map<TFile, { from: string; migration?: Promise<void> }>();
   private disposed = false;
+  private hadSettingsFile = false;
   private pathSnapshot = { piPath: "", claudePath: "", codexPath: "", agyPath: "" };
   private dockRequest?: Promise<void>;
   private sidebarRequest?: Promise<void>;
@@ -156,7 +158,9 @@ export default class MiaoObsidian extends Plugin {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) throw new Error("MiaoObsidian 仅支持桌面端笔记库。");
     this.adapter = adapter;
-    this.preferences = normalizeSettings(await this.loadData());
+    const stored = await this.loadData();
+    this.hadSettingsFile = stored != null;
+    this.preferences = normalizeSettings(stored);
     this.pathSnapshot = {
       piPath: this.preferences.piPath,
       claudePath: this.preferences.claudePath,
@@ -173,11 +177,12 @@ export default class MiaoObsidian extends Plugin {
       return { agent, model: def?.model ?? "", thinking: def?.thinking ?? "" };
     };
     this.runtimeSelection = new RuntimeSelection(loaders, globalChoice(), choice => {
-      this.preferences.agent = choice.agent;
-      this.preferences.defaults[choice.agent] = { model: choice.model, thinking: choice.thinking };
-      syncSettingMirrors(this.preferences);
+      rememberHarnessChoice(this.preferences, choice);
       this.settingsChanged();
-    }, this.preferences.defaults, { enabled: enabledAgents(this.preferences.enabled) });
+    }, this.preferences.defaults, {
+      enabled: enabledAgents(this.preferences.enabled),
+      persistUser: choice => this.persistUserChoice(choice)
+    });
     this.chatRuntime = this.runtimeSelection.fork(this.entryChoice("chat"));
     this.chatRuntimeBinder = new ChatRuntimeBinder(
       () => this.chat?.session,
@@ -186,7 +191,7 @@ export default class MiaoObsidian extends Plugin {
         entryChoice: this.entryChoice("chat"),
         choiceFor: agent => this.runtimeSelection.choiceFor(agent)
       }),
-      choice => this.chatRuntime.select(choice),
+      choice => this.chatRuntime.restore(choice),
       () => this.chatRuntime.value
     );
     this.commentRuntime = this.runtimeSelection.fork(this.commentDefaultChoice());
@@ -410,7 +415,7 @@ export default class MiaoObsidian extends Plugin {
       if (this.shape === "docked") void this.setShape("docked").catch(this.report);
       else this.refresh();
     });
-    void this.chat.init().catch(this.report);
+    void this.chat.init().then(() => this.seedMissingPreferences()).catch(this.report);
   }
   override onunload(): void {
     this.disposed = true;
@@ -484,7 +489,45 @@ export default class MiaoObsidian extends Plugin {
       });
     }
   }
+  private persistUserChoice = (choice: RuntimeChoice) => {
+    if (this.disposed || this.preferences.enabled[choice.agent] === false) return;
+    rememberHarnessChoice(this.preferences, choice);
+    this.runtimeSelection.adopt(choice);
+    this.hadSettingsFile = true;
+    this.savePreferences();
+    // Keep the picker that just changed; other new-entry selectors follow settings.
+    if (!this.chat?.session && (this.chatRuntime.value.agent !== choice.agent ||
+        this.chatRuntime.value.model !== choice.model || this.chatRuntime.value.thinking !== choice.thinking)) {
+      this.chatRuntime.restore(this.entryChoice("chat"));
+    }
+    if (this.commentRuntime) this.commentRuntime.restore(this.commentDefaultChoice());
+  };
+  private async findRememberedHistory(): Promise<ChatSession | undefined> {
+    for (const entry of this.chat.entries) {
+      const session = await this.chat.peek(entry.id);
+      if (sessionHasRememberedChoice(session)) return session;
+    }
+  }
+  private async seedMissingPreferences(): Promise<void> {
+    if (this.disposed || this.hadSettingsFile) return;
+    const history = await this.findRememberedHistory();
+    if (this.disposed || this.hadSettingsFile || !seedPreferencesFromHistory(this.preferences, history)) return;
+    this.hadSettingsFile = true;
+    const agent = firstEnabled(this.preferences.enabled, this.preferences.agent);
+    const def = this.preferences.defaults[agent];
+    this.runtimeSelection.adopt({ agent, model: def?.model ?? "", thinking: def?.thinking ?? "" });
+    const current = this.chat.session;
+    const blank = current && current.messages.length === 0 && !sessionHasRememberedChoice(current);
+    if (!current || blank) {
+      const next = this.entryChoice("chat");
+      this.chatRuntime.restore(next);
+      if (blank) this.chat.rememberRuntime(next);
+    }
+    this.commentRuntime.restore(this.commentDefaultChoice());
+    this.savePreferences();
+  }
   private settingsChanged = () => {
+    this.hadSettingsFile = true;
     syncSettingMirrors(this.preferences);
     for (const agent of AGENT_ORDER) {
       const key = `${agent}Path` as const;
@@ -494,13 +537,13 @@ export default class MiaoObsidian extends Plugin {
       }
     }
     this.runtimeSelection.setEnabledAgents(enabledAgents(this.preferences.enabled));
-    if (!this.preferences.enabled[this.chatRuntime.value.agent]) {
-      this.chatRuntime.select(this.entryChoice("chat"));
+    if (!this.chat.session || !this.preferences.enabled[this.chatRuntime.value.agent]) {
+      this.chatRuntime.restore(this.entryChoice("chat"));
     }
     // New comment drafts pick up entry defaults; open drafts keep their forked selector.
     if (!this.preferences.enabled[this.commentRuntime.value.agent] ||
         this.preferences.entryAgents.comment !== "personal") {
-      this.commentRuntime.select(this.commentDefaultChoice());
+      this.commentRuntime.restore(this.commentDefaultChoice());
     }
     this.savePreferences();
     this.refresh();
@@ -553,8 +596,8 @@ export default class MiaoObsidian extends Plugin {
   private syncChatRuntime = (): void => {
     if (this.disposed || !this.chatRuntime || !this.chatRuntimeBinder) return;
     const changed = this.chatRuntimeBinder.sessionId !== this.chat.session?.id;
-    this.chatRuntimeBinder.sync();
     if (changed) this.chatRuntime.useScope(this.chat.session);
+    this.chatRuntimeBinder.sync();
   };
   private invalidateAgent(agent: AgentKind): void {
     const discovery = agent === "pi" ? this.discovery : this[agent];
@@ -1264,7 +1307,7 @@ export default class MiaoObsidian extends Plugin {
     onNewChat: () => {
       const next = this.entryChoice("chat");
       this.chatRuntimeBinder.bind(this.chat.session?.id);
-      if (!choiceEquals(this.chatRuntime.value, next)) this.chatRuntime.select(next);
+      if (!choiceEquals(this.chatRuntime.value, next)) this.chatRuntime.restore(next);
       if (this.chat.session) this.chat.rememberRuntime(next);
     }
   });

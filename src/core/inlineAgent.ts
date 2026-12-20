@@ -9,7 +9,7 @@ import { PresenceBoard } from "./presence";
 import { NoteGate } from "./noteGate";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, incompleteAgentResult, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range, type TextAnchor } from "./types";
-import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, syncScopeChoice, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 
@@ -162,9 +162,10 @@ export class InlineAgent extends Observable {
   beginCompose(notePath: string, range: Range, prompt = "", source?: string): InlineSession {
     const session: InlineSession = {
       id: uid(), notePath, range: composeRange(range), approximate: false,
-      phase: "compose", prompt, runtime: this.runtimeOf(),
+      phase: "compose", prompt, runtime: this.runtimeOf(), runtimeChoices: {},
       startedAt: Date.now(), liveText: "", messages: [], expanded: false
     };
+    syncScopeChoice(session, session.runtime);
     if (source !== undefined) session.anchor = inlineAnchor(source, session.range);
     this.sessions.set(session.id, session);
     this.syncPresence(session);
@@ -215,7 +216,7 @@ export class InlineAgent extends Observable {
     return remembered ? { agent, ...remembered } : this.choiceFor(agent);
   }
 
-  /** Session-local agent/model/thinking — does not mutate comment/float defaults. */
+  /** Session-local agent/model/thinking. User picker persistence is handled separately. */
   setRuntime(id: string, change: Partial<RuntimeChoice>): void {
     const session = this.sessions.get(id);
     if (!session || session.phase === "conflict") return;
@@ -231,6 +232,7 @@ export class InlineAgent extends Observable {
     } else {
       session.runtime = { ...session.runtime, ...change };
     }
+    syncScopeChoice(session, session.runtime);
     this.syncPresence(session);
     this.publish();
   }

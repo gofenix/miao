@@ -10,7 +10,7 @@ import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Range, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
-import { mentionedAgent, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
+import { mentionedAgent, syncScopeChoice, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
 export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
   /** Exact focus in the inline note snapshot, independent of the places edited. */
@@ -138,6 +138,7 @@ export class Comments extends Observable {
     const note = this.currentNote;
     if (!note || !this.live(note, thread)) return;
     thread.runtimeChoice = { ...choice };
+    syncScopeChoice(thread, thread.runtimeChoice);
     void this.saveThread(note).catch(this.report);
   }
   async steer(id: string, text: string): Promise<void> {
@@ -388,6 +389,7 @@ export class Comments extends Observable {
     }
     if (!options?.oneShot) {
       thread.runtimeChoice = { ...(options?.selector ?? runtime) };
+      syncScopeChoice(thread, thread.runtimeChoice);
       thread.personal = false;
     } else {
       thread.personal = true;

@@ -1,5 +1,5 @@
 import {
-  AGENT_DISPLAY, AGENT_ORDER, effortLabel, isAgentKind, type AgentKind, type RuntimeDefaults
+  AGENT_DISPLAY, AGENT_ORDER, effortLabel, isAgentKind, type AgentKind, type RuntimeChoice, type RuntimeDefaults
 } from "./runtime/runtimeSelection";
 import { modelPathParts } from "./ui/modelLabels";
 
@@ -74,6 +74,53 @@ export function entrySummary(settings: Settings, entry: CommentEntryAgent): stri
   if (entry === "personal") return "仅保存评论";
   const agent = resolveEntryAgent(entry === "inherit" ? "inherit" : entry, settings.agent);
   return AGENT_DISPLAY[agent] + " · " + agentConfigSummary(settings, agent);
+}
+
+/** Persist an active picker choice. Empty model/thinking is a real CLI-default pick. */
+export function rememberHarnessChoice(settings: Settings, choice: RuntimeChoice): void {
+  settings.agent = choice.agent;
+  settings.defaults[choice.agent] = { model: choice.model, thinking: choice.thinking };
+  syncSettingMirrors(settings);
+}
+
+/**
+ * Old installs may have no data.json. Seed missing harness memory from the last
+ * saved conversation, without letting blank defaults overwrite a real history pick.
+ */
+export function seedPreferencesFromHistory(
+  settings: Settings,
+  history?: { runtimeChoice?: RuntimeChoice; runtimeChoices?: RuntimeDefaults; runtimeAgent?: AgentKind; messages?: unknown[] }
+): boolean {
+  if (!history) return false;
+  let changed = false;
+  const remember = (agent: AgentKind, model: string, thinking: string, overwrite = false) => {
+    if (!overwrite && !model && !thinking) return;
+    const current = settings.defaults[agent];
+    if (!overwrite && current && (current.model || current.thinking)) return;
+    if (current?.model === model && current?.thinking === thinking) return;
+    settings.defaults[agent] = { model, thinking };
+    changed = true;
+  };
+  if (history.runtimeChoices) {
+    for (const agent of AGENT_ORDER) {
+      const entry = history.runtimeChoices[agent];
+      if (entry) remember(agent, entry.model, entry.thinking);
+    }
+  }
+  const latest = history.runtimeChoice;
+  if (latest) {
+    const stale = history.runtimeChoices?.[latest.agent];
+    const latestEmpty = !latest.model && !latest.thinking;
+    const staleReal = !!(stale && (stale.model || stale.thinking));
+    // Blank new sessions must not wipe a real per-engine history pick.
+    if (!(latestEmpty && staleReal)) remember(latest.agent, latest.model, latest.thinking, true);
+    if (settings.enabled[latest.agent] !== false && settings.agent !== latest.agent && (!latestEmpty || !staleReal)) {
+      settings.agent = latest.agent;
+      changed = true;
+    }
+  }
+  if (changed) syncSettingMirrors(settings);
+  return changed;
 }
 
 /** Keep top-level model/thinking mirrors and commentToAgent aligned after mutations. */

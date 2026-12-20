@@ -1,7 +1,7 @@
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
 import { VaultTurnEdits, preflightVaultEdit, undoVaultEdit, verifiedEdit, type VaultUndoAccess } from "./vaultUndo";
-import type { RuntimeChoice, RuntimeDefaults } from "../runtime/runtimeSelection";
+import { syncScopeChoice, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
 import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
@@ -78,9 +78,14 @@ export class VaultChat extends Observable {
     this.session = session;
     this.publish();
   }
+  /** Read a stored session without opening it or changing the current UI selection. */
+  async peek(id: string): Promise<ChatSession | undefined> {
+    return this.sessions.get(id) ?? this.store.get(id);
+  }
   newChat(runtimeChoice?: RuntimeChoice, runtimeChoices?: RuntimeDefaults): void {
     this.generation++;
     const session: ChatSession = { id: uid(), title: "新对话", updatedAt: Date.now(), messages: [], runtimeChoice: runtimeChoice && { ...runtimeChoice }, runtimeChoices };
+    if (session.runtimeChoice) syncScopeChoice(session, session.runtimeChoice);
     this.sessions.set(session.id, session);
     this.session = session;
     this.touch(session);
@@ -94,6 +99,7 @@ export class VaultChat extends Observable {
     const prev = session.runtimeChoice;
     if (prev && prev.agent === choice.agent && prev.model === choice.model && prev.thinking === choice.thinking) return;
     session.runtimeChoice = { agent: choice.agent, model: choice.model, thinking: choice.thinking };
+    syncScopeChoice(session, session.runtimeChoice);
     void this.store.save(session).catch(this.report);
   }
   async deleteCurrent(): Promise<void> {

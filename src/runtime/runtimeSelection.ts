@@ -17,12 +17,40 @@ export const effortLabel = (level: string) => ({ xhigh: "XHigh" }[level] ?? leve
 const EMPTY: RuntimeCatalogSnapshot = { models: [], defaultEfforts: [] };
 type CatalogLoader = (refresh: boolean) => Promise<RuntimeCatalogSnapshot>;
 
-export type RuntimeScope = { runtimeChoices?: RuntimeDefaults };
+export type RuntimeScope = { runtimeChoices?: RuntimeDefaults; runtimeChoice?: RuntimeChoice };
+
+export function choiceHasMemory(choice?: Pick<RuntimeChoice, "model" | "thinking">): boolean {
+  return !!choice && (choice.model !== "" || choice.thinking !== "");
+}
+
+export function sessionHasRememberedChoice(session?: {
+  messages?: unknown[];
+  runtimeChoice?: RuntimeChoice;
+  runtimeChoices?: RuntimeDefaults;
+  runtimeAgent?: AgentKind;
+}): boolean {
+  if (!session) return false;
+  if (choiceHasMemory(session.runtimeChoice)) return true;
+  if (session.runtimeChoices && AGENT_ORDER.some(agent => choiceHasMemory(session.runtimeChoices?.[agent]))) return true;
+  return (session.messages?.length ?? 0) > 0 && !!(session.runtimeChoice || session.runtimeAgent);
+}
+
+/** Keep the latest selector in sync with per-engine session memory. */
+export function syncScopeChoice(scope: RuntimeScope | undefined, choice?: RuntimeChoice): void {
+  if (!scope) return;
+  const current = choice ?? scope.runtimeChoice;
+  if (!current) return;
+  const previous = scope.runtimeChoices?.[current.agent];
+  // A blank empty selector must not wipe a real remembered pick during restore/migration.
+  if (!choiceHasMemory(current) && choiceHasMemory(previous)) return;
+  (scope.runtimeChoices ??= {})[current.agent] = { model: current.model, thinking: current.thinking };
+}
 
 export class RuntimeSelection extends Observable {
   private localChoices: RuntimeDefaults = {};
   useScope(scope: RuntimeScope | undefined): void {
     this.localChoices = scope ? scope.runtimeChoices ??= {} : {};
+    syncScopeChoice(scope);
   }
   /** Carry picks made before the first send into the newly created conversation. */
   get choices(): RuntimeDefaults { return { ...this.localChoices }; }
@@ -34,6 +62,7 @@ export class RuntimeSelection extends Observable {
   private parent?: RuntimeSelection;
   /** When false (forks), agent switches do not write shared settings defaults. */
   private readonly persistDefaults: boolean;
+  private readonly persistUser?: (choice: RuntimeChoice) => void;
   constructor(
     private readonly loaders: Partial<Record<AgentKind, CatalogLoader>>,
     choice: RuntimeChoice,
@@ -42,6 +71,7 @@ export class RuntimeSelection extends Observable {
     options?: {
       enabled?: AgentKind[];
       persistDefaults?: boolean;
+      persistUser?: (choice: RuntimeChoice) => void;
       parent?: RuntimeSelection;
       catalogs?: Map<AgentKind, RuntimeCatalogSnapshot>;
       loading?: Set<AgentKind>;
@@ -50,6 +80,7 @@ export class RuntimeSelection extends Observable {
   ) {
     super();
     this.persistDefaults = options?.persistDefaults !== false;
+    this.persistUser = options?.persistUser;
     this.parent = options?.parent;
     this.loading = options?.loading ?? new Set();
     this.catalogs = options?.catalogs ?? new Map();
@@ -84,6 +115,7 @@ export class RuntimeSelection extends Observable {
     return new RuntimeSelection(this.loaders, choice, save, this.defaults, {
       enabled: root.agents,
       persistDefaults: false,
+      persistUser: root.persistUser,
       parent: root,
       catalogs: root.catalogs,
       loading: root.loading,
@@ -98,10 +130,8 @@ export class RuntimeSelection extends Observable {
     if (agent === this.choice.agent) return this.value;
     const remembered = this.localChoices[agent];
     if (remembered) return { agent, ...remembered };
-    const source = this.root();
-    return agent === source.choice.agent
-      ? source.value
-      : { agent, model: "", thinking: "", ...source.defaults[agent] };
+    const rememberedDefault = this.root().defaults[agent];
+    return { agent, model: rememberedDefault?.model ?? "", thinking: rememberedDefault?.thinking ?? "" };
   }
   catalog(agent = this.choice.agent): RuntimeCatalogSnapshot {
     return this.catalogs.get(agent) ?? (agent === "pi" ? EMPTY_PI_CATALOG : EMPTY);
@@ -142,9 +172,29 @@ export class RuntimeSelection extends Observable {
     if ((switching || change.model !== undefined) && this.catalogs.has(this.choice.agent) && !this.efforts().includes(this.choice.thinking)) {
       this.choice.thinking = "";
     }
+    choices[this.choice.agent] = { model: this.choice.model, thinking: this.choice.thinking };
     this.save(this.value);
     this.publish();
     if (switching && !this.catalogs.has(this.choice.agent)) void this.load();
+  }
+  /** Apply a stored/session choice without writing the current scope or persisting. */
+  restore(choice: RuntimeChoice): void {
+    if (!this.agents.includes(choice.agent)) return;
+    this.choice = { agent: choice.agent, model: choice.model, thinking: choice.thinking };
+    this.publish();
+    if (!this.catalogs.has(this.choice.agent)) void this.load();
+  }
+  /** Keep root memory aligned with saved harness defaults without treating it as a user pick. */
+  adopt(choice: RuntimeChoice): void {
+    const root = this.root();
+    root.defaults[choice.agent] = { model: choice.model, thinking: choice.thinking };
+    root.choice = { agent: choice.agent, model: choice.model, thinking: choice.thinking };
+    root.publish();
+  }
+  /** User-driven picker change. Programmatic restore/fallback still uses select(). */
+  pick(change: Partial<RuntimeChoice>): void {
+    this.select(change);
+    this.root().persistUser?.(this.value);
   }
   /** Update engine defaults without changing the active choice (settings page). */
   setDefault(agent: AgentKind, patch: Partial<Pick<RuntimeChoice, "model" | "thinking">>): void {
@@ -175,7 +225,7 @@ export class RuntimeSelection extends Observable {
       const model = catalog.models.find(item => item.id === this.choice.model);
       const supported = this.choice.model ? model?.efforts : catalog.defaultEfforts;
       if (agent === this.choice.agent && supported && this.choice.thinking && !supported.includes(this.choice.thinking)) {
-        this.select({ thinking: "" });
+        this.restore({ ...this.choice, thinking: "" });
       }
     } finally {
       if (this.requests.get(agent) === token) {
