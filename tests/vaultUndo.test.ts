@@ -83,6 +83,29 @@ it("safely undoes verified modifications and creations in one click, without rev
   expect(docs.has("new.md")).toBe(false);
   expect(store.get(chat.session!.id)?.messages[1]?.fileUndo?.every(item => item.reverted)).toBe(true);
 });
+it.each([true, false])("records only verified Markdown writes and keeps prompts local (attached: %s)", async attached => {
+  const { docs, access } = vault();
+  const record = vi.fn();
+  const chat = new VaultChat(
+    { list: async () => [], get: async () => undefined, save: async () => {}, delete: async () => [] },
+    async (_request, observer) => {
+      for (const target of ["note.md", "person.md", "new.MD", "image.png", "mismatch.md"]) {
+        observer.event({ type: "file-change", target, mutation: { content: "verified" } });
+        docs.set(target, target === "mismatch.md" ? "other" : "verified");
+      }
+      docs.set("watcher.md", "written elsewhere");
+      chat.fileChanged({ path: "watcher.md", kind: "create" });
+    }, async () => {}, vi.fn(), access, undefined, record
+  );
+  chat.send("private question", [], attached ? { path: "note.md", title: "note" } : undefined);
+  await vi.waitFor(() => expect(chat.active).toBeUndefined());
+  const shared = { engine: "pi", after: "verified", prompt: "", source: "chat" };
+  expect(record.mock.calls.map(([edit]) => edit)).toEqual([
+    { ...shared, notePath: "note.md", before: "head\nold\ntail\n", prompt: attached ? "private question" : "" },
+    { ...shared, notePath: "person.md", before: "unchanged\n" },
+    { ...shared, notePath: "new.MD", before: "" }
+  ]);
+});
 it("only records confirmed Pi effects, never unsigned or mismatched mutations", async () => {
   const { docs, access } = vault();
   const effects = new VaultTurnEdits(await access.snapshot(), access);
@@ -145,6 +168,7 @@ describe("staged history restore write-back safety", () => {
   it("applies a successful restore once and skips duplicate fileUndo history", async () => {
     const { docs, access } = vault();
     const baseline = docs.get("note.md")!;
+    docs.set("other.md", baseline);
     const restored = "head\nrestored\ntail\n";
     const binding = await stagedBinding(baseline, restored);
     const edits: Array<{ source?: string; before: string; after: string }> = [];
@@ -158,6 +182,9 @@ describe("staged history restore write-back safety", () => {
           mutation: { content: restored }
         });
         observer.event({ type: "tool-end", id: "w", failed: false, summary: "done" });
+        // Identical bytes on a different note are a separate verified edit.
+        observer.event({ type: "file-change", target: "other.md", mutation: { content: restored } });
+        docs.set("other.md", restored);
         observer.session("s1");
       },
       async () => {}, vi.fn(), access,
@@ -167,8 +194,14 @@ describe("staged history restore write-back safety", () => {
     chat.send("restore version", [], { path: "note.md", title: "note" });
     await vi.waitFor(() => expect(chat.active).toBeUndefined());
     expect(docs.get("note.md")).toBe(restored);
-    expect(edits).toEqual([{ source: "restore", before: baseline, after: restored }]);
+    expect(edits).toEqual([
+      { source: "restore", before: baseline, after: restored },
+      { source: "chat", before: baseline, after: restored }
+    ]);
     expect(chat.session!.messages[1]?.status).toBe("done");
-    expect(chat.session!.messages[1]?.fileUndo).toEqual([{ path: "note.md", before: baseline, after: restored }]);
+    expect(chat.session!.messages[1]?.fileUndo).toEqual([
+      { path: "note.md", before: baseline, after: restored },
+      { path: "other.md", before: baseline, after: restored }
+    ]);
   });
 });

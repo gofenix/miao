@@ -325,14 +325,15 @@ export class VaultChat extends Observable {
       for (const item of fileUndo ?? []) changes.set(item.path, { path: item.path, kind: item.before === null ? "create" : "modify" });
       Object.assign(reply, { text: result.text, segments: result.segments, status: active.abort.signal.aborted ? "stopped" : result.status, error: result.error,
         durationMs: Date.now() - reply.at, changes: [...changes.values()], fileUndo });
-      if (item.note && this.onNoteEdit) {
+      if (this.onNoteEdit) {
         for (const edit of fileUndo ?? []) {
-          if (edit.path !== item.note.path || edit.before == null || edit.before === edit.after) continue;
+          if (!/\.md$/i.test(edit.path)) continue;
+          const attached = edit.path === item.note?.path;
           // Same restore already recorded via onNoteEdit(source: restore) — do not double-count.
-          if (restoreApplied && edit.before === restoreApplied.before && edit.after === restoreApplied.after) continue;
+          if (attached && restoreApplied && edit.before === restoreApplied.before && edit.after === restoreApplied.after) continue;
           this.onNoteEdit({
-            notePath: edit.path, engine: reply.agent, prompt: item.text,
-            before: edit.before, after: edit.after, source: "chat"
+            notePath: edit.path, engine: reply.agent, prompt: attached ? item.text : "",
+            before: edit.before ?? "", after: edit.after, source: "chat"
           });
         }
       }
