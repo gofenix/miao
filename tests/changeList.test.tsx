@@ -51,7 +51,7 @@ describe("ChangeList in ReplyBody", () => {
     expect(host.querySelectorAll(".miao-change-file")).toHaveLength(0);
     expect(host.querySelector("strong")).toBeNull();
     expect(host.textContent).not.toContain("文件变更 ·");
-    expect(host.querySelector(".miao-text-button")?.textContent).toBe("撤销");
+    expect(host.querySelector(".miao-change-undo")?.textContent).toBe("撤销 1 个文件");
   });
 
   it("expands and collapses without touching undo, and keeps open across redraws", () => {
@@ -70,7 +70,7 @@ describe("ChangeList in ReplyBody", () => {
     expect(host.querySelector(".miao-change-file")?.getAttribute("title")).toBe("README.md");
     expect(undo).not.toHaveBeenCalled();
 
-    act(() => { (host.querySelector(".miao-text-button") as HTMLButtonElement).click(); });
+    act(() => { (host.querySelector(".miao-change-undo") as HTMLButtonElement).click(); });
     expect(undo).toHaveBeenCalledTimes(1);
     expect(host.querySelector(".miao-change-toggle")?.getAttribute("aria-expanded")).toBe("true");
 
@@ -96,9 +96,36 @@ describe("ChangeList in ReplyBody", () => {
     const row = host.querySelector(".miao-change-file") as HTMLButtonElement;
     expect(row.querySelector("span")?.textContent).toBe("唯一.md");
     expect(row.title).toBe("草稿/唯一.md");
-    expect(host.querySelector(".miao-text-button")?.textContent).toBe("撤销");
+    expect(host.querySelector(".miao-change-undo")?.textContent).toBe("撤销");
     row.click();
     expect(openFile).toHaveBeenCalledWith("草稿/唯一.md");
+  });
+
+  it("cycles verified locations without changing the file link or including unverified rows", () => {
+    const edit = { path: "a.md", before: "a\nkeep\nb", after: "A\nkeep\nB" };
+    const openFile = vi.fn();
+    const host = mount({
+      id: "jump", role: "assistant", text: "", at: 1,
+      changes: ["a.md", "b.md", "watcher.md"].map(path => ({ path, kind: "modify" })),
+      fileUndo: [edit, { ...edit, path: "b.md", reverted: true }]
+    }, { openFile, undo: vi.fn() });
+    expect(host.querySelector(".miao-change-undo")?.textContent).toBe("已撤销 1/2 · 重试");
+    act(() => { host.querySelector<HTMLButtonElement>(".miao-change-toggle")!.click(); });
+    expect(host.querySelectorAll(".miao-change-jump")).toHaveLength(1);
+    const jump = host.querySelector<HTMLButtonElement>(".miao-change-jump")!;
+    expect(jump.textContent).toBe("查看 2 处");
+    for (const index of [0, 1, 0]) {
+      act(() => { jump.click(); });
+      expect(openFile).toHaveBeenLastCalledWith(edit.path, edit, index);
+      expect(jump.textContent).toBe(`${index + 1}/2 处`);
+    }
+  });
+
+  it("does not fabricate locations or undo for legacy watcher records", () => {
+    const host = mount({ id: "watch", role: "assistant", text: "", at: 1,
+      changes: files("watcher.md") }, { openFile: vi.fn(), undo: vi.fn() });
+    expect(host.querySelector(".miao-change-file")).toBeTruthy();
+    expect(host.querySelector(".miao-change-jump, .miao-change-undo")).toBeNull();
   });
 
   it("keeps delete rows disabled and disambiguates colliding names when open", () => {

@@ -146,11 +146,12 @@ export async function bindConversation(
   try {
     const conversation = path.join(root, "conversation.json");
     const mcpConfigFile = path.join(root, "mcp.json");
-    const rows = messages.map(({ role, agent, text, status, editRecord, changes }, index) => ({
+    // Preserve the original handoff indices. Paging counts visible text chunks only.
+    const rows = messages.flatMap(({ personal, role, agent, text, status, editRecord, changes }, index) => personal ? [] : [{
       index, role, agent, text, status,
       edit: editRecord && { status: editRecord.status, reverted: editRecord.reverted },
       changes: changes?.map(({ kind, path, oldPath }) => ({ kind, path, oldPath }))
-    }));
+    }]);
     server.args.push("--conversation", conversation);
     await writeFile(conversation, JSON.stringify(rows));
     await writeFile(mcpConfigFile, JSON.stringify(config));

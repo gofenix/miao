@@ -8,6 +8,7 @@ export interface VaultUndoAccess extends Pick<NoteAccess, "update"> {
   // A key omitted from files means it did not exist. A key with undefined was not captured.
   snapshot(): Promise<Map<string, string | undefined>>;
   disk(path: string): Promise<string | null>;
+  readForUndo?(path: string): Promise<string | null>;
   resolveTarget(path: string): string | undefined;
   removeCreated(path: string, expected: string): Promise<void>;
 }
@@ -65,12 +66,30 @@ export class VaultTurnEdits {
     return edits.filter((edit): edit is FileUndo => !!edit);
   }
 }
+
+export function verifiedEdit(edit: FileUndo): boolean {
+  return !!edit?.path && typeof edit.after === "string" && (edit.before === null || typeof edit.before === "string") && edit.before !== edit.after;
+}
+
+function undoText(edit: FileUndo, current: string): string {
+  if (edit.before === null) throw new Error("不能将新建文件作为修改撤销。");
+  if (current === edit.after) return edit.before;
+  const merge = threeWayMerge(edit.after, current, edit.before);
+  if (merge.kind === "conflict") throw new Error("文件内容此后已被修改，未撤销。");
+  return merge.text;
+}
+
+export async function preflightVaultEdit(access: VaultUndoAccess, edit: FileUndo): Promise<void> {
+  const current = await (access.readForUndo?.(edit.path) ?? access.disk(edit.path));
+  if (edit.before === null) {
+    if (current !== null && current !== edit.after) throw new Error("新建文件此后已被修改。");
+  } else {
+    if (current === null) throw new Error("找不到原文件。");
+    undoText(edit, current);
+  }
+}
+
 export async function undoVaultEdit(access: VaultUndoAccess, edit: FileUndo): Promise<void> {
   if (edit.before === null) { await access.removeCreated(edit.path, edit.after); return; }
-  const before = edit.before;
-  await access.update(edit.path, current => {
-    const merge = threeWayMerge(edit.after, current, before);
-    if (merge.kind === "conflict") throw new Error("文件内容此后已被修改，未撤销。");
-    return merge.text;
-  });
+  await access.update(edit.path, current => undoText(edit, current));
 }

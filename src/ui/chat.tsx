@@ -9,13 +9,13 @@ import { AgentIcon } from "./agentIcon";
 import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
-import { CopyMessage, Elapsed, ReplyBody, followBottom, trackScroll, preserveReadingPosition } from "./reply";
+import { type OpenFile, CopyMessage, Elapsed, ReplyBody, followBottom, trackScroll, preserveReadingPosition } from "./reply";
 import { Draft, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
 
 export type ChatProps = {
   chat: VaultChat; shape: Shape; setShape: (shape: Shape) => void; currentNote: () => NoteContext | undefined;
   currentNoteView?: () => MarkdownView | undefined;
-  openFile: (path: string) => void; draft: Draft; actions: UIActions; runtime: RuntimeSelection;
+  openFile: OpenFile; draft: Draft; actions: UIActions; runtime: RuntimeSelection;
   onNewChat?: () => void;
   drag?: (event: JSX.TargetedPointerEvent<HTMLElement>) => void;
 };

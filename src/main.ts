@@ -5,6 +5,7 @@ import {
 } from "obsidian";
 import { commentEditorExtension, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
+import { editLocationFlash, flashEditLine } from "./editor/editLocationFlash";
 import { appliedEditExtension, revealSlash, slashGroups } from "./editor/appliedEditExtension";
 import { focusInlineCompose, inlineAiEditorExtension } from "./editor/inlineAiExtension";
 import { presenceEditorExtension } from "./editor/presenceExtension";
@@ -13,6 +14,7 @@ import { createAuthorExtension } from "./editor/authorExtension";
 import { attachReadingAuthors } from "./editor/authorReading";
 import { Authorship } from "./core/authorship";
 import { AppliedEditBoard, changedRanges } from "./core/appliedEdits";
+import { editLocations } from "./core/editLocations";
 import { Comments } from "./core/comments";
 import { firstAsk } from "./core/handoff";
 import { InlineAgent } from "./core/inlineAgent";
@@ -34,7 +36,7 @@ import type { AgentLocation } from "./core/agentLocation";
 import { renameMarkdownTitle, updateMarkdownNote } from "./editor/noteWrite";
 import type { VaultUndoAccess } from "./core/vaultUndo";
 import { makeAnchor } from "./core/anchorEngine";
-import { errorText, type FileChange, type NoteContext, type Range, type Shape } from "./core/types";
+import { errorText, type FileChange, type FileUndo, type NoteContext, type Range, type Shape } from "./core/types";
 import { ClaudeAdapter, claudeCatalog } from "./runtime/claudeAdapter";
 import { CodexAdapter } from "./runtime/codexAdapter";
 import { PiAdapter } from "./runtime/piAdapter";
@@ -224,17 +226,19 @@ export default class MiaoObsidian extends Plugin {
       if (this.disposed) return;
       const edit = reply.editRecord;
       const conflict = edit?.status === "conflict";
-      if (edit?.status === "applied" && this.comments.path === path) {
-        this.showCommentEdit(id, reply.id);
-        return;
-      }
+      if (edit?.status === "applied" && this.comments.path === path) return;
       if (!conflict && document.hasFocus() && this.comments.path === path && this.comments.selected === id &&
           document.querySelector(`[data-miao-placement="${CSS.escape(id)}"][aria-hidden="false"] .is-selected`)) return;
       const status = conflict ? "正文修改有冲突" : reply.status === "error" ? "回复失败" : "已回复";
       new Notice(`${path.split("/").pop()} · 评论${status}`);
     }, (path, thread, reply) => {
       const edit = reply.editRecord;
-      if (!edit || !reply.agent) return;
+      if (this.disposed || !edit) return;
+      if (this.comments.path === path) {
+        try { this.showCommentEdit(thread.id, reply.id); }
+        catch (error) { console.warn("MiaoObsidian: cannot display comment edit", error); }
+      }
+      if (!reply.agent) return;
       const before = edit.beforeApply ?? edit.base;
       const ask = thread.messages[firstAsk(thread.messages, thread.messages.indexOf(reply))];
       void this.recordHistory(path, "comment", {
@@ -287,6 +291,7 @@ export default class MiaoObsidian extends Plugin {
     this.registerEditorExtension(this.authorEditors.extension);
     this.registerEditorExtension(commentEditorExtension({ ...this.commentBridge, path: editorPath }));
     this.registerEditorExtension(presenceEditorExtension({ presence: this.presence, path: editorPath }));
+    this.registerEditorExtension(editLocationFlash);
     this.registerEditorExtension(appliedEditExtension({
       applied: this.applied, path: editorPath,
       menu: (event, items) => {
@@ -928,14 +933,12 @@ export default class MiaoObsidian extends Plugin {
       author,
       actions: {
         viewProcess: () => locate(true),
-        undo: canUndoEdit(edit) ? () => {
-          this.applied.remove(appliedId);
-          return this.comments.resolveEdit(id, messageId, "undo").catch(this.report);
+        undo: canUndoEdit(edit) ? async () => {
+          try { await this.comments.resolveEdit(id, messageId, "undo"); }
+          catch (error) { this.report(error); }
+          finally { if (edit.reverted) this.applied.remove(appliedId); }
         } : undefined,
-        continueAdjust: () => {
-          this.applied.remove(appliedId);
-          locate(false);
-        }
+        continueAdjust: () => locate(false)
       }
     });
     this.announceOffscreenDone({
@@ -1031,13 +1034,7 @@ export default class MiaoObsidian extends Plugin {
     } finally { this.titleMoves.delete(file); }
   }
   private findEditor(path: string): Editor | undefined {
-    const workspace = this.app.workspace;
-    const current = workspace.getActiveViewOfType(MarkdownView) ?? workspace.getMostRecentLeaf()?.view;
-    if (current instanceof MarkdownView && current.file?.path === path && current.getMode() === "source") return current.editor;
-    for (const leaf of workspace.getLeavesOfType("markdown")) {
-      const view = leaf.view;
-      if (view instanceof MarkdownView && view.file?.path === path && view.getMode() === "source") return view.editor;
-    }
+    return this.findMarkdownView(path)?.editor;
   }
   private async readNote(path: string): Promise<string> {
     // Prefer the open source editor so merges see live typing, never a stale disk snapshot.
@@ -1052,12 +1049,11 @@ export default class MiaoObsidian extends Plugin {
    * Saves the open editor once, then confirms both editor and disk still match
    * `expected`. Never copies disk→editor (that would wipe concurrent typing).
    */
-  private async confirmNotePersisted(path: string, expected: string): Promise<boolean> {
-    const editor = this.findEditor(path);
-    if (editor) {
-      if (editor.getValue() !== expected) return false;
-      const view = this.findMarkdownView(path);
-      if (view && typeof view.save === "function") {
+  private async confirmNotePersisted(path: string, expected: string, view = this.findMarkdownView(path)): Promise<boolean> {
+    if (view) {
+      const editor = view.editor;
+      if (view.file?.path !== path || view.getMode() !== "source" || editor.getValue() !== expected) return false;
+      if (typeof view.save === "function") {
         try { await view.save(); } catch { return false; }
       }
       // User may have typed while save ran — do not treat that as a successful writeback.
@@ -1100,15 +1096,33 @@ export default class MiaoObsidian extends Plugin {
       if (!path.relative(root, joined) || path.relative(root, joined).startsWith(".." + path.sep) || relative.split("/").some(part => part.startsWith(".")) ||
         (await realpath(joined)) !== joined) throw new Error("无法撤销此文件的修改（不支持符号链接或隐藏文件）。");
     };
+    const disk = async (name: string) => {
+      if (!await this.adapter.exists(name)) return null;
+      await safe(name);
+      return this.adapter.read(name);
+    };
+    const checkEditors = (name: string, text: string | null) => {
+      for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
+        if (view instanceof MarkdownView && view.file?.path === name && view.getMode() === "source" && view.editor.getValue() !== text)
+          throw new Error("编辑器内容与磁盘文件尚未同步，请先保存后再试。");
+      }
+    };
     return {
       update: async (name, transform) => {
         await safe(name);
         await noteGate.run(name, async () => {
-          const disk = await this.adapter.read(name);
+          const original = await this.adapter.read(name);
+          let written: { view: MarkdownView; text: string } | undefined;
           await this.updateNote(name, current => {
-            if (this.findEditor(name) && current !== disk) throw new Error("编辑器内容与磁盘文件尚未同步，请先保存后再试。");
-            return transform(current);
+            // Capture the source view before the editor transaction can switch focus.
+            const view = this.findMarkdownView(name);
+            if (view) checkEditors(name, original);
+            const text = transform(current);
+            if (view && text !== current) written = { view, text };
+            return text;
           });
+          if (written && !await this.confirmNotePersisted(name, written.text, written.view))
+            throw new Error("编辑器已更新，但未能确认保存。请检查笔记内容。");
         });
       },
       resolveTarget: value => {
@@ -1151,10 +1165,13 @@ export default class MiaoObsidian extends Plugin {
         }
         return baseline;
       },
-      disk: async name => {
-        if (!await this.adapter.exists(name)) return null;
-        await safe(name);
-        return this.adapter.read(name);
+      disk,
+      readForUndo: async name => {
+        const text = await disk(name);
+        const file = this.app.vault.getAbstractFileByPath(name);
+        if (text !== null && (!(file instanceof TFile) || file.path !== name)) throw new Error("笔记仍在索引中，请稍后重试。");
+        checkEditors(name, text);
+        return text;
       },
       removeCreated: async (name, expected) => {
         const file = this.app.vault.getAbstractFileByPath(name);
@@ -1163,9 +1180,10 @@ export default class MiaoObsidian extends Plugin {
           return;
         }
         await safe(name);
-        if (await this.app.vault.read(file) !== expected || (this.findEditor(name)?.getValue() ?? expected) !== expected || file.path !== name) {
+        if (await this.app.vault.read(file) !== expected || file.path !== name) {
           throw new Error("该新建笔记此后已被修改，未移入回收站。");
         }
+        checkEditors(name, expected);
         if (typeof this.app.fileManager.trashFile === "function") {
           if (!await this.app.fileManager.trashFile(file)) throw new Error("未能将笔记移入回收站，请手动删除。");
         } else await this.app.vault.trash(file, false);
@@ -1182,10 +1200,47 @@ export default class MiaoObsidian extends Plugin {
     const view = workspace.getActiveViewOfType(MarkdownView) ?? workspace.getMostRecentLeaf()?.view;
     return view instanceof MarkdownView ? view : undefined;
   };
+  private fileJump = 0;
+  private openFile = (path: string, edit?: FileUndo, index = 0): void => {
+    void this.openEditLocation(path, edit, index).catch(this.report);
+  };
+
+  private async openEditLocation(path: string, edit?: FileUndo, index = 0): Promise<void> {
+    const jump = ++this.fileJump;
+    const { workspace, vault } = this.app;
+    const file = vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile) || file.path !== path || (edit && edit.path !== path))
+      throw new Error("找不到原文件，它可能已被移动或删除。");
+    const recent = workspace.getMostRecentLeaf();
+    const matches = (leaf: typeof recent) => leaf?.view instanceof MarkdownView && leaf.view.file === file;
+    const existing = matches(recent) ? recent : workspace.getLeavesOfType("markdown").find(matches);
+    const leaf = existing ?? workspace.getLeaf(edit ? "tab" : false);
+    if (existing) await workspace.revealLeaf(leaf);
+    else await leaf.openFile(file);
+    if (!edit || this.disposed || jump !== this.fileJump) return;
+    const view = leaf.view;
+    if (!(view instanceof MarkdownView) || view.file !== file || file.path !== path) return;
+    const source = view.getMode() === "source";
+    const text = source ? view.editor.getValue() : await vault.read(file);
+    if (this.disposed || jump !== this.fileJump || leaf.view !== view || view.file !== file || file.path !== path ||
+        source !== (view.getMode() === "source")) return;
+    const matchesText = text === edit.after || text.replace(/\r\n/g, "\n") === edit.after.replace(/\r\n/g, "\n");
+    const target = !edit.reverted && matchesText && editLocations(edit.before, edit.after)[index];
+    if (!target) throw new Error("正文已变化，无法准确定位这次修改。");
+    const prefix = edit.after.slice(0, target.from);
+    const line = prefix.split("\n").length - 1;
+    if (source) {
+      const from = { line, ch: prefix.length - prefix.lastIndexOf("\n") - 1 };
+      view.editor.scrollIntoView({ from, to: from }, true);
+      const cm = (view.editor as { cm?: import("@codemirror/view").EditorView }).cm;
+      if (cm && line < cm.state.doc.lines) flashEditLine(cm, line);
+    } else view.setEphemeralState({ line });
+  }
+
   private chatProps = (): ChatProps => ({
     chat: this.chat, shape: this.shape, setShape: shape => void this.setShape(shape).catch(this.report),
     draft: this.dockerDraft, currentNote: this.noteContext, currentNoteView: this.currentNoteView, actions: this.actions,
-    openFile: path => void this.app.workspace.openLinkText(path, "", false).catch(this.report),
+    openFile: this.openFile,
     runtime: this.chatRuntime,
     onNewChat: () => {
       const next = this.entryChoice("chat");
@@ -1203,7 +1258,8 @@ export default class MiaoObsidian extends Plugin {
     runtime: this.commentRuntime,
     sendToAgent: this.preferences.entryAgents.comment !== "personal",
     remove: async id => { await this.comments.remove(id); this.dropCommentDraft(id); },
-    reveal: this.revealComment,
+    reveal: this.revealComment, openFile: this.openFile,
+    onReverted: (id, messageId) => this.applied.remove(`comment:${id}:${messageId}`),
     quoteChat: text => {
       this.dockerDraft.quote(text);
       void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);

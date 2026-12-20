@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { documentAnchor } from "../src/core/anchorEngine";
+import { Comments } from "../src/core/comments";
+import { docAgentRunner } from "../src/core/docAgentRunner";
 import { message } from "../src/core/types";
 import { bindConversation, prepareHistoryBinding } from "../src/runtime/historyBinding";
 
@@ -114,4 +117,53 @@ it("provides Pi ACP the same paged search via the bound CLI without a path param
   expect(() => run(["--path", "another.json"])).toThrow();
   expect(() => run(["--limit", "21"])).toThrow();
   expect(() => run([], {})).toThrow("未绑定当前对话历史");
+});
+
+it("keeps personal text and images out of the same thread's workspace and paged history across switches", async () => {
+  const personal = { name: "private.png", path: "attachments/private.png" };
+  const shared = { name: "shared.png", path: "attachments/shared.png" };
+  for (const file of [personal, shared]) await writeFile(path.join(root, file.name), file.name);
+  const turns: { files: string[]; context: string; handoff?: string; sessionId?: string; binding: Awaited<ReturnType<typeof bindConversation>> }[] = [];
+  const runner = docAgentRunner(async (cwd, request, observer) => {
+    const binding = await bindConversation(request, request.history ?? [], cli, extension);
+    cleanup.push(binding);
+    turns.push({ files: await readdir(cwd), context: await readFile(path.join(cwd, "context.json"), "utf8"),
+      handoff: request.handoff, sessionId: request.sessionId, binding });
+    observer.session(request.runtime!.agent);
+    observer.event({ type: "text", delta: "reply " + request.prompt });
+  }, file => path.join(root, path.basename(file)));
+  const comments = new Comments({
+    get: async () => ({ id: "n", threads: [] }), save: async () => {}, rename: vi.fn(), delete: vi.fn()
+  }, { read: async () => "body", readTitle: async () => "note", update: vi.fn(), renameTitle: vi.fn() },
+  runner, vi.fn(), vi.fn());
+  const pi = { agent: "pi" as const, model: "", thinking: "" };
+  try {
+    await comments.open("note.md");
+    comments.startDraft(documentAnchor());
+    await comments.send("private annotation", [personal]);
+    const thread = comments.threads[0]!;
+    await comments.send("first", [shared], thread.id, pi);
+    await comments.send("private again", [], thread.id);
+    await comments.send("second", [], thread.id, { ...pi, agent: "codex" });
+    await comments.send("third", [], thread.id, pi);
+    expect(turns).toHaveLength(3);
+    expect(thread.messages[0]).toMatchObject({ personal: true, attachments: [personal] });
+    for (const turn of turns) {
+      expect(turn.files).toContain(shared.name);
+      expect(turn.files).not.toContain(personal.name);
+      expect(turn.context + turn.handoff + await readFile(turn.binding.env.MIAO_CONVERSATION, "utf8")).not.toContain("private");
+    }
+    const last = turns[2]!;
+    expect(last.sessionId).toBe("pi");
+    expect(JSON.parse(last.handoff!).messages).toMatchObject([{ index: 4, text: "second" }, { index: 5, text: "reply second" }]);
+    const { args } = await server(last.binding.mcpConfigFile);
+    const [, newest, earlier, search] = ask(args, page({ limit: 2 }), page({ offset: 2 }), page({ query: "private" }));
+    expect(JSON.parse(newest.result.content[0].text)).toMatchObject({
+      messages: [{ index: 5, text: "reply second" }, { index: 4, text: "second" }], nextOffset: 2
+    });
+    expect(JSON.parse(earlier.result.content[0].text)).toMatchObject({
+      messages: [{ index: 2, text: "reply first" }, { index: 1, text: "first" }], nextOffset: null
+    });
+    expect(JSON.parse(search.result.content[0].text).messages).toEqual([]);
+  } finally { comments.dispose(); }
 });

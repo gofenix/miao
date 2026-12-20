@@ -1,9 +1,13 @@
 import { memo } from "preact/compat";
 import { elapsedText, toolSummary } from "./toolSummary";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { FileChange, FileUndo, LiveChatSegment, Message, ToolStep } from "../core/types";
 import { Icon, type UIActions } from "./shared";
+import { verifiedEdit } from "../core/vaultUndo";
+import { editLocations } from "../core/editLocations";
+
+export type OpenFile = (path: string, edit?: FileUndo, index?: number) => void;
 
 const CHANGE_KIND = { create: "新增", modify: "修改", rename: "重命名", delete: "删除" } as const;
 
@@ -200,29 +204,46 @@ export const WorkProcess = memo(function WorkProcess({ segments, count, finished
   </div>;
 });
 
-function ChangeUndo({ reversible, undo, undoDisabled }: {
+function ChangeUndo({ reversible, undo, undoDisabled, multi }: {
+  multi?: boolean;
   reversible: FileUndo[]; undo?: () => void; undoDisabled?: boolean;
 }) {
   if (!reversible.length) return null;
-  if (reversible.every(item => item.reverted)) return <small>已撤销可回退的变更</small>;
-  return <button class="miao-text-button" type="button" title="仅撤销可安全核验的 Agent 文件修改"
-    disabled={undoDisabled || !undo} onClick={undo}>撤销</button>;
+  const pending = reversible.filter(item => !item.reverted);
+  if (!pending.length) return <small>已撤销 {reversible.length} 个文件</small>;
+  const partial = pending.length < reversible.length;
+  const label = partial ? `已撤销 ${reversible.length - pending.length}/${reversible.length} · 重试`
+    : multi ? `撤销 ${pending.length} 个文件` : "撤销";
+  return <button class="miao-text-button miao-change-undo" type="button"
+    title={["仅撤销以下可核验的文件", ...pending.map(item => item.path)].join("\n")}
+    disabled={undoDisabled || !undo} onClick={undo}>{label}</button>;
 }
 
 function ChangeFileButton({ file, label, edit, openFile }: {
-  file: FileChange; label: string; edit?: FileUndo; openFile?: (path: string) => void;
+  file: FileChange; label: string; edit?: FileUndo; openFile?: OpenFile;
 }) {
-  return <button class="miao-change-file" type="button"
-    title={file.oldPath ? file.oldPath + " → " + file.path : file.path}
-    disabled={file.kind === "delete" || (edit?.before === null && !!edit.reverted) || !openFile}
-    onClick={() => openFile?.(file.path)}>
-    <Icon name="file" size={13} /><span>{label}</span>
-    <small>{edit?.reverted ? "已撤销" : CHANGE_KIND[file.kind]}</small>
-  </button>;
+  const [index, setIndex] = useState(-1);
+  const count = useMemo(() => edit && !edit.reverted && file.kind !== "delete" && openFile
+    ? editLocations(edit.before, edit.after).length : 0, [edit, edit?.reverted, file.kind, !!openFile]);
+  const next = (index + 1) % (count || 1);
+  return <div class="miao-change-row">
+    <button class="miao-change-file" type="button"
+      title={file.oldPath ? file.oldPath + " → " + file.path : file.path}
+      disabled={file.kind === "delete" || (edit?.before === null && !!edit.reverted) || !openFile}
+      onClick={() => openFile?.(file.path)}>
+      <Icon name="file" size={13} /><span>{label}</span>
+      <small>{edit?.reverted ? "已撤销" : CHANGE_KIND[file.kind]}</small>
+    </button>
+    {edit && count > 0 && <button type="button" class="miao-text-button miao-change-jump"
+      title={`${file.path} · 查看第 ${next + 1}/${count} 处修改`}
+      onClick={() => { setIndex(next); openFile?.(file.path, edit, next); }}>
+      {index < 0 ? `查看 ${count} 处` : `${index + 1}/${count} 处`}
+    </button>}
+  </div>;
 }
 
 const ChangeList = memo(function ChangeList({ changes, reversible, openFile, undo, undoDisabled }: {
-  changes: FileChange[]; reversible: FileUndo[]; openFile?: (path: string) => void; undo?: () => void; undoDisabled?: boolean;
+  changes: FileChange[]; reversible: FileUndo[]; openFile?: OpenFile; undo?: () => void; undoDisabled?: boolean;
 }) {
   // Per-message expand state: survives streaming / parent redraws without remounting this node.
   const [open, setOpen] = useState(false);
@@ -246,7 +267,7 @@ const ChangeList = memo(function ChangeList({ changes, reversible, openFile, und
         title={open ? "收起文件列表" : "展开文件列表"} onClick={() => setOpen(value => !value)}>
         <Icon name="chevron" size={12} /><span>{changes.length} 个文件有改动</span>
       </button>
-      <ChangeUndo reversible={reversible} undo={undo} undoDisabled={undoDisabled} />
+      <ChangeUndo multi reversible={reversible} undo={undo} undoDisabled={undoDisabled} />
     </div>
     {showFiles && changes.map((file, index) =>
       <ChangeFileButton key={file.path} file={file} label={labels![index]!} edit={edits?.get(file.path)} openFile={openFile} />)}
@@ -254,10 +275,10 @@ const ChangeList = memo(function ChangeList({ changes, reversible, openFile, und
 });
 
 export function ReplyBody({ message, source, actions, streaming = false, openFile, undo, undoDisabled }: {
-  message: Message; source: string; actions: UIActions; streaming?: boolean; openFile?: (path: string) => void; undo?: () => void; undoDisabled?: boolean;
+  message: Message; source: string; actions: UIActions; streaming?: boolean; openFile?: OpenFile; undo?: () => void; undoDisabled?: boolean;
 }) {
   const segments = message.segments ?? [];
-  const reversible = message.fileUndo ?? [];
+  const reversible = message.fileUndo?.filter(verifiedEdit) ?? [];
   // A missing status also occurs on legacy transcripts. Only the active tail is mutable.
   const live = streaming && message.role === "assistant" && !message.status;
   const body = (text: string, tail = true) => {

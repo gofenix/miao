@@ -81,7 +81,7 @@ describe("cross-engine handoff at dispatch", () => {
     expect(requests[3]?.handoff).toBe(requests[2]?.handoff);
   });
 
-  it("keeps annotations tool-only and historical images in scratch on queued engine switches", async () => {
+  it("stages only shared images and messages on queued engine switches", async () => {
     const { execute, requests, contexts } = documents();
     const comments = new Comments({
       get: async () => undefined, save: async () => {}, rename: async () => {}, delete: async () => []
@@ -91,17 +91,22 @@ describe("cross-engine handoff at dispatch", () => {
     await comments.send("personal-note", [{ path: "note.png", name: "note.png" }]);
     expect(requests).toHaveLength(0);
     const id = comments.selected!;
-    const first = comments.send("origin", [], id, pi);
+    const first = comments.send("origin", [{ path: "shared.png", name: "shared.png" }], id, pi);
     await comments.send("other", [], id, codex, true);
     await first;
     await comments.removeMessage(id, comments.threads[0]!.messages[0]!.id);
     await comments.send("back", [], id, pi);
     await comments.send("repeat", [], id, pi);
     expectSwitches(requests);
-    expect(requests[1]?.history?.map(m => m.text)).toContain("personal-note");
+    // Session cursors use the original history before bindConversation filters private rows.
+    expect(JSON.parse(requests[1]!.handoff!).messages.map((row: { index: number }) => row.index)).toEqual([1, 2]);
     expect(requests[2]?.history?.map(m => m.text)).not.toContain("personal-note");
-    expect(contexts[1]).toContain("note.png");
-    expect(contexts[2]).not.toContain("note.png");
+    for (const context of contexts) {
+      expect(context).not.toContain("personal-note");
+      expect(context).not.toContain("note.png");
+      expect(context).toContain("shared.png");
+    }
+    expect(requests[0]?.images).toEqual(["shared.png"]);
     expect(requests[1]?.images).toEqual([]);
     expect(requests[1]?.handoff).not.toContain("personal-note");
   });

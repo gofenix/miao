@@ -1,6 +1,6 @@
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
-import { VaultTurnEdits, undoVaultEdit, type VaultUndoAccess } from "./vaultUndo";
+import { VaultTurnEdits, preflightVaultEdit, undoVaultEdit, verifiedEdit, type VaultUndoAccess } from "./vaultUndo";
 import type { RuntimeChoice, RuntimeDefaults } from "../runtime/runtimeSelection";
 import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
@@ -158,19 +158,26 @@ export class VaultChat extends Observable {
   async undoFiles(messageId: string): Promise<void> {
     const session = this.session, files = this.files;
     const reply = session?.messages.find(item => item.id === messageId);
-    if (!session || !files || !reply?.fileUndo?.some(item => !item.reverted) || this.active || this.undoing || this.closed || this.deleting.has(session.id)) return;
+    const pending = reply?.fileUndo?.filter(item => verifiedEdit(item) && !item.reverted);
+    if (!session || !files || !pending?.length || this.active || this.undoing || this.closed || this.deleting.has(session.id)) return;
     this.undoing = messageId;
     this.publish();
-    const failures: string[] = [];
     try {
-      for (const edit of reply.fileUndo) {
+      // Validate the entire batch first. The actual writes recheck under each note lock.
+      if (pending.length > 1) for (const edit of pending) {
+        if (this.closed) return;
+        try { await preflightVaultEdit(files, edit); }
+        catch (error) { throw new Error(`本次未撤销任何文件。${edit.path} · ${errorText(error)}`); }
+      }
+      for (const [index, edit] of pending.entries()) {
         if (this.closed) break;
-        if (edit.reverted) continue;
         try { await undoVaultEdit(files, edit); edit.reverted = true; }
-        catch (error) { failures.push(edit.path + " · " + errorText(error)); }
+        catch (error) {
+          if (index) await this.store.save(session);
+          throw new Error(`本次已撤销 ${index}/${pending.length} 个文件，剩余 ${pending.length - index} 个可重试。${edit.path} · ${errorText(error)}`);
+        }
       }
       await this.store.save(session);
-      if (failures.length) throw new Error(failures.join("\n"));
     } finally {
       this.undoing = undefined;
       this.publish();
@@ -363,7 +370,13 @@ export class VaultChat extends Observable {
           this.report(error);
         }
       }
-      const fileUndo = await tracked?.finish();
+      let fileUndo = await tracked?.finish();
+      if (restoreApplied && item.note && this.files && !fileUndo?.some(edit => edit.path === item.note?.path)) {
+        const path = item.note.path;
+        if (await this.files.disk(path).catch(() => null) === restoreApplied.after) {
+          (fileUndo ??= []).push({ path, ...restoreApplied });
+        }
+      }
       const changes = new Map(active.changes);
       for (const item of fileUndo ?? []) changes.set(item.path, { path: item.path, kind: item.before === null ? "create" : "modify" });
       Object.assign(reply, { text: result.text, segments: result.segments, status: active.abort.signal.aborted ? "stopped" : result.status, error: result.error,

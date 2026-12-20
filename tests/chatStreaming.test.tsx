@@ -44,7 +44,7 @@ it("redraws only the live reply over 36 frames and refreshes status, source and 
     const row = host.querySelector(".miao-message.assistant")!;
     expect(row.querySelector(".miao-message-label .miao-agent-icon")?.getAttribute("width")).toBe("16");
     expect(host.querySelector(".miao-message.user .miao-agent-icon")).toBeNull();
-    const undo = () => row.querySelector<HTMLButtonElement>(".miao-text-button");
+    const undo = () => row.querySelector<HTMLButtonElement>(".miao-change-undo");
     expect(undo()?.disabled).toBe(true);
     markdown.mockClear();
     renders = 0;
@@ -68,6 +68,7 @@ it("redraws only the live reply over 36 frames and refreshes status, source and 
     edit.reverted = true;
     act(publish);
     expect(row.textContent).toContain("已撤销");
+    expect(row.querySelector(".miao-change-jump")).toBeNull();
     old.sourcePath = "moved.md";
     act(publish);
     expect(row.textContent).toContain("reply 1 moved.md");

@@ -699,7 +699,7 @@ export class Comments extends Observable {
       if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
-        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).map(item => ({
+        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).filter(item => !item.personal).map(item => ({
           id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
         })) },
         request: {

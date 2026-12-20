@@ -258,7 +258,11 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
 .miao-change-head, .miao-change-single { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); }
 .miao-change-head small, .miao-change-single > small { flex: none; margin-inline-start: auto; font-size: 10px; }
 .miao-change-head > .miao-text-button, .miao-change-single > .miao-text-button { flex: none; margin-inline-start: auto; }
-.miao-change-single > .miao-change-file { flex: 1; min-width: 0; }
+.miao-change-row { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; }
+.miao-change-row > .miao-change-file { flex: 1; min-width: 0; }
+.miao-change-list .miao-change-row button.miao-change-jump {
+  flex: none; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 .miao-change-list button.miao-change-toggle {
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
   height: auto; min-height: 22px; padding: 0; border: 0; border-radius: 0;
@@ -649,10 +653,16 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .miao-comment-footer { padding: 0 6px 6px; }
 .miao-edit-card { position: relative; margin-top: 5px; padding: 1px 3px; border: 1px solid var(--miao-border); border-radius: 6px; font-size: 12px; color: var(--text-muted); }
 .miao-edit-card.conflict { border-color: color-mix(in srgb, var(--color-orange, #b8701c) 40%, var(--miao-border)); }
-.miao-edit-diff summary, .miao-edit-title { padding: 3px 34px 3px 3px; }
+.miao-edit-diff summary, .miao-edit-title {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0 4px; padding: 1px 3px; min-height: 23px; overflow-wrap: anywhere;
+}
+.miao-edit-diff summary::-webkit-details-marker { display: none; }
+.miao-edit-stat::before { content: "▸"; margin-inline-end: 5px; }
+.miao-edit-diff[open] .miao-edit-stat::before { content: "▾"; }
 .miao-edit-diff summary { cursor: pointer; }
 .miao-edit-diff summary:hover { color: var(--text-normal); }
-.miao-edit-card button.miao-edit-undo { position: absolute; top: 0; right: 3px; }
+.miao-edit-controls { display: inline-flex; flex-wrap: wrap; gap: 2px; align-items: center; margin-inline-start: auto; }
+.miao-edit-card .miao-edit-controls button.miao-text-button { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 .miao-plus { color: var(--color-green, #29835b); }
 .miao-minus { color: var(--color-red, #c74752); }
 .miao-conflict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px 0; }
@@ -1212,4 +1222,16 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 
 .miao-slash-receipt button.miao-slash-launcher.is-edge {
   width: 8px; min-width: 0; writing-mode: vertical-rl; line-height: 8px;
+}
+
+@keyframes miao-edit-location-flash {
+  from { background-color: var(--miao-location-color); }
+  to { background-color: transparent; }
+}
+.cm-editor .cm-line.miao-edit-location-flash {
+  --miao-location-color: var(--text-highlight-bg, var(--text-selection, color-mix(in srgb, var(--interactive-accent) 24%, transparent)));
+  animation: miao-edit-location-flash 1.5s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cm-editor .cm-line.miao-edit-location-flash { animation: none; background-color: var(--miao-location-color); }
 }

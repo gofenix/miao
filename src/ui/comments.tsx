@@ -2,8 +2,9 @@ import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { resolveAnchor } from "../core/anchorEngine";
 import { anchorHeading, canUndoEdit, commentPermalink, hasCommentConflict, type Comments } from "../core/comments";
+import { editLocations } from "../core/editLocations";
 import { noteTitle } from "../core/noteTitle";
-import type { Attachment, CommentEditRecord, CommentThread, Message } from "../core/types";
+import type { Attachment, CommentEditRecord, CommentThread, FileUndo, Message } from "../core/types";
 import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { AgentIcon } from "./agentIcon";
 import { useQuote } from "./quote";
@@ -16,6 +17,8 @@ export type CommentUI = { comments: Comments; actions: UIActions; runtime: Runti
   sendToAgent: boolean; remove: (id: string) => Promise<void>;
   quoteChat: (text: string) => void;
   reveal: (id: string) => void;
+  openFile?: (path: string, edit?: FileUndo, index?: number) => void;
+  onReverted?: (threadId: string, messageId: string) => void;
   draftFor: (key: string, initial?: string) => Draft };
 const labels = { anchored: "", updatedByAgent: "已更新", ambiguous: "原文有多处匹配", orphaned: "原文已删除" };
 const reactions = ["👍", "❤️", "😄", "🎉", "🤔"];
@@ -64,11 +67,16 @@ export async function reopenComment({ comments, reveal }: Pick<CommentUI, "comme
   else if (comments.selected === id) reveal(id);
 }
 
-function EditCard({ edit, resolve, busy, incomplete }: {
+function EditCard({ edit, resolve, busy, incomplete, path, openFile }: {
+  path?: string; openFile?: CommentUI["openFile"];
   incomplete: boolean;
   edit: CommentEditRecord; resolve: (action: "retry" | "overwrite" | "keep" | "undo") => Promise<void>; busy: boolean;
 }) {
   const [pending, setPending] = useState(false);
+  const [position, setPosition] = useState(-1);
+  const before = edit.beforeApply ?? edit.base;
+  const after = edit.status === "applied" && !edit.reverted ? edit.appliedText : undefined;
+  const count = useMemo(() => after == null ? 0 : editLocations(before, after).length, [before, after]);
   const run = async (action: Parameters<typeof resolve>[0]) => {
     if (pending || busy) return;
     setPending(true);
@@ -78,15 +86,30 @@ function EditCard({ edit, resolve, busy, incomplete }: {
   const status = edit.reverted ? "已撤销" : edit.status === "conflict" ? conflictLabel : edit.status === "kept" ? "已保留当前版本" : edit.autoMerged ? "已自动合并" : "已应用";
   const body = edit.addedLines > 0 || edit.removedLines > 0;
   const title = edit.title && <span>标题：{edit.title.before} → {edit.title.after}</span>;
+  const controls = canUndoEdit(edit) && <span class="miao-edit-controls" onClick={event => {
+    event.preventDefault();
+    event.stopPropagation();
+  }}>
+    {count > 0 && path && openFile && after != null &&
+      <button class="miao-text-button" type="button" aria-label="查看修改位置"
+        onClick={() => {
+          const index = (position + 1) % count;
+          setPosition(index);
+          openFile(path, { path, before, after }, index);
+        }}>{position < 0 ? "查看 " + count + " 处" : (position + 1) + "/" + count + " 处"}</button>}
+    <button class="miao-text-button miao-edit-undo" type="button" title="撤销本轮全部修改"
+      disabled={busy || pending} onClick={() => void run("undo")}>撤销</button>
+  </span>;
   return <div class={"miao-edit-card " + edit.status}>
     {body || !title ? <details class="miao-edit-diff">
-      <summary>{title && <>{title} · </>}<span class="miao-plus">+{edit.addedLines}</span> <span class="miao-minus">−{edit.removedLines}</span> · {status}</summary>
+      <summary>
+        <span class="miao-edit-stat">{title && <>{title} · </>}<span class="miao-plus">+{edit.addedLines}</span> <span class="miao-minus">−{edit.removedLines}</span> · {status}</span>
+        {controls}
+      </summary>
       <div class="miao-diff-lines">{edit.diffLines.flatMap((group, index) => group.lines.map((line, i) => <div class={group.kind} key={index + "-" + i}>
         <span>{group.kind === "add" ? "+" : group.kind === "remove" ? "−" : " "}</span><code>{line.replace(/\r?\n$/, "") || " "}</code>
       </div>))}</div>
-    </details> : <div class="miao-edit-title">{title} · {status}</div>}
-    {canUndoEdit(edit) &&
-      <button class="miao-text-button miao-edit-undo" type="button" disabled={busy || pending} onClick={() => void run("undo")}>撤销</button>}
+    </details> : <div class="miao-edit-title"><span>{title} · {status}</span>{controls}</div>}
     {edit.status === "conflict" && <div class="miao-conflict-actions">
       {body && <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("overwrite")}>采用 AI 版本</button>}
       <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("keep")}>保留当前版本</button>
@@ -233,7 +256,12 @@ function CommentMessage({ ui, thread, item, source, busy }: {
       </div>
     </div> : <ReplyBody message={item} streaming={busy && item === thread.messages.at(-1)} actions={actions} source={comments.path ?? ""} />}
     {item.editRecord && <EditCard edit={item.editRecord} busy={busy} incomplete={item.status === "error" || item.status === "stopped"}
-      resolve={action => comments.resolveEdit(thread.id, item.id, action, source).catch(actions.report)} />}
+      path={comments.path} openFile={ui.openFile}
+      resolve={async action => {
+        try { await comments.resolveEdit(thread.id, item.id, action, source); }
+        catch (error) { actions.report(error); }
+        finally { if (action === "undo" && item.editRecord?.reverted) ui.onReverted?.(thread.id, item.id); }
+      }} />}
     <div class="miao-reactions" aria-label="表情回应">
       {item.reactions?.map(reaction => <button type="button" class="is-on" key={reaction.emoji} aria-pressed="true"
         onClick={() => void comments.toggleReaction(thread.id, item.id, reaction.emoji).catch(actions.report)}>{reaction.emoji}</button>)}
