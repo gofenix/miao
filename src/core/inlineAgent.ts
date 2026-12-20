@@ -268,6 +268,7 @@ export class InlineAgent extends Observable {
   setExpanded(id: string, expanded: boolean): void {
     const session = this.sessions.get(id);
     if (!session) return;
+    if (expanded && session.quiet) session.quiet = false;
     session.expanded = expanded;
     this.publish();
   }
@@ -530,7 +531,16 @@ export class InlineAgent extends Observable {
   dismiss(id: string): void {
     const session = this.sessions.get(id);
     if (!session) return;
-    if (session.phase === "running" || session.phase === "writing") return;
+    if (session.phase === "running" || session.phase === "writing" || session.draft) return;
+    // Closing the process view must not invalidate the applied block's actions.
+    if (session.phase === "done" && session.editRecord?.status === "applied" &&
+      !session.editRecord.reverted && !this.queues.has(id)) {
+      session.quiet = true;
+      session.expanded = false;
+      this.presence.remove(id);
+      this.publish();
+      return;
+    }
     this.drop(id);
   }
 

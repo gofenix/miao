@@ -40,7 +40,16 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     expect(execute).not.toHaveBeenCalled();
     key(follow, "Enter");
     await vi.waitFor(() => expect(button(".miao-inline-stop")).toBeTruthy());
-    expect(button(".miao-inline-cancel").disabled).toBe(true);
+    expect(button(".miao-inline-cancel")).toBeNull();
+    expect(button(".miao-inline-stop").closest(".miao-slash-toolbar")?.textContent).toContain("生成中 · ");
+    expect(button(".miao-inline-progress .miao-inline-progress-toggle")).toBeNull();
+    live({ text: "answer", segments: [{ type: "thinking", text: "working" }, { type: "text", text: "answer" }] });
+    await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-live-body")?.textContent).toBe("answer"));
+    expect(view.dom.querySelector(".miao-inline-work-content")).toBeNull();
+    button(".miao-inline-progress-toggle").click();
+    await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-work-content")?.textContent).toContain("working"));
+    button(".miao-inline-progress-toggle").click();
+    await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-work-content")).toBeNull());
     expect(input(".miao-inline-input")).toBe(follow);
     expect(follow.value).toBe("");
     type(follow, "one");
@@ -233,5 +242,34 @@ it("preserves rejected input, keeps a pending conflict read-only and offers undo
     await vi.waitFor(() => expect(find(".miao-inline-undo")).toBeNull());
     expect(app.note()).toBe("text");
     expect(input()).toBe(area);
+  } finally { app.dispose(); }
+});
+
+it("returns to the same session after reviewing and closing a completed write", async () => {
+  const app = mountInline();
+  const { inline, session, input, find, finish, execute } = app;
+  try {
+    await vi.waitFor(() => expect(input()).toBeTruthy());
+    type(input(), "write");
+    key(input(), "Enter");
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    finish({ status: "done", text: "written", proposed: "changed", segments: [
+      { type: "thinking", text: "checked" }, { type: "text", text: "written" }
+    ] });
+    await vi.waitFor(() => expect(input()).toBeNull());
+    inline.setExpanded(session.id, true);
+    await vi.waitFor(() => expect(find(".miao-inline-work-content")?.textContent).toContain("checked"));
+    find(".miao-inline-cancel").click();
+    await vi.waitFor(() => expect(input()).toBeNull());
+    expect(inline.sessions.get(session.id)).toBe(session);
+    inline.setExpanded(session.id, true);
+    await vi.waitFor(() => expect(input()).toBeTruthy());
+    type(input(), "next instruction");
+    find(".miao-inline-cancel").click();
+    await vi.waitFor(() => expect(input()).toBeNull());
+    inline.resumeCompose(session.id);
+    await vi.waitFor(() => expect(input()?.value).toBe("next instruction"));
+    expect(execute).toHaveBeenCalledOnce();
+    expect(app.note()).toBe("changed");
   } finally { app.dispose(); }
 });

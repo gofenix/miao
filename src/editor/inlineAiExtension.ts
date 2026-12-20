@@ -4,7 +4,6 @@ import { Fragment, h, render } from "preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Queued, type ComposerQueue } from "../ui/queued";
 import type { InlineAgent, InlineFollowUp, InlinePhase, InlineSession } from "../core/inlineAgent";
-import { AGENT_COLORS } from "../core/presence";
 import type { QueuedAction } from "../core/queuedTurn";
 import { conflictRegions } from "../core/threeWayMerge";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
@@ -12,7 +11,6 @@ import { resumableNativeSession } from "../core/nativeSession";
 import { AGENT_LABELS, type RuntimeSelection } from "../runtime/runtimeSelection";
 import type { LiveChatSegment } from "../core/types";
 import { Icon } from "../ui/shared";
-import { AgentIcon } from "../ui/agentIcon";
 import { RuntimeSelector } from "../ui/runtimeSelector";
 import { destroyInlineProgress, processLength, replyProse, syncInlineProgress } from "./inlineProgress";
 import { scrollDeltaForBlockResize } from "./presenceLayout";
@@ -165,15 +163,11 @@ function Conflict({ paint, actions }: PanelProps) {
     h("button", { type: "button", class: "miao-text-button miao-inline-take", onClick: () => resolve("overwrite") }, "采用 AI 版本"));
 }
 
-function InlineComposer({ paint, actions }: PanelProps) {
+function InlineComposer({ paint, actions, selector }: PanelProps & { selector?: ReturnType<typeof RuntimeSelector> | null }) {
   const { id, phase } = paint;
   const running = phase === "running" || phase === "writing";
   const blocked = phase === "conflict" || paint.current !== undefined;
   const queue = actions.queue(id, paint.queue);
-  const selector = useMemo(() => {
-    const runtime = actions.runtimeFork(id);
-    return runtime && h(RuntimeSelector, { runtime, compact: true });
-  }, [id, paint.selectedAgent, paint.model, paint.thinking]);
   const area = useRef<HTMLTextAreaElement>(null);
   const session = actions.session(id);
   const editing = session?.editingDraft;
@@ -258,8 +252,7 @@ function InlineComposer({ paint, actions }: PanelProps) {
         }
       }),
       h("div", { class: "miao-inline-actions" },
-        h("div", { class: "miao-inline-runtime-host", hidden: !!editing || blocked },
-          selector),
+        running && h("div", { class: "miao-inline-runtime-host", hidden: !!editing || !text }, selector),
         editing && h("span", { class: "miao-inline-edit-label" }, present ? "编辑待发送消息" : "消息已离开队列"),
         editing && h("button", { type: "button", class: "miao-text-button miao-inline-edit-cancel", onClick: () => setEditing() }, "取消"),
         editing && h("button", { type: "button", class: "miao-text-button miao-inline-edit-save",
@@ -268,8 +261,6 @@ function InlineComposer({ paint, actions }: PanelProps) {
           disabled: steering, title: steerLabel, onClick: () => void submit(true) }, steerLabel),
         !editing && running && !!text && h("button", { type: "button", class: "miao-text-button miao-inline-queue-btn",
           disabled: steering, onClick: () => void submit() }, "排队"),
-        running && h("button", { type: "button", class: "miao-inline-stop miao-stop", title: "停止", "aria-label": "停止",
-          onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 16 })),
         !running && !editing && h("button", { type: "button", class: "miao-inline-send miao-send",
           title: sendLabel, "aria-label": sendLabel, disabled: blocked || !text || steering,
           onClick: () => void submit() }, h(Icon, { name: "send", size: 18 })))));
@@ -279,15 +270,20 @@ function InlinePanel({ paint, actions }: PanelProps) {
   const { id, phase } = paint;
   const running = phase === "running" || phase === "writing";
   const conflict = phase === "conflict" || paint.current !== undefined;
-  const closeTitle = running ? "请先停止当前任务" : conflict ? "请先确认正文修改"
+  const closeTitle = conflict ? "请先确认正文修改"
     : paint.queue.length ? "关闭并清除待发送消息" : "关闭";
   const retry = (phase === "stopped" || phase === "error") && !paint.queue.length && paint.current === undefined && paint.prompt;
   const history = useMemo(() => paint.historyEnd > 0 && h(History, { paint, actions }), [id, paint.historyEnd]);
+  const selector = useMemo(() => {
+    const runtime = actions.runtimeFork(id);
+    return runtime && h(RuntimeSelector, { runtime, compact: true });
+  }, [id, paint.selectedAgent, paint.model, paint.thinking]);
   const progress = useRef<HTMLDivElement>(null);
+  const elapsed = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     if (!progress.current) return;
     syncInlineProgress(progress.current, { ...paint, segments: actions.session(id)?.segments, hasDraft: paint.current !== undefined }, {
-      setExpanded: expanded => actions.setExpanded(id, expanded), report: actions.report
+      toolbarElapsed: elapsed.current, setExpanded: expanded => actions.setExpanded(id, expanded), report: actions.report
     });
   }, [paint]);
   useLayoutEffect(() => {
@@ -295,14 +291,23 @@ function InlinePanel({ paint, actions }: PanelProps) {
     return () => destroyInlineProgress(host);
   }, [phase === "compose"]);
   return h(Fragment, null,
-    h("div", { class: "miao-inline-bar" },
-      phase !== "compose" && h("span", { class: "miao-inline-agent" },
-        h(AgentIcon, { agent: paint.agent, size: 16 }), AGENT_LABELS[paint.agent]),
-      h("button", { type: "button", class: "miao-inline-cancel", title: closeTitle,
-        "aria-label": closeTitle, disabled: running || conflict, onClick: () => phase === "compose" ? actions.cancelCompose(id) : actions.dismiss(id) },
-      h(Icon, { name: "close", size: 16 }))),
+    h("div", { class: "miao-inline-bar miao-slash-toolbar" },
+      running ? h(Fragment, null,
+        h("span", { class: "miao-inline-agent" }, AGENT_LABELS[paint.agent]),
+        h("span", { class: "miao-inline-clock" },
+          phase === "writing" ? "写入中" : paint.retrying ? "重试中" : "生成中", " · ", h("span", { ref: elapsed, class: "miao-elapsed" })),
+        h("button", { type: "button", class: "miao-inline-progress-toggle", "aria-expanded": paint.expanded,
+          onClick: () => actions.setExpanded(id, !paint.expanded) }, paint.expanded ? "收起过程" : "查看过程"),
+        h("button", { type: "button", class: "miao-inline-stop", title: "停止", "aria-label": "停止",
+          onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 12 }), "停止"))
+      : h(Fragment, null,
+        conflict ? h("span", { class: "miao-inline-agent" }, AGENT_LABELS[paint.agent]) :
+          h("div", { class: "miao-inline-runtime-host" }, selector),
+        h("button", { type: "button", class: "miao-inline-cancel", title: closeTitle,
+          "aria-label": closeTitle, disabled: conflict, onClick: () => phase === "compose" ? actions.cancelCompose(id) : actions.dismiss(id) },
+        h(Icon, { name: "close", size: 16 })))),
     history,
-    phase !== "compose" && h("div", { class: "miao-inline-asked" }, paint.asked),
+    phase !== "compose" && h("div", { class: "miao-inline-asked", hidden: running && !paint.expanded }, paint.asked),
     phase !== "compose" && h("div", { ref: progress, class: "miao-inline-progress miao-work" }),
     phase === "conflict" && h(Conflict, { paint, actions }),
     (paint.undoable || !!retry) && h("div", { class: "miao-inline-receipt" },
@@ -310,7 +315,7 @@ function InlinePanel({ paint, actions }: PanelProps) {
         onClick: () => void Promise.resolve(actions.undo(id)).catch(actions.report) }, "撤销修改"),
       retry && h("button", { type: "button", class: "miao-text-button miao-inline-retry",
         onClick: () => void actions.send(id, paint.prompt).catch(actions.report) }, "重试")),
-    h(InlineComposer, { paint, actions }));
+    h(InlineComposer, { paint, actions, selector }));
 }
 
 class InlineBlock extends WidgetType {
@@ -383,7 +388,7 @@ class InlineBlock extends WidgetType {
   private render(root: HTMLElement): void {
     const paint = this.paint;
     root.className = "miao-inline-block phase-" + paint.phase;
-    root.style.setProperty("--miao-agent", AGENT_COLORS[paint.agent]);
+    root.dataset.miaoAuthor = paint.phase === "compose" ? paint.selectedAgent : paint.agent;
     root.setAttribute("data-miao-inline", paint.id);
 
     render(h(InlinePanel, { paint, actions: this.actions }), root);

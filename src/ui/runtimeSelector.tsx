@@ -35,7 +35,7 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
   }, [modelLabels]);
   const selected = model ? modelLabels.get(model) : undefined;
   const modelShort = selected?.short || (model ? modelPathParts(model).leaf : "CLI 默认");
-  const subtitle = [model ? modelShort : AGENT_LABELS[agent], thinking && effortLabel(thinking)].filter(Boolean).join(" · ");
+  const subtitle = [compact && model && AGENT_LABELS[agent], model ? modelShort : AGENT_LABELS[agent], thinking && effortLabel(thinking)].filter(Boolean).join(" · ");
   const details = [AGENT_LABELS[agent], selected?.title || model || "CLI 默认", thinking && effortLabel(thinking)].filter(Boolean).join(" · ");
   const filtered = useMemo(() => {
     if (!query.trim()) return models;

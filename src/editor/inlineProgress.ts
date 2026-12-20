@@ -19,6 +19,7 @@ export type InlineProgressState = {
 };
 
 export type InlineProgressHandlers = {
+  toolbarElapsed?: HTMLElement | null;
   setExpanded: (expanded: boolean) => void;
   report?: (error: unknown) => void;
 };
@@ -315,34 +316,45 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
   const statusText = statusLabel(state);
   const count = processLength(state.segments ?? []);
   const expanded = count > 0 && state.expanded;
-  const activity = expanded ? "" : latestActivity(state.segments, finished);
-  const label = statusText === "执行中" && activity ? "" : statusText;
-  const hintText = !label && activity ? "正在" + activity : activity;
   const open = openSteps.get(host) ?? new Set<string>();
   openSteps.set(host, open);
 
-  const toggle = ensureToggleSkeleton(host);
-  toggle.disabled = !count;
-  if (count) {
-    toggle.setAttribute("aria-expanded", String(expanded));
-    toggle.title = expanded ? "收起工作过程" : "展开工作过程";
-  } else {
-    toggle.removeAttribute("aria-expanded");
-    toggle.removeAttribute("title");
+  let elapsed = handlers.toolbarElapsed;
+  if (elapsed) host.querySelector(".miao-inline-progress-toggle")?.remove();
+  else {
+    const activity = expanded ? "" : latestActivity(state.segments, finished);
+    const label = statusText === "执行中" && activity ? "" : statusText;
+    const hintText = !label && activity ? "正在" + activity : activity;
+    const toggle = ensureToggleSkeleton(host);
+    toggle.disabled = !count;
+    if (count) {
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.title = expanded ? "收起工作过程" : "展开工作过程";
+    } else {
+      toggle.removeAttribute("aria-expanded");
+      toggle.removeAttribute("title");
+    }
+    toggle.onclick = count ? event => {
+      event.preventDefault();
+      event.stopPropagation();
+      handlers.setExpanded(!expanded);
+    } : null;
+
+    const pulse = toggle.querySelector(".miao-pulse") as HTMLElement | null;
+    if (pulse) pulse.hidden = finished;
+    const status = toggle.querySelector(".miao-inline-progress-label") as HTMLElement;
+    if (status.textContent !== label) status.textContent = label;
+    status.hidden = !label;
+
+    const hint = toggle.querySelector(".miao-inline-progress-hint") as HTMLElement;
+    if (hint.textContent !== hintText) {
+      hint.textContent = hintText;
+      hint.title = hintText;
+    }
+    hint.hidden = !hintText;
+
+    elapsed = toggle.querySelector(".miao-elapsed") as HTMLElement;
   }
-  toggle.onclick = count ? event => {
-    event.preventDefault();
-    event.stopPropagation();
-    handlers.setExpanded(!expanded);
-  } : null;
-
-  const pulse = toggle.querySelector(".miao-pulse") as HTMLElement | null;
-  if (pulse) pulse.hidden = finished;
-  const status = toggle.querySelector(".miao-inline-progress-label") as HTMLElement;
-  if (status.textContent !== label) status.textContent = label;
-  status.hidden = !label;
-
-  const elapsed = toggle.querySelector(".miao-elapsed") as HTMLElement;
   const activeClock = state.phase === "running" || state.phase === "writing";
   // Restart the 1 Hz ticker only when the turn clock or active bit changes.
   const clockKey = [state.turnStartedAt, activeClock ? "running" : "finished", state.durationMs].join(":");
@@ -353,13 +365,6 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       elapsed.textContent = elapsedText(state.durationMs ?? Date.now() - state.turnStartedAt!);
   }
 
-  const hint = toggle.querySelector(".miao-inline-progress-hint") as HTMLElement;
-  if (hint.textContent !== hintText) {
-    hint.textContent = hintText;
-    hint.title = hintText;
-  }
-  hint.hidden = !hintText;
-
   // Running+expanded: keep outer height stable so stream tool churn cannot shove the note.
   const lockHeight = expanded && (state.phase === "running" || state.phase === "writing");
 
@@ -369,7 +374,8 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
     if (!content) {
       content = renderWorkContent(state.segments ?? [], count, finished, open, handlers.report);
       content.dataset.miaoProgressSig = sig;
-      toggle.after(content);
+      host.prepend(content);
+      host.querySelector(".miao-inline-progress-toggle")?.after(content);
     } else if (content.dataset.miaoProgressSig !== sig) {
       // Prefer patching text/status in place; full rebuild only when structure signature changes.
       const prevTop = content.scrollTop;
@@ -409,7 +415,7 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       copy.title = "复制回复";
       copy.append(svg("copy", 14));
       live.append(body, copy);
-      (content ?? toggle).after(live);
+      host.append(live);
     }
     const body = live.querySelector(".miao-inline-live-body") as HTMLElement;
     if (body.textContent !== prose) body.textContent = prose;

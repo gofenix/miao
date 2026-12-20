@@ -1,7 +1,7 @@
 import path from "node:path";
 import { realpath } from "node:fs/promises";
 import {
-  Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile, TFolder, Vault, normalizePath, setIcon, type Editor, type TAbstractFile
+  Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Notice, Plugin, TFile, TFolder, Vault, normalizePath, setIcon, type Editor, type TAbstractFile
 } from "obsidian";
 import { commentEditorExtension, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
@@ -287,7 +287,14 @@ export default class MiaoObsidian extends Plugin {
     this.registerEditorExtension(this.authorEditors.extension);
     this.registerEditorExtension(commentEditorExtension({ ...this.commentBridge, path: editorPath }));
     this.registerEditorExtension(presenceEditorExtension({ presence: this.presence, path: editorPath }));
-    this.registerEditorExtension(appliedEditExtension({ applied: this.applied, path: editorPath }));
+    this.registerEditorExtension(appliedEditExtension({
+      applied: this.applied, path: editorPath,
+      menu: (event, items) => {
+        const menu = new Menu();
+        for (const { label, run } of items) menu.addItem(item => item.setTitle(label).onClick(run));
+        menu.showAtMouseEvent(event);
+      }
+    }));
     this.registerEditorExtension(inlineAiEditorExtension({
       inline: this.inline, path: editorPath, report: this.report, runtime: this.runtimeSelection
     }));
@@ -795,20 +802,15 @@ export default class MiaoObsidian extends Plugin {
       actions: {
         viewProcess: () => {
           if (this.disposed) return;
-          // Bring the quiet block back only on explicit request — never auto-pop.
-          const current = this.inline?.sessions.get(sessionId);
-          if (current?.quiet) {
-            current.quiet = false;
-            this.inline?.setExpanded(sessionId, true);
-          } else {
-            this.inline?.setExpanded(sessionId, true);
-          }
+          this.inline.setExpanded(sessionId, true);
           const el = document.querySelector(`[data-miao-inline="${CSS.escape(sessionId)}"]`);
           el?.scrollIntoView({ block: "nearest" });
         },
-        undo: canUndoEdit(edit) ? () => {
-          this.applied.remove(appliedId);
-          return this.inline?.undo(sessionId, edit).catch(this.report);
+        undo: canUndoEdit(edit) ? async () => {
+          try {
+            await this.inline.undo(sessionId, edit);
+            if (edit.reverted) this.applied.remove(appliedId);
+          } catch (error) { this.report(error); }
         } : undefined,
         continueAdjust: () => {
           this.applied.remove(appliedId);

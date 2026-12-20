@@ -1,0 +1,129 @@
+/** @vitest-environment happy-dom */
+import { EditorView } from "@codemirror/view";
+import { afterEach, expect, it, vi } from "vitest";
+import { AppliedEditBoard } from "../src/core/appliedEdits";
+import { appliedEditExtension } from "../src/editor/appliedEditExtension";
+
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+function setup(partial = false) {
+  vi.useFakeTimers();
+  const applied = new AppliedEditBoard();
+  const menu = vi.fn();
+  const doc = "first\nuntouched\nlast";
+  const view = new EditorView({ parent: document.body, doc, extensions: [
+    appliedEditExtension({ applied, path: () => "n.md", menu })
+  ] });
+  const actions = { viewProcess: vi.fn(), undo: vi.fn(), continueAdjust: vi.fn() };
+  const rect = (el: Element, x: number, y: number, width: number, height: number) =>
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue(new DOMRect(x, y, width, height));
+  rect(view.dom, 0, 0, 660, 500);
+  rect(view.scrollDOM, 0, 0, 660, 500);
+  applied.record({ id: "slash:id", notePath: "n.md", source: "slash", author: "Pi", agent: "pi",
+    ranges: [{ from: partial ? 1 : 0, to: 5 }, { from: 16, to: 20 }], actions });
+  const nativeRect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+    if (this.dataset.miaoHunk) return new DOMRect(50, this.dataset.miaoHunk === "0" ? 100 : 260, 60, 20);
+    if (this.matches(".cm-line")) return new DOMRect(50, 100, 500, 20);
+    if (this.matches(".miao-slash-applied-toolbar")) return new DOMRect(0, 0, 220, 30);
+    return nativeRect.call(this);
+  });
+  const ink = vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([] as unknown as DOMRectList);
+  vi.advanceTimersByTime(60);
+  const mark = () => view.dom.querySelector<HTMLElement>("[data-miao-hunk]")!;
+  const enter = (buttons = 0) => mark().dispatchEvent(new MouseEvent("mouseover", { bubbles: true, buttons }));
+  const bar = () => view.dom.querySelector<HTMLElement>(".miao-slash-applied-toolbar");
+  const destroy = () => { view.destroy(); applied.dispose(); };
+  return { applied, view, doc, actions, mark, bar, enter, destroy, menu, ink };
+}
+
+it("outlines changed hunks separately, then opens actions at the column edge without modifying the note", () => {
+  const q = setup();
+  try {
+    expect(q.view.dom.querySelectorAll(".miao-slash-frame.is-flash")).toHaveLength(2);
+    expect(q.view.dom.querySelector<HTMLElement>(".miao-slash-frame")?.style.width).toBe("510px");
+    expect(q.view.dom.querySelector(".miao-applied-mark")).toBeNull();
+    vi.advanceTimersByTime(1600);
+    expect(q.view.dom.querySelector(".miao-slash-frame")).toBeNull();
+    q.enter();
+    vi.advanceTimersByTime(249);
+    expect(q.bar()).toBeNull();
+    vi.advanceTimersByTime(1);
+    const bar = q.bar()!;
+    expect(bar.style.left).toBe("330px");
+    expect(bar.style.top).toBe("62px");
+    expect(bar.textContent).toBe("Pi查看过程撤销继续调整");
+    q.mark().dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: bar }));
+    vi.advanceTimersByTime(600);
+    expect(q.bar()).toBe(bar);
+    bar.querySelectorAll("button")[2]!.click();
+    expect(q.actions.continueAdjust).toHaveBeenCalledOnce();
+    expect(q.bar()).toBeNull();
+    expect(q.view.state.doc.toString()).toBe(q.doc);
+  } finally { q.destroy(); }
+});
+
+it("flips below occupied text, dismisses on Escape and scrolling, and uses a menu for dense prose", () => {
+  const q = setup();
+  try {
+    const above = new DOMRect(80, 65, 460, 20);
+    q.ink.mockReturnValue([above] as unknown as DOMRectList);
+    q.enter(1);
+    vi.advanceTimersByTime(300);
+    expect(q.bar()).toBeNull();
+    q.enter();
+    vi.advanceTimersByTime(250);
+    expect(q.bar()?.style.top).toBe("128px");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(q.bar()).toBeNull();
+    q.enter();
+    vi.advanceTimersByTime(250);
+    q.view.scrollDOM.dispatchEvent(new Event("scroll"));
+    expect(q.bar()).toBeNull();
+    q.ink.mockReturnValue([above, new DOMRect(80, 130, 460, 20)] as unknown as DOMRectList);
+    q.enter();
+    vi.advanceTimersByTime(250);
+    expect(q.bar()).toBeNull();
+    q.view.dom.querySelector<HTMLButtonElement>(".miao-slash-launcher")!.click();
+    expect(q.menu).toHaveBeenCalledOnce();
+    expect(q.menu.mock.calls[0]![1].map((item: { label: string }) => item.label)).toEqual(["查看过程", "撤销", "继续调整"]);
+  } finally { q.destroy(); }
+});
+
+it("keeps comment controls separate and cancels a pending slash hover on input", () => {
+  const q = setup();
+  try {
+    q.enter();
+    q.view.dispatch({ changes: { from: q.doc.length, insert: "!" } });
+    vi.advanceTimersByTime(350);
+    expect(q.bar()).toBeNull();
+    q.applied.record({ id: "comment:1", notePath: "n.md", author: "Codex", agent: "codex",
+      source: "comment", actions: q.actions, ranges: [{ from: 6, to: 15 }] });
+    vi.advanceTimersByTime(1600);
+    const comment = q.view.dom.querySelector<HTMLElement>(".miao-applied-mark.is-ready")!;
+    expect(comment.textContent).toBe("untouched");
+    comment.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(document.querySelector(".miao-applied-tip")?.textContent).toContain("查看修改");
+    expect(q.bar()).toBeNull();
+  } finally { q.destroy(); }
+});
+
+it("keeps a short word tightly framed while crossing blank space slowly, without repeating layout reads", () => {
+  const q = setup(true);
+  try {
+    q.enter();
+    vi.advanceTimersByTime(250);
+    expect(q.view.dom.querySelector<HTMLElement>(".miao-slash-frame")?.style.width).toBe("70px");
+    const reads = q.ink.mock.calls.length;
+    q.mark().dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: q.view.contentDOM }));
+    for (const x of [115, 225, 345, 475]) {
+      q.view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: 96 }));
+      vi.advanceTimersByTime(550);
+      expect(q.bar()).toBeTruthy();
+    }
+    expect(q.ink.mock.calls).toHaveLength(reads);
+    q.view.dom.dispatchEvent(new MouseEvent("mouseleave"));
+    vi.advanceTimersByTime(500);
+    expect(q.bar()).toBeNull();
+  } finally { q.destroy(); }
+});
