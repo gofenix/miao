@@ -5,6 +5,7 @@ import { NoteGate } from "../src/core/noteGate";
 import { mapSubmittedRange } from "../src/core/submittedRange";
 import type { NoteContext } from "../src/core/types";
 import { VaultChat } from "../src/core/vaultChatRunner";
+import { piArguments } from "../src/runtime/piAdapter";
 import { prepareHistoryBinding } from "../src/runtime/historyBinding";
 
 function attached(snapshot = "alpha\nselected\nomega"): NoteContext {
@@ -21,10 +22,11 @@ it("binds the latest gated body and original selection after a queue wait, with 
   const gate = new NoteGate(), first = latch(), release = latch(), reading = latch();
   const submitted = attached(), old = submitted.editor!.snapshot, current = "NEW\n" + old;
   let disk = old;
-  const repo = store(), seen: string[] = [];
+  const repo = store(), seen: string[] = [], prompts: string[] = [];
   const files = { snapshot: async () => new Map([["renamed/b.md", old]]), disk: async () => disk,
     resolveTarget: (name: string) => name, removeCreated: vi.fn(), update: vi.fn() };
   const chat = new VaultChat(repo, async (request, observer) => {
+    prompts.push(request.prompt);
     if (request.prompt === "first") { await first.wait; return; }
     const env = request.env!;
     seen.push(await readFile(env.MIAO_BODY!, "utf8"), await readFile(env.MIAO_LOCATION!, "utf8"));
@@ -53,6 +55,8 @@ it("binds the latest gated body and original selection after a queue wait, with 
     hold.open();
     await writing;
     await reading.wait;
+    expect(prompts).toEqual(["first", "[Obsidian · 当前笔记：renamed/b.md · L3-L3]\n\nsecond"]);
+    expect(JSON.stringify(repo.save.mock.calls)).not.toContain("[Obsidian");
     expect(seen[0]).toBe(current);
     expect(JSON.parse(seen[1]!)).toMatchObject({ note: "renamed/b.md", anchor: { from: 10, to: 18, target: "body" } });
     expect(seen[1]).not.toContain("selected");
@@ -115,4 +119,49 @@ it("reports a failed attachment without running an unbound model", async () => {
   expect(execute).not.toHaveBeenCalled();
   expect(chat.session?.messages.at(-1)).toMatchObject({ status: "error", error: expect.stringContaining("原选区") });
   chat.dispose();
+});
+
+it("sends one location to Pi per bound turn, keeps steering verbatim and detaches on the same session", async () => {
+  const argv: string[][] = [], steer = vi.fn(async () => {});
+  const started = latch(), finish = latch();
+  const path = "项目/周报\r\n第 2 期.md", snapshot = "首行\r\n甲\r\n乙\r\n末行";
+  const note = { path, title: "周报" };
+  const chat = new VaultChat(store(), async (request, observer) => {
+    argv.push(piArguments({ ...request, binary: "pi", cwd: "/" }));
+    observer.session("pi-session");
+    if (argv.length === 1) {
+      request.steering!.send = steer;
+      started.open();
+      await finish.wait;
+    }
+    observer.event({ type: "text", delta: "ok" });
+  }, vi.fn(), vi.fn(), undefined, async attached => {
+    if (!attached) return;
+    const anchor = argv.length === 0 ? { from: snapshot.indexOf("甲"), to: snapshot.indexOf("末") }
+      : argv.length === 1 ? { from: 2, to: 2 } : undefined;
+    return prepareHistoryBinding({ note: attached.path, anchor, files: { body: attached.path }, historyRoot: "/tmp",
+      tools: { history: "miao-history.cjs" } }, "extension", undefined, { liveBody: attached.path, snapshot });
+  });
+  try {
+    chat.send("只看这里\n原话", [], note);
+    await started.wait;
+    await chat.steer("补充");
+    expect(steer).toHaveBeenCalledWith("补充");
+    chat.send("光标", [], note);
+    chat.send("无选区", [], { path: "另一篇.md", title: "另一篇" });
+    chat.toggleAttachNote();
+    chat.send("不附带", [], note);
+    finish.open();
+    await vi.waitFor(() => expect(argv.length === 4 && !chat.active).toBe(true));
+    expect(argv.map(args => args.at(-1))).toEqual([
+      "[Obsidian · 当前笔记：项目/周报 第 2 期.md · L2-L3]\n\n只看这里\n原话",
+      "[Obsidian · 当前笔记：项目/周报 第 2 期.md]\n\n光标",
+      "[Obsidian · 当前笔记：另一篇.md]\n\n无选区",
+      "不附带"
+    ]);
+    for (const args of argv.slice(1)) expect(args).toContain("pi-session");
+    expect(chat.session?.messages.at(-1)?.sourcePath).toBe(path);
+    expect(chat.session?.messages.filter(item => item.role === "user").map(item => item.text))
+      .toEqual(["只看这里\n原话", "补充", "光标", "无选区", "不附带"]);
+  } finally { finish.open(); chat.dispose(); }
 });

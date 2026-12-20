@@ -27,6 +27,23 @@ export type NoteEditInfo = {
   after: string;
   source?: HistorySource;
 };
+// Only the outbound user turn gets the binding. The transcript stays verbatim.
+function boundPrompt({ location, snapshot }: HistoryBinding, text: string): string {
+  const path = location.note.replace(/[\r\n\u2028\u2029]+/g, " ");
+  const { from, to } = location.anchor ?? {};
+  let lines = "";
+  if (from != null && to != null && from >= 0 && from < to && to <= snapshot.length) {
+    let first = 1, last = 1;
+    // Count LF once for CRLF. The final selected character is at to - 1.
+    for (let i = snapshot.indexOf("\n"); i >= 0 && i < to - 1; i = snapshot.indexOf("\n", i + 1)) {
+      if (i < from) first++;
+      last++;
+    }
+    lines = ` · L${first}-L${last}`;
+  }
+  return `[Obsidian · 当前笔记：${path}${lines}]\n\n${text}`;
+}
+
 export class VaultChat extends Observable {
   entries: ChatEntry[] = [];
   session?: ChatSession;
@@ -320,7 +337,7 @@ export class VaultChat extends Observable {
       });
       const turn: TurnRequest = {
         steering: active.steering,
-        prompt: item.text,
+        prompt: binding && item.note ? boundPrompt(binding, item.text) : item.text,
         images: item.attachments.map(image => image.path),
         ...conversationContext(session, reply.agent),
         sessionId: resumableNativeSession(session, reply.agent),
