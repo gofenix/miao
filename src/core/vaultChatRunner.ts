@@ -213,7 +213,7 @@ export class VaultChat extends Observable {
     } else {
       if (!active.steering.send) throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
       await active.steering.send(text);
-      session.messages.splice(session.messages.indexOf(reply), 0, message("user", text));
+      session.messages.splice(session.messages.indexOf(reply), 0, { ...message("user", text), replyId: reply.id });
     }
     this.publish();
   }
@@ -286,10 +286,12 @@ export class VaultChat extends Observable {
     if (!session.messages.length) session.title = Array.from(item.text || item.attachments[0]?.name || "新对话").slice(0, 32).join("");
     const reply = message("assistant", "");
     reply.agent = item.runtime?.agent ?? "pi";
-    session.messages.push(message("user", item.text, item.attachments));
+    const ask = message("user", item.text, item.attachments);
+    session.messages.push(ask);
     session.updatedAt = Date.now();
     this.touch(session);
     await this.store.save(session).catch(this.report);
+    ask.replyId = reply.id;
     reply.sourcePath = item.sourcePath;
     session.messages.push(reply);
     this.publish();
@@ -315,6 +317,7 @@ export class VaultChat extends Observable {
             baseline.set(path, disk === binding.snapshot ? disk : undefined);
           }
           if (path !== item.note.path) throw new Error("笔记已移动，请重新发送。");
+          reply.sourceAttached = true;
           if (anchor?.from != null && anchor.to != null) {
             item.note.editor = { snapshot: binding.snapshot, anchor: { from: anchor.from, to: anchor.to, target: "body" } };
           }
@@ -352,6 +355,7 @@ export class VaultChat extends Observable {
       // Persist a trusted native ID even when this turn was stopped or errored after attach.
       applyNativeSession(session, reply.agent,
         active.abort.signal.aborted ? { ...result, status: "stopped" } : result, session.messages.length);
+      if (result.sessionLost && this.queue.some(next => next.chatId === session.id)) this.paused.add(session.id);
       // Apply history-tool restore only on a completed turn — never on error/stopped/abort.
       let restoreApplied: { before: string; after: string } | undefined;
       if (result.status === "done" && !active.abort.signal.aborted && binding?.liveBody && item.note && this.files) {

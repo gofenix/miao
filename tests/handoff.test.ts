@@ -22,7 +22,7 @@ it("keeps the original request verbatim and clearly separates history from instr
 it("uses only dialogue, visible status and edit metadata, excluding snapshots and private tool data", () => {
   const messages = pair("ask", "partial");
   Object.assign(messages[1]!, {
-    status: "stopped", sourcePath: "a.md", changes: [{ kind: "rename", path: "b.md", oldPath: "a.md" }],
+    status: "stopped", sourceAttached: true, sourcePath: "a.md", changes: [{ kind: "rename", path: "b.md", oldPath: "a.md" }],
     editRecord: { status: "applied", reverted: true, base: "secret", proposed: "secret" },
     segments: [{ type: "thinking", text: "secret" }, { type: "tools", steps: [{ input: "secret" }] }],
     attachments: [{ path: "secret.png" }], fileUndo: [{ before: "secret" }]
@@ -75,4 +75,21 @@ it("excludes marked personal notes without hiding subsequent steering or changin
   const { messages } = JSON.parse(buildHandoff(history, "pi")!);
   expect(messages.map((m: { index: number }) => m.index)).toEqual([1, 2]);
   expect(buildHandoff([history[0]!, history[2]!], "pi")).toBeUndefined();
+});
+
+it("keeps accepted steering in the same millisecond separate from earlier private notes", () => {
+  const reply = { ...message("assistant", "R"), agent: "pi" as const, at: 100 };
+  const history = [message("user", "private"), ...["ask", "steer"].map(text => ({
+    ...message("user", text), replyId: reply.id, at: reply.at
+  })), reply];
+  expect(JSON.parse(buildHandoff(history, "codex")!).messages.map((m: Message) => m.text)).toEqual(["ask", "steer", "R"]);
+});
+
+it("retains actual changed paths without a legacy local link base", () => {
+  const history = pair("ask", "answer");
+  history[1]!.sourcePath = "hidden.md";
+  history[1]!.changes = [{ kind: "modify", path: "changed.md" }];
+  const handoff = buildHandoff(history, "pi");
+  expect(handoff).not.toContain("hidden.md");
+  expect(handoff).toContain("changed.md");
 });

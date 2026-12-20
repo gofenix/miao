@@ -130,6 +130,30 @@ export async function prepareHistoryBinding(
   }
 }
 
+// Reuse only the escaped prose of long messages. All metadata, visibility and
+// indices are read anew because an edit can be reverted or a file renamed.
+const encodedText = new WeakMap<Message, { text: string; json: string }>();
+function conversationJson(messages: readonly Message[]): string {
+  const rows: string[] = [];
+  messages.forEach((message, index) => {
+    const { personal, role, agent, text, status, editRecord, changes } = message;
+    if (personal) { encodedText.delete(message); return; }
+    const meta = JSON.stringify({
+      index, role, agent, status,
+      edit: editRecord && { status: editRecord.status, reverted: editRecord.reverted },
+      changes: changes?.map(({ kind, path, oldPath }) => ({ kind, path, oldPath }))
+    });
+    let cached = encodedText.get(message);
+    if (cached?.text !== text) {
+      cached = { text, json: JSON.stringify(text) };
+      if (text.length >= 1024) encodedText.set(message, cached);
+      else encodedText.delete(message);
+    }
+    rows.push(meta.slice(0, -1) + ',"text":' + cached.json + "}");
+  });
+  return "[" + rows.join(",") + "]";
+}
+
 /** Snapshot only this conversation's earlier dialogue for one CLI invocation. */
 export async function bindConversation(
   request: { mcpConfigFile?: string; env?: NodeJS.ProcessEnv; piExtension?: string },
@@ -146,18 +170,17 @@ export async function bindConversation(
   try {
     const conversation = path.join(root, "conversation.json");
     const mcpConfigFile = path.join(root, "mcp.json");
-    // Preserve the original handoff indices. Paging counts visible text chunks only.
-    const rows = messages.flatMap(({ personal, role, agent, text, status, editRecord, changes }, index) => personal ? [] : [{
-      index, role, agent, text, status,
-      edit: editRecord && { status: editRecord.status, reverted: editRecord.reverted },
-      changes: changes?.map(({ kind, path, oldPath }) => ({ kind, path, oldPath }))
-    }]);
-    server.args.push("--conversation", conversation);
-    await writeFile(conversation, JSON.stringify(rows));
+    server.args.push("--plugin", "--conversation", conversation);
+    await writeFile(conversation, conversationJson(messages));
     await writeFile(mcpConfigFile, JSON.stringify(config));
     return {
       mcpConfigFile, piExtension: request.piExtension ?? piExtension,
-      env: { ...request.env, MIAO_HISTORY_CLI: historyTool, MIAO_CONVERSATION: conversation },
+      env: {
+        // Clear inherited bindings before the runtime overlays these onto its CLI environment.
+        MIAO_LIVE_BODY: "", ...request.env,
+        ...(!request.mcpConfigFile ? { MIAO_LOCATION: "", MIAO_NOTE: "", MIAO_BODY: "", MIAO_HISTORY_ROOT: "", MIAO_LIVE_BODY: "" } : {}),
+        MIAO_PLUGIN: "1", MIAO_HISTORY_CLI: historyTool, MIAO_CONVERSATION: conversation
+      },
       dispose
     };
   } catch (error) {

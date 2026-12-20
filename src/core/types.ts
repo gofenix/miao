@@ -23,6 +23,10 @@ export type Reaction = { emoji: string; at: number };
 export type Message = {
   /** Local annotation excluded from handoffs, conversation queries and attachment staging. */
   personal?: true;
+  /** Links the ask and accepted steering messages to their original reply. */
+  replyId?: string;
+  /** sourcePath alone is just the local renderer's link base. */
+  sourceAttached?: true;
   id: string; role: "user" | "assistant"; text: string; at: number; editedAt?: number; retrying?: boolean; reactions?: Reaction[];
   attachments?: Attachment[]; segments?: LiveChatSegment[]; changes?: FileChange[];
   agent?: AgentKind; sourcePath?: string; durationMs?: number; editRecord?: CommentEditRecord; fileUndo?: FileUndo[];

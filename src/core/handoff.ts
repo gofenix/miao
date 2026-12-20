@@ -8,6 +8,10 @@ const utf8 = new TextEncoder();
 // consecutive user messages may be private annotations, so stop at the ask.
 export function firstAsk(history: Message[], replyIndex: number, start = 0): number {
   let first = replyIndex - 1;
+  if (history[first]?.replyId) {
+    while (first > start && history[first - 1]!.replyId === history[replyIndex]!.id && !history[first - 1]!.personal) first--;
+    return first;
+  }
   while (first > start && history[first]!.at > history[replyIndex]!.at &&
     history[first - 1]!.role === "user" && !history[first - 1]!.personal) first--;
   return first;
@@ -15,27 +19,40 @@ export function firstAsk(history: Message[], replyIndex: number, start = 0): num
 
 // Index the original history snapshot, so the tool and the handoff always agree.
 // A missing cursor means the destination has no usable session of its own.
-export function buildHandoff(history: Message[], agent: AgentKind, cursor?: number): string | undefined {
+export function buildHandoff(history: Message[], agent: AgentKind, cursor?: number, rebuild = false): string | undefined {
   const indices: number[] = [];
   let foreign = false, latestEdit: number | undefined;
-  for (let i = (cursor ?? 0) + 1; i < history.length; i++) {
+  for (let i = cursor ?? 0; i < history.length; i++) {
     const reply = history[i]!;
-    if (reply.role !== "assistant" || history[i - 1]!.role !== "user" || history[i - 1]!.personal) continue;
+    if (reply.role === "user") {
+      if (!reply.replyId) continue;
+      // A deleted answer leaves its sent questions independent of the following turn.
+      const first = i;
+      while (history[i + 1]?.replyId === reply.replyId) i++;
+      if (history[i + 1]?.id !== reply.replyId) {
+        for (let j = first; j <= i; j++) if (!history[j]!.personal) indices.push(j);
+        foreign = true;
+      }
+      continue;
+    }
+    if (reply.status === "error" && !reply.text.trim() && !reply.changes?.length && !reply.editRecord) continue;
+    const ask = history[i - 1];
+    if (i === (cursor ?? 0) || ask?.role !== "user" || ask.personal || (ask.replyId && ask.replyId !== reply.id)) continue;
     if (reply.agent === agent && cursor !== undefined) continue;
     if (reply.agent && reply.agent !== agent) foreign = true;
     const first = firstAsk(history, i, cursor);
     for (let j = first; j <= i; j++) indices.push(j);
-    if (reply.sourcePath || reply.changes?.length || reply.editRecord) latestEdit = i;
+    if (reply.sourceAttached || reply.changes?.length || reply.editRecord) latestEdit = i;
   }
-  if (!foreign) return;
+  if (!indices.length || (!foreign && !rebuild)) return;
 
   const selected = new Map<number, string>();
   let remaining = LIMIT - utf8.encode(JSON.stringify({ omitted: indices.length, messages: [] })).length;
   function add(index: number | undefined) {
     if (index === undefined || selected.has(index) || remaining < 1) return;
-    const { role, text, agent, status, sourcePath, changes, editRecord } = history[index]!;
+    const { role, text, agent, status, sourcePath, sourceAttached, changes, editRecord } = history[index]!;
     if (text.length > remaining) return;
-    const row = JSON.stringify({ index, role, text, agent, status, sourcePath,
+    const row = JSON.stringify({ index, role, text, agent, status, sourcePath: sourceAttached ? sourcePath : undefined,
       changes: changes?.map(({ kind, path, oldPath }) => ({ kind, path, oldPath })),
       edit: editRecord && { status: editRecord.status, reverted: editRecord.reverted } });
     const size = utf8.encode(row).length + (selected.size ? 1 : 0);

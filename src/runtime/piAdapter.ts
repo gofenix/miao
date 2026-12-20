@@ -88,7 +88,9 @@ export class PiAdapter implements RuntimeConnection {
           if (event.type === "error") error = event.message;
           else if (event.type !== "session" && event.type !== "completed") observer.event(event);
         }
-      }, false, this.idleMs);
+      }, false, this.idleMs,
+      request.sessionId && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(request.sessionId)
+        ? `No session found matching '${request.sessionId}'` : undefined);
       observer.event({ type: "completed" });
     } catch (failure) {
       if (timeout.signal.aborted && !request.signal?.aborted)

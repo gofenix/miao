@@ -602,9 +602,7 @@ export default class MiaoObsidian extends Plugin {
   private async execute(cwd: string, input: TurnRequest, observer: RuntimeObserver): Promise<void> {
     const { history, ...request } = input;
     request.signal.throwIfAborted();
-    const binding = history?.length
-      ? await bindConversation(request, history, this.historyTool, this.piHistoryExtension).catch(this.report)
-      : undefined;
+    const binding = await bindConversation(request, history ?? [], this.historyTool, this.piHistoryExtension).catch(this.report);
     try {
       if (binding) {
         request.mcpConfigFile = binding.mcpConfigFile;

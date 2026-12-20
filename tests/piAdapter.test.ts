@@ -102,3 +102,30 @@ it("sends the handoff once in Pi CLI and RPC user inputs only", async () => {
     exchange.mockRestore();
   }
 });
+
+describe.skipIf(process.platform === "win32")("Pi RPC missing session diagnostic", () => {
+  const sessionId = "01234567-0123-4567-89ab-0123456789ab";
+  const expected = "No session found matching '" + sessionId + "'\n";
+  it.each([
+    [expected, true],
+    [expected.replace("01234567-", "99999999-"), false],
+    ["secret " + expected, false],
+    [expected + "secret".repeat(100), false]
+  ] as const)("classifies only the exact requested ID (case %#)", async (stderr, lost) => {
+    const adapter = new PiAdapter(2000);
+    const execute = vi.fn<TurnExecutor>((turn, events) =>
+      adapter.run({ ...request, ...turn, env: { ...process.env, MIAO_TEST_STDERR: stderr } }, events));
+    const result = await runTurn(execute, {
+      sessionId, steering: {}, prompt: "ok", signal: new AbortController().signal, images: []
+    }, () => {});
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(!!result.sessionLost).toBe(lost);
+    expect(result.sessionId).toBe(lost ? undefined : sessionId);
+    expect(result.error).not.toMatch(/secret|01234567|99999999/);
+  });
+  it("ignores identical stderr from an unrelated transport", async () => {
+    const io = new Stdio();
+    await expect(io.exchange({ ...request, sessionId, env: { ...process.env, MIAO_TEST_STDERR: expected } },
+      [], {}, () => {})).rejects.toThrow("CLI 未完成回复");
+  });
+});

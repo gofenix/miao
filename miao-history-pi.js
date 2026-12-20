@@ -11,9 +11,11 @@ export default function (pi) {
   const conversation = process.env.MIAO_CONVERSATION;
   if (!cli || (!conversation && !(root && note && body))) return;
   const args = [cli, "mcp"];
+  if (process.env.MIAO_PLUGIN === "1") args.push("--plugin");
   if (conversation) args.push("--conversation", conversation);
   if (root && note && body) {
     args.push("--root", root, "--note", note, "--body", body);
+    if (process.env.MIAO_LOCATION) args.push("--location", process.env.MIAO_LOCATION);
     if (process.env.MIAO_LIVE_BODY) args.push("--live", process.env.MIAO_LIVE_BODY);
   }
   pi.registerMcpServer("miao-history", {

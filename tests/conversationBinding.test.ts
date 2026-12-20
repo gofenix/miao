@@ -47,7 +47,9 @@ it("isolates simultaneous chats, rejects path overrides and removes both files",
   const { args } = await server(one.mcpConfigFile);
   const [list, latest, prior, bad, wrong, forbidden] = ask(args, page({ limit: 1 }), page({ offset: 1 }),
     page({ path: two.env.MIAO_CONVERSATION }), page({ query: "another chat" }), { name: "miao_history_list" });
-  expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual([tool]);
+  expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual([
+    "miao_history_list", "miao_history_show", "miao_history_restore", "miao_history_location", tool
+  ]);
   expect(JSON.parse(latest.result.content[0].text)).toMatchObject({
     messages: [{ text: "second", agent: "pi", status: "done", changes: [{ path: "n.md" }] }], nextOffset: 1
   });
@@ -90,7 +92,7 @@ it("keeps note tools available and pages through long escaped messages without l
   await access(note.mcpConfigFile);
 });
 
-it("registers the conversation alone through the Pi extension without an attached note", async () => {
+it("registers the conversation through the Pi extension without an attached note", async () => {
   const binding = await bindConversation({}, [message("user", "match keyword")], cli, extension);
   cleanup.push(binding);
   for (const key of ["MIAO_NOTE", "MIAO_BODY", "MIAO_HISTORY_ROOT"]) vi.stubEnv(key, undefined);
@@ -166,4 +168,53 @@ it("keeps personal text and images out of the same thread's workspace and paged 
     });
     expect(JSON.parse(search.result.content[0].text).messages).toEqual([]);
   } finally { comments.dispose(); }
+});
+
+it("keeps tool schemas stable across turns and passes Pi location explicitly without stale fallback", async () => {
+  const body = path.join(root, "staging.md");
+  await writeFile(body, "body");
+  const note = await prepareHistoryBinding({ note: "n.md", files: { body }, tools: { history: cli }, historyRoot: root }, extension);
+  cleanup.push(note);
+  const first = await bindConversation({}, [], cli, extension);
+  const attached = await bindConversation(note, [message("user", "earlier")], cli, extension);
+  const detached = await bindConversation({ env: note.env }, [message("user", "later")], cli, extension);
+  cleanup.push(first, attached, detached);
+  const [list, empty] = ask((await server(first.mcpConfigFile)).args, page());
+  expect(JSON.parse(empty.result.content[0].text)).toEqual({ messages: [], nextOffset: null });
+  const { default: register } = await import(extension);
+  for (const binding of [attached, detached]) {
+    for (const [key, value] of Object.entries(binding.env)) vi.stubEnv(key, value);
+    const registerMcpServer = vi.fn();
+    register({ registerMcpServer });
+    const piArgs = registerMcpServer.mock.calls[0]![1].args;
+    if (binding === attached) expect(piArgs[piArgs.indexOf("--location") + 1]).toBe(note.locationFile);
+    else expect(piArgs).not.toContain("--location");
+    vi.stubEnv("MIAO_LOCATION", "stale.json");
+    for (const args of [piArgs, (await server(binding.mcpConfigFile)).args]) {
+      const [tools, location] = ask(args, { name: "miao_history_location" });
+      expect(tools.result.tools).toEqual(list.result.tools);
+      if (binding === attached) expect(JSON.parse(location.result.content[0].text).note).toBe("n.md");
+      else expect(location.error.message).toContain("未绑定笔记");
+    }
+  }
+  expect(ask([cli, "mcp", "--conversation", first.env.MIAO_CONVERSATION])[0].result.tools).toEqual([list.result.tools.at(-1)]);
+});
+
+it("refreshes mutable metadata, text and privacy even when message objects are reused", async () => {
+  const row = message("assistant", "long".repeat(1000));
+  row.changes = [{ kind: "modify", path: "old.md" }];
+  row.editRecord = { base: "", status: "applied", reverted: false, autoMerged: false, addedLines: 0, removedLines: 0, diffLines: [] };
+  const snapshot = async (prefix = false) => {
+    const binding = await bindConversation({}, prefix ? [{ ...message("user", "secret"), personal: true }, row] : [row], cli, extension);
+    cleanup.push(binding);
+    return JSON.parse(await readFile(binding.env.MIAO_CONVERSATION, "utf8"));
+  };
+  expect((await snapshot())[0].index).toBe(0);
+  row.changes[0]!.path = "new.md";
+  row.editRecord.reverted = true;
+  expect(await snapshot(true)).toMatchObject([{ index: 1, edit: { reverted: true }, changes: [{ path: "new.md" }] }]);
+  row.text = '"edited"\n';
+  expect((await snapshot())[0].text).toBe(row.text);
+  row.personal = true;
+  expect(await snapshot()).toEqual([]);
 });

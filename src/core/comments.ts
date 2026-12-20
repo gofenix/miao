@@ -1,7 +1,7 @@
 import { anchorAfterAgentEdit, resolveAnchor } from "./anchorEngine";
 import { firstAsk } from "./handoff";
 import { lineDiff } from "./lineDiff";
-import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
+import { applyNativeSession, changeHistory, conversationContext, resumableNativeSession } from "./nativeSession";
 import { proposedTitle } from "./noteTitle";
 import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
@@ -149,7 +149,7 @@ export class Comments extends Observable {
       const reply = thread.messages.at(-1)!;
       await active.steering.send(text);
       if (!this.live(active.note, thread)) return;
-      thread.messages.splice(thread.messages.indexOf(reply), 0, message("user", text));
+      thread.messages.splice(thread.messages.indexOf(reply), 0, { ...message("user", text), replyId: reply.id });
       this.publish();
       await this.saveThread(active.note).catch(this.report);
       return;
@@ -533,6 +533,7 @@ export class Comments extends Observable {
     const next = text.trim();
     if (!next && !entry.attachments?.length) throw new Error("评论不能为空。");
     if (next === entry.text) return;
+    changeHistory(thread, thread.messages.indexOf(entry), false);
     entry.text = next;
     entry.editedAt = Date.now();
     this.publish();
@@ -546,13 +547,17 @@ export class Comments extends Observable {
     if (thread.messages.length === 1) return this.setResolved(id, true, true);
     const files = entry.attachments?.map(file => file.path) ?? [];
     const removedIndex = thread.messages.indexOf(entry);
-    for (const binding of Object.values(thread.runtimeSessions ?? {})) {
-      if (binding && removedIndex < binding.count) binding.count--;
+    changeHistory(thread, removedIndex, true);
+    if (entry.role === "assistant" && thread.messages[removedIndex - 1]?.role === "user") {
+      for (let i = firstAsk(thread.messages, removedIndex); i < removedIndex; i++) {
+        const ask = thread.messages[i]!;
+        if (!ask.personal) ask.replyId ??= entry.id;
+      }
     }
     // In legacy threads deleting the ask must not pair its reply with an
     // earlier unmarked personal note. Keep real steering follow-ups intact.
     const previous = thread.messages[removedIndex - 1];
-    if (entry.role === "user" && previous?.role === "user" && !previous.personal) {
+    if (entry.role === "user" && previous?.role === "user" && !previous.personal && !previous.replyId) {
       let reply = removedIndex + 1;
       while (thread.messages[reply]?.role === "user") reply++;
       if (thread.messages[reply] && (entry.personal || firstAsk(thread.messages, reply) === removedIndex)) previous.personal = true;
@@ -695,6 +700,7 @@ export class Comments extends Observable {
     const user = thread.messages.at(-1)!;
     const reply = message("assistant", "");
     reply.agent = runtime.agent;
+    user.replyId = reply.id;
     thread.messages.push(reply);
     this.publish();
     try {

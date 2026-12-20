@@ -75,3 +75,12 @@ it("passes raw prompt and handoff separately and never replays a missing resume"
   expect(execute).toHaveBeenCalledTimes(1);
   expect(result.sessionLost).toBe(true);
 });
+
+it("rebuilds same-engine legacy messages after session loss, even after an ID-only stop", () => {
+  const record = { messages: [...pair("pi", "first"), ...pending], runtimeSession: "legacy", sessionProtocol: SESSION_PROTOCOL };
+  expect(conversationContext(record, "pi").handoff).toBeUndefined();
+  applyNativeSession(record, "pi", { status: "error", sessionLost: true }, 4);
+  expect(texts(conversationContext(record, "pi").handoff)).toEqual(["first-ask", "first-answer"]);
+  applyNativeSession(record, "pi", { status: "stopped", sessionId: "new", text: " " }, 4);
+  expect(texts(conversationContext(record, "pi").handoff)).toEqual(["first-ask", "first-answer"]);
+});

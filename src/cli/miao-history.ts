@@ -67,10 +67,10 @@ async function resolveBound(flags: Args): Promise<BoundPaths> {
   const root = requireFlag(flags, "root");
   let note = flags.note?.trim();
   let bodyPath = flags.body?.trim();
-  let livePath = flags.live?.trim() || process.env.MIAO_LIVE_BODY?.trim();
+  const livePath = flags.live?.trim() || (flags.plugin ? undefined : process.env.MIAO_LIVE_BODY?.trim());
   let location: unknown;
   // Prefer --location (mcp config argv) so Codex-filtered process env still loads selection/anchor.
-  const locationPath = flags.location?.trim() || process.env.MIAO_LOCATION?.trim();
+  const locationPath = flags.location?.trim() || (flags.plugin ? undefined : process.env.MIAO_LOCATION?.trim());
   if (locationPath) {
     location = JSON.parse(await readFile(locationPath, "utf8"));
     const loc = location as { note?: string; files?: { body?: string }; historyRoot?: string };
@@ -251,9 +251,12 @@ async function conversationPage(file: string, args: Record<string, unknown>): Pr
 
 async function runMcp(flags: Args): Promise<void> {
   const conversation = flags.conversation;
-  const bound = flags.root || !conversation ? await resolveBound(flags) : undefined;
+  const bound = flags.root || (!flags.plugin && !conversation) ? await resolveBound(flags) : undefined;
   const history = bound && new NoteHistory(fsStore(bound.root));
-  const tools = [...(bound ? TOOLS : []), ...(conversation ? [conversationTool] : [])];
+  // Plugin sessions keep a constant tool prefix across attachment changes.
+  // Standalone invocations still advertise only the tools explicitly bound.
+  const tools = flags.plugin ? [...TOOLS, conversationTool]
+    : [...(bound ? TOOLS : []), ...(conversation ? [conversationTool] : [])];
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const send = (message: unknown) => {
     process.stdout.write(JSON.stringify(message) + "\n");
@@ -285,6 +288,8 @@ async function runMcp(flags: Args): Promise<void> {
         const toolArgs = (params.arguments ?? {}) as Record<string, unknown>;
         let text: string;
         if (name === conversationTool.name && conversation) text = await conversationPage(conversation, toolArgs);
+        else if (flags.plugin && name === conversationTool.name) text = JSON.stringify({ messages: [], nextOffset: null });
+        else if (flags.plugin && !bound && TOOLS.some(tool => tool.name === name)) throw new Error("当前对话未绑定笔记。");
         else if (bound && history) text = JSON.stringify(await callTool(history, bound, name, toolArgs), null, 2);
         else throw new Error("未知工具：" + name);
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });

@@ -21,29 +21,55 @@ export function resumableNativeSession(record: NativeSessionRecord, agent: Agent
   return undefined;
 }
 
-// A legacy single-engine record has no cursor. Ignore the in-flight turn and
-// never infer delivery from an interrupted or failed assistant message.
+function delivered(result: { status?: Message["status"]; text?: string }): boolean {
+  return result.status === "done" || (result.status === "stopped" && !!result.text?.trim());
+}
+
+// A legacy single-engine record has no cursor. Ignore the in-flight turn.
 function lastDelivered(messages: Message[], agent: AgentKind): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i]!;
-    if (item.role === "assistant" && item.agent === agent && item.status === "done") return i + 1;
+    if (item.role === "assistant" && item.agent === agent && delivered(item)) return i + 1;
   }
   return 0;
+}
+
+function deliveryCursor(record: NativeSessionRecord, history: Message[], agent: AgentKind): number {
+  const binding = record.runtimeSessions?.[agent];
+  const count = binding?.protocol === SESSION_PROTOCOL && binding.id ? binding.count : undefined;
+  // Older migrations could point at another engine's reply.
+  const end = count ? history[count - 1] : undefined;
+  return count === 0 || (count !== undefined && Number.isInteger(count) && end?.role === "assistant"
+    && end.agent === agent && delivered(end)) ? count : lastDelivered(history, agent);
+}
+
+function invalidate(record: NativeSessionRecord, agent: AgentKind) {
+  delete record.runtimeSessions?.[agent];
+  if ((record.runtimeAgent ?? "pi") === agent) {
+    record.runtimeSession = undefined;
+    record.sessionProtocol = undefined;
+  }
+}
+
+export function changeHistory(record: NativeSessionRecord & { messages: Message[] }, index: number, removed: boolean) {
+  const agents = new Set(Object.keys(record.runtimeSessions ?? {}) as AgentKind[]);
+  if (record.runtimeSession) agents.add(record.runtimeAgent ?? "pi");
+  for (const agent of agents) {
+    const binding = record.runtimeSessions?.[agent];
+    const count = deliveryCursor(record, record.messages, agent);
+    if (index >= count) continue;
+    if (!record.messages[index]!.personal) invalidate(record, agent);
+    else if (removed && binding) binding.count = count - 1;
+  }
 }
 
 export function conversationContext(record: NativeSessionRecord & { messages: Message[] }, agent: AgentKind):
   Pick<TurnRequest, "history" | "handoff"> {
   const history = record.messages.slice(0, -2);
-  let start: number | undefined;
-  if (resumableNativeSession(record, agent)) {
-    const mapped = record.runtimeSessions?.[agent];
-    const count = mapped?.protocol === SESSION_PROTOCOL && mapped.id ? mapped.count : undefined;
-    // Older migrations could point at another engine's reply.
-    const end = count ? history[count - 1] : undefined;
-    start = count === 0 || (count !== undefined && Number.isInteger(count) && end?.role === "assistant"
-      && end.agent === agent && end.status === "done") ? count : lastDelivered(history, agent);
-  }
-  const handoff = buildHandoff(history, agent, start);
+  const start = resumableNativeSession(record, agent) ? deliveryCursor(record, history, agent) : 0;
+  if (start === history.length) return { history };
+  // No confirmed delivery (including a new ID with no output): rebuild once from visible history.
+  const handoff = buildHandoff(history, agent, start || undefined, !start);
   return handoff ? { history, handoff } : { history };
 }
 
@@ -54,7 +80,7 @@ export function conversationContext(record: NativeSessionRecord & { messages: Me
 export function applyNativeSession(
   record: NativeSessionRecord,
   agent: AgentKind,
-  result: Partial<Pick<TurnResult, "sessionId" | "sessionLost" | "status">>,
+  result: Partial<Pick<TurnResult, "sessionId" | "sessionLost" | "status" | "text">>,
   count: number
 ): void {
   const sessions = record.runtimeSessions ??= {};
@@ -63,11 +89,12 @@ export function applyNativeSession(
   if (record.runtimeSession && record.sessionProtocol === SESSION_PROTOCOL && !sessions[prior])
     sessions[prior] = { id: record.runtimeSession, count: lastDelivered(record.messages?.slice(0, -2) ?? [], prior), protocol: SESSION_PROTOCOL };
   record.runtimeAgent = agent;
-  if (result.sessionLost) delete sessions[agent];
+  if (result.sessionLost) invalidate(record, agent);
   else if (result.sessionId) {
     const old = sessions[agent];
     const previous = old?.id === result.sessionId && old.protocol === SESSION_PROTOCOL ? old.count : 0;
-    sessions[agent] = { id: result.sessionId, count: result.status === "done" ? count : previous, protocol: SESSION_PROTOCOL };
+    const received = delivered(result);
+    sessions[agent] = { id: result.sessionId, count: received ? count : previous, protocol: SESSION_PROTOCOL };
   }
   const kept = sessions[agent];
   if (kept?.id && kept.protocol === SESSION_PROTOCOL) {

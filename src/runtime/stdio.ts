@@ -14,7 +14,8 @@ export class Stdio {
   stopAll(): void { for (const cancel of [...this.active]) cancel(); }
 
   exchange<T>(request: RuntimeRequest, args: string[], initial: Frame,
-    handle: (frame: Frame, channel: Channel<T>) => void, singleInput = false, timeout = 180000): Promise<T> {
+    handle: (frame: Frame, channel: Channel<T>) => void, singleInput = false, timeout = 180000,
+    missingSessionDiagnostic?: string): Promise<T> {
     return new Promise((resolve, reject) => {
       const { signal } = request;
       signal?.throwIfAborted();
@@ -56,13 +57,22 @@ export class Stdio {
         touch();
         try { buffer.push(chunk); } catch (error) { fail(error); }
       });
-      // Do not persist CLI diagnostics with potential credentials in chat.
-      child.stderr!.resume();
+      // Only compare the exact, opt-in startup diagnostic. Never publish raw stderr.
+      let diagnostic = "";
+      if (missingSessionDiagnostic) child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+        if (diagnostic.length <= 128) diagnostic = (diagnostic + chunk).slice(0, 129);
+      });
+      else child.stderr!.resume();
       child.on("exit", () => owned.stop());
       child.on("close", code => {
         closed = true;
         if (ended) return;
         try { buffer.flush(); } catch (error) { fail(error); }
+        if (code === 1 && missingSessionDiagnostic && diagnostic.length <= 128 &&
+            diagnostic.replace(/\r?\n$/, "") === missingSessionDiagnostic) {
+          fail(new Error("session not found"));
+          return;
+        }
         fail(new Error("CLI 未完成回复（" + code + "）。请在终端检查 CLI 登录和模型设置。"));
       });
       touch();

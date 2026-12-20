@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 const prompt = process.argv.at(-1);
 const show = value => console.log(JSON.stringify(value));
-if (process.argv.includes("rpc")) {
+if (process.env.MIAO_TEST_STDERR) {
+  const text = process.env.MIAO_TEST_STDERR;
+  process.stderr.write(text.slice(0, 15));
+  setTimeout(() => {
+    process.stderr.write(text.slice(15));
+    process.exitCode = 1;
+  }, 20);
+} else if (process.argv.includes("rpc")) {
   require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
     const frame = JSON.parse(line);
     show({ type: "response", command: frame.type, success: true, data: { sessionId: "sid" } });

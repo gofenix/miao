@@ -375,7 +375,7 @@ export class InlineAgent extends Observable {
     const { session } = active;
     const reply = session.messages.at(-1)!;
     await active.steering.send!(text);
-    session.messages.splice(session.messages.indexOf(reply), 0, message("user", text));
+    session.messages.splice(session.messages.indexOf(reply), 0, { ...message("user", text), replyId: reply.id });
   }
 
   queuedAction(id: string, key: string | InlineFollowUp): QueuedAction {
@@ -702,6 +702,7 @@ export class InlineAgent extends Observable {
   private async run(session: InlineSession, active: ActiveRun, runtime: RuntimeChoice, correction: boolean): Promise<void> {
     const reply = message("assistant", "");
     reply.agent = runtime.agent;
+    session.messages.at(-1)!.replyId = reply.id;
     session.messages.push(reply);
     // Align reply.at with the turn clock so durationMs matches the progress row.
     reply.at = session.turnStartedAt ?? reply.at;
