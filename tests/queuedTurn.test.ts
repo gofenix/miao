@@ -72,7 +72,7 @@ async function running(kind: "chat" | "comment" | "inline", agent: AgentKind = "
   const board = new PresenceBoard();
   const inline = new InlineAgent(notes, work, board, report, () => runtime);
   cleanup.push(() => { inline.dispose(); board.dispose(); });
-  const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "first"), { id } = session;
+  const session = inline.beginCompose("n.md", { from: 0, to: 4 }, "first"), { id } = session;
   await inline.send(id, "first", undefined, true);
   await started.promise;
   return {

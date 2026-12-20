@@ -7,12 +7,13 @@ import { editPending, finishSteering, liveAction, promoteSteer, type QueuedActio
 import { Observable } from "./observable";
 import { NoteGate } from "./noteGate";
 import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
-import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Reaction, type TitleChange, type TextAnchor } from "./types";
+import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Range, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { mentionedAgent, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
 export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
+  block?: Range;
   onLive: (result: Pick<TurnResult, "segments" | "text"> & { retrying?: boolean }) => void;
 };
 export type DocResult = TurnResult & { proposed?: string; proposedTitle?: string };

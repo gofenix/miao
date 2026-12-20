@@ -141,12 +141,12 @@ it("preserves non-overlapping human text below the slash anchor on writeback", a
   const board = new PresenceBoard();
   const execute: DocExecutor = async ({ onLive }) => {
     onLive({ text: "x", segments: [] });
-    // Human typed below the zero-width slash anchor while the agent rewrote the first line.
+    // Human typed below the selected block while the agent rewrote the first line.
     doc = "alpha\n其他的呢\n";
     return { status: "done", text: "x", segments: [], proposed: "ALPHA\n\n", sessionId: "s" };
   };
   const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
-  const session = inline.beginCompose("n.md", { from: 6, to: 6 }, "rewrite");
+  const session = inline.beginCompose("n.md", { from: 0, to: 5 }, "rewrite");
   await inline.send(session.id, "rewrite alpha");
   if (session.phase === "conflict") {
     // Unsafe merge → keep human text via conflict protection.

@@ -23,7 +23,7 @@ it("refreshes stale previews without writing and reopens the latest draft after 
     });
   const inline = create();
   const session = inline.restorePersisted("id", {
-    notePath: "Note.md", range: { from: 0, to: 0 }, prompt: "rewrite", base, current: "H1\nB\nC\n", proposed
+    notePath: "Note.md", range: { from: 0, to: 1 }, prompt: "rewrite", base, current: "H1\nB\nC\n", proposed
   })!;
   inline.markConflictReviewed("id");
   const previews: string[] = [];
@@ -51,4 +51,23 @@ it("refreshes stale previews without writing and reopens the latest draft after 
   expect(saved.has("id")).toBe(false);
   reopened.dispose();
   board.dispose();
+});
+
+it("keeps a legacy out-of-scope draft available to discard, never to write", async () => {
+  const board = new PresenceBoard();
+  const unexpected = async (): Promise<never> => { throw new Error("unexpected access"); };
+  let removed = "";
+  const inline = new InlineAgent({ read: unexpected, readTitle: unexpected, update: unexpected, renameTitle: unexpected },
+    unexpected, board, unexpected, () => ({ agent: "pi", model: "", thinking: "" }), undefined, undefined, undefined,
+    { save: unexpected, remove: async id => { removed = id; } });
+  try {
+    const s = inline.restorePersisted("legacy", { notePath: "n.md", base: "abc", current: "abc", proposed: "Xbc",
+      prompt: "old", range: { from: 1, to: 2 } })!;
+    expect(s.draft?.proposed).toBe("Xbc");
+    expect(s.error).toContain("Vault Chat");
+    await expect(inline.resolveConflict(s.id, "overwrite")).rejects.toThrow("Vault Chat");
+    await inline.resolveConflict(s.id, "keep");
+    expect(removed).toBe("legacy");
+    expect(s.draft).toBeUndefined();
+  } finally { inline.dispose(); board.dispose(); }
 });

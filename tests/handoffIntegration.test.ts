@@ -137,7 +137,7 @@ describe("cross-engine handoff at dispatch", () => {
         current = "human\nsecond\n";
         return { ...result, proposed: "agent\nsecond\n" };
       }, board, vi.fn(), () => pi);
-      const { id } = inline.beginCompose("n.md", { from: 0, to: 0 }, "one");
+      const { id } = inline.beginCompose("n.md", { from: 0, to: 5 }, "one");
       await inline.send(id, "origin", pi);
       expect(inline.sessions.get(id)?.phase).toBe("conflict");
       await inline.resolveConflict(id, action);

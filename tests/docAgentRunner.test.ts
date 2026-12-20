@@ -31,6 +31,7 @@ it("prepares an isolated note snapshot and attachment copies, then removes the w
         anchor: { from: 7, to: 16, target: "body" }
       });
       expect(context).not.toHaveProperty("messages");
+      expect(context).not.toHaveProperty("writeScope");
       expect(request.prompt).toBe("@Pi edit");
       expect(request.instructions).toBeUndefined();
       expect((await readdir(cwd)).sort()).toEqual(["before.md", "context.json", "new.png", "old.png", "target.md", "title.txt"]);
@@ -280,5 +281,47 @@ it.each(["done", "error", "stopped"] as const)("keeps the edited body when the t
   expect(result.error).toContain("title.txt");
   if (status === "error") expect(result.error).toContain("tool failed");
   expect(result.proposed).toBe("recover me");
+  expect(result.proposedTitle).toBeUndefined();
+});
+
+it.each(["", "原文🌱"])("describes an inline block %j in full-note UTF-16 coordinates", async selected => {
+  const prefix = "前文🙂\r\n", suffix = "\r\n后文";
+  const base = prefix + selected + suffix, prompt = "调整这里";
+  const block = { from: prefix.length, to: prefix.length + selected.length };
+  const run = docAgentRunner(async (cwd, request, observer) => {
+    const location = JSON.parse(await readFile(path.join(cwd, "context.json"), "utf8"));
+    expect(location.writeScope).toEqual({ file: "target.md", ...block });
+    expect(location.anchor).toEqual({ target: "body", ...block });
+    expect(base.slice(location.writeScope.from, location.writeScope.to)).toBe(selected);
+    expect(request.prompt).toBe(prompt);
+    expect(request.instructions).toBeUndefined();
+    for (const file of ["target.md", "before.md"]) expect(await readFile(path.join(cwd, file), "utf8")).toBe(base);
+    await writeFile(path.join(cwd, "target.md"), prefix + "新文" + suffix);
+    observer.event({ type: "text", delta: "ok" });
+  }, relative => relative);
+  const result = await run({
+    note: { path: "note.md", title: "note" }, base, block,
+    thread: { id: "inline", anchor: makeAnchor(base, { from: 0, to: 2 })!, messages: [message("user", prompt)] },
+    request: { prompt, signal: new AbortController().signal, images: [] }, onLive: vi.fn()
+  });
+  expect(result).toMatchObject({ status: "done", proposed: prefix + "新文" + suffix });
+});
+
+it.each(["deleted", "invalid UTF-8", "invalid title"])("rejects a block edit without a recoverable body when title.txt is %s", async failure => {
+  const block = { from: 1, to: 2 };
+  const run = docAgentRunner(async cwd => {
+    await writeFile(path.join(cwd, "target.md"), "aBc");
+    const title = path.join(cwd, "title.txt");
+    if (failure === "deleted") await rm(title);
+    else await writeFile(title, failure === "invalid UTF-8" ? Buffer.from([0xff]) : "bad/title");
+  }, file => file);
+  const result = await run({
+    note: { path: "doc.md", title: "doc" }, base: "abc", block,
+    thread: { id: crypto.randomUUID(), anchor: makeAnchor("abc", block)!, messages: [message("user", "edit")] },
+    request: { prompt: "edit", signal: new AbortController().signal, images: [] }, onLive: vi.fn()
+  });
+  expect(result.status).toBe("error");
+  expect(result.error).toBeTruthy();
+  expect(result.proposed).toBeUndefined();
   expect(result.proposedTitle).toBeUndefined();
 });

@@ -147,9 +147,15 @@ function History({ paint, actions }: PanelProps) {
 }
 
 function Conflict({ paint, actions }: PanelProps) {
-  const regions = actions.conflictSummary(paint.id);
   const resolve = (choice: "keep" | "overwrite") =>
     void Promise.resolve(actions.resolve(paint.id, choice, paint.current)).catch(actions.report);
+  const keep = h("button", { type: "button", class: "miao-text-button miao-inline-keep", onClick: () => resolve("keep") }, "保留当前版本");
+  if (actions.session(paint.id)?.draft?.readOnly) {
+    return h("div", { class: "miao-inline-conflict" },
+      h("details", { class: "miao-inline-conflict-hunk" }, h("summary", null, "查看旧草稿（只读）"),
+        h("pre", { class: "is-proposed" }, paint.proposed || "（空）")), keep);
+  }
+  const regions = actions.conflictSummary(paint.id);
   return h("div", { class: "miao-inline-conflict" },
     h("div", { class: "miao-inline-status" }, regions.length
       ? `有 ${regions.length} 处冲突，采用 AI 版本仅替换冲突部分`
@@ -159,7 +165,7 @@ function Conflict({ paint, actions }: PanelProps) {
       h("div", { class: "miao-inline-conflict-grid" },
         h("pre", { class: "is-current" }, region.currentText || "（空）"),
         h("pre", { class: "is-proposed" }, region.proposedText || "（空）")))),
-    h("button", { type: "button", class: "miao-text-button miao-inline-keep", onClick: () => resolve("keep") }, "保留当前版本"),
+    keep,
     h("button", { type: "button", class: "miao-text-button miao-inline-take", onClick: () => resolve("overwrite") }, "采用 AI 版本"));
 }
 

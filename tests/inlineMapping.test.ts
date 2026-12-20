@@ -58,7 +58,7 @@ it.each([true, false])("relocates a queued background turn after insertion above
   } finally { release(); inline.dispose(); board.dispose(); }
 });
 
-it.each([true, false])("moves the follow-up caret once after a write (open editor %s)", async open => {
+it.each([true, false])("moves the full follow-up block once after concurrent changes above a write (open editor %s)", async open => {
   let doc = "above\ntarget\nend";
   const board = new PresenceBoard();
   const calls: number[] = [];
@@ -66,11 +66,15 @@ it.each([true, false])("moves the follow-up caret once after a write (open edito
     read: async () => doc, readTitle: async () => "note", renameTitle: vi.fn(),
     update: async (_, change) => {
       doc = change(doc);
-      if (open) view.dispatch({ changes: { from: 0, insert: "intro\n" } });
+      if (open) view.dispatch({ changes: { from: 12, to: 18, insert: "rewritten" } });
     }
   }, async job => {
     calls.push(job.thread.anchor.offsetHint);
-    return { status: "done", text: "ok", segments: [], proposed: calls.length === 1 ? "intro\n" + doc : doc };
+    if (calls.length === 1) {
+      doc = "intro\n" + doc;
+      if (open) view.dispatch({ changes: { from: 0, insert: "intro\n" } });
+    }
+    return { status: "done", text: "ok", segments: [], proposed: job.base.replace("target", "rewritten") };
   }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }));
   const view = new EditorView({ doc, extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report: vi.fn() })] });
   try {
@@ -79,7 +83,8 @@ it.each([true, false])("moves the follow-up caret once after a write (open edito
     await inline.send(session.id, "continue", undefined, true);
     await running;
     expect(calls).toEqual([6, 12]);
-    expect(session.range).toEqual({ from: 12, to: 12 });
+    expect(session.range).toEqual({ from: 12, to: 21 });
+    expect(session.anchor?.quote).toBe("rewritten");
     doc = "new\n" + doc;
     await inline.send(session.id, "background");
     expect(calls[2]).toBe(16);
@@ -98,5 +103,97 @@ it("does not run against unrelated text replacing a background selection", async
     expect(run).not.toHaveBeenCalled();
     expect(session.phase).toBe("error");
     expect(session.error).toContain("重新选择");
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it.each([
+  { base: "abc", proposed: "Xabc", from: 1, to: 2 },
+  { base: "abc", proposed: "abX", from: 1, to: 1 },
+  { base: "aaaa", proposed: "aaa", from: 2, to: 2 },
+  { base: "abc", proposed: "aXc", from: 1, to: 2, proposedTitle: "changed" }
+])("refuses out-of-block work, including stopped drafts and retries ($proposed)", async sample => {
+  const board = new PresenceBoard(), update = vi.fn(), save = vi.fn();
+  let attempts = 0;
+  const inline = new InlineAgent({
+    read: async () => sample.base, readTitle: async () => "note", update, renameTitle: vi.fn()
+  }, async job => {
+    expect(job.block).toEqual({ from: sample.from, to: sample.to });
+    return { ...sample, status: ++attempts === 1 ? "stopped" : "done", text: "ok", segments: [] };
+  }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }), undefined, undefined, undefined,
+  { save, remove: vi.fn() });
+  try {
+    const s = inline.openCompose("n.md", { from: sample.from, to: sample.to });
+    for (const prompt of ["write", "retry"]) {
+      await inline.send(s.id, prompt);
+      expect(s.phase).toBe("error");
+      expect(s.error).toContain("Vault Chat");
+      expect(s.draft).toBeUndefined();
+      expect(board.get(s.id)).toBeUndefined();
+      await inline.resolveConflict(s.id, "overwrite");
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it("owns the whole inserted block through queue, continuation and a repeated prefix", async () => {
+  const board = new PresenceBoard(), applied = vi.fn();
+  let doc = "abcabc";
+  const calls: unknown[] = [];
+  const inline = new InlineAgent({
+    read: async () => doc, readTitle: async () => "note", renameTitle: vi.fn(),
+    update: async (_, transform) => { doc = transform(doc); }
+  }, async ({ block, request }) => {
+    calls.push([block, request.sessionId]);
+    return { status: "done", text: "", segments: [], sessionId: "native",
+      proposed: "abc" + ["abc", "aBc", "longer"][calls.length - 1] + "abc" };
+  }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }), applied);
+  try {
+    const s = inline.openCompose("n.md", 3);
+    const pending = inline.send(s.id, "insert");
+    await inline.send(s.id, "capitalize", undefined, true);
+    await pending;
+    inline.resumeCompose(s.id);
+    await inline.send(s.id, "longer");
+    expect(doc).toBe("abclongerabc");
+    expect(calls).toEqual([[{ from: 3, to: 3 }, undefined], [{ from: 3, to: 6 }, "native"], [{ from: 3, to: 6 }, "native"]]);
+    expect(applied.mock.calls.map(([event]) => event.changed)).toEqual([[{ from: 3, to: 6 }], [{ from: 3, to: 6 }], [{ from: 3, to: 9 }]]);
+    expect(s.anchor?.quote).toBe("longer");
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it("never transfers a deleted block to its identical sibling, even on explicit adoption", async () => {
+  const board = new PresenceBoard();
+  let doc = "a\na\n";
+  const inline = new InlineAgent({
+    read: async () => doc, readTitle: async () => "note", renameTitle: vi.fn(),
+    update: async (_, transform) => { doc = transform(doc); }
+  }, async () => {
+    doc = "a\n";
+    inline.mapNote("n.md", [{ from: 0, to: 2, insert: "" }]);
+    return { status: "done", text: "", segments: [], proposed: "b\na\n" };
+  }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }));
+  try {
+    const s = inline.openCompose("n.md", { from: 0, to: 2 }, "", doc);
+    await inline.send(s.id, "change first");
+    expect(s.phase).toBe("conflict");
+    expect(s.range).toEqual({ from: 0, to: 0 });
+    await expect(inline.resolveConflict(s.id, "overwrite")).rejects.toThrow("无法安全定位");
+    expect(doc).toBe("a\n");
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it("keeps internal replacements and excludes insertions at either edge", () => {
+  const board = new PresenceBoard();
+  const inline = new InlineAgent({ read: vi.fn(), readTitle: vi.fn(), renameTitle: vi.fn(), update: vi.fn() },
+    vi.fn(), board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }));
+  try {
+    const s = inline.openCompose("n.md", { from: 2, to: 5 });
+    inline.mapNote("n.md", [{ from: 2, to: 3, insert: "ab" }]);
+    expect(s.range).toEqual({ from: 2, to: 6 });
+    inline.mapNote("n.md", [{ from: 2, to: 6, insert: "x" }]);
+    expect(s.range).toEqual({ from: 2, to: 3 });
+    inline.mapNote("n.md", [{ from: 3, to: 3, insert: "!" }, { from: 2, to: 2, insert: "?" }]);
+    expect(s.range).toEqual({ from: 3, to: 4 });
   } finally { inline.dispose(); board.dispose(); }
 });

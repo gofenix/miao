@@ -111,7 +111,7 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     inline.stop(session.id);
     expect(input(".miao-inline-input")).toBe(follow);
     await vi.waitFor(() => expect(button(".miao-queue-send").title).toBe("立即发送"));
-    session.draft = { base: "a", current: "b", proposed: "c" };
+    session.draft = { base: "a", current: "b", proposed: "c", block: { from: 0, to: 1 } };
     inline.setExpanded(session.id, true);
     await vi.waitFor(() => expect(button(".miao-queue-send").disabled).toBe(true));
     delete session.draft;
@@ -142,7 +142,7 @@ function mountInline() {
   const mount = () => new EditorView({ doc: note, parent: document.body,
     extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report })] });
   let view = mount();
-  const session = inline.openCompose("n.md", 0);
+  const session = inline.openCompose("n.md", { from: 0, to: note.length });
   const find = <T extends HTMLElement = HTMLButtonElement>(selector: string) => view.dom.querySelector<T>(selector)!;
   return {
     inline, session, execute, report, find, input: () => find<HTMLTextAreaElement>(".miao-inline-input"),
@@ -271,5 +271,20 @@ it("returns to the same session after reviewing and closing a completed write", 
     await vi.waitFor(() => expect(input()?.value).toBe("next instruction"));
     expect(execute).toHaveBeenCalledOnce();
     expect(app.note()).toBe("changed");
+  } finally { app.dispose(); }
+});
+
+it("shows an old out-of-block draft read-only and lets the user discard it", async () => {
+  const app = mountInline();
+  try {
+    app.inline.cancelCompose(app.session.id);
+    app.inline.restorePersisted("old", { notePath: "n.md", base: "text", current: "text",
+      proposed: "replaced", range: { from: 1, to: 2 }, prompt: "old" });
+    await vi.waitFor(() => expect(app.find(".miao-inline-keep")).toBeTruthy());
+    expect(app.find(".miao-inline-take")).toBeNull();
+    expect(app.find(".miao-inline-conflict pre").textContent).toBe("replaced");
+    app.find(".miao-inline-keep").click();
+    await vi.waitFor(() => expect(app.find(".miao-inline-conflict")).toBeNull());
+    expect(app.note()).toBe("text");
   } finally { app.dispose(); }
 });

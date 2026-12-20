@@ -68,7 +68,7 @@ it.each(["comment", "inline", "rename", "human"] as const)(
     try {
       await comments.open(file.path);
       comments.startDraft(makeAnchor(original, { from: 0, to: 5 })!);
-      const session = inline.openCompose(file.path, 16);
+      const session = inline.openCompose(file.path, { from: 16, to: 21 });
       const comment = comments.send("comment", [], undefined, runtime);
       const writing = inline.send(session.id, "inline");
       await Promise.all([commentStarted.ready, inlineStarted.ready]);
@@ -76,7 +76,7 @@ it.each(["comment", "inline", "rename", "human"] as const)(
       await saving.ready;
       (first === "inline" ? commentReady : inlineReady).release();
       // Another note can complete while the first is still waiting for disk.
-      const independent = inline.openCompose(other.path, 0);
+      const independent = inline.openCompose(other.path, { from: 16, to: 21 });
       await inline.send(independent.id, "other");
       expect(other.text).toContain("Z");
       expect(events).toEqual(["write", "save"]);
@@ -126,7 +126,7 @@ it("waits for manual conflict adoption to persist before reading the next turn",
   try {
     inline.restorePersisted("draft", {
       notePath: "note.md", base: original, current: original, proposed: "edited",
-      prompt: "edit", range: { from: 0, to: 0 }
+      prompt: "edit", range: { from: 0, to: original.length }
     });
     const applied = inline.resolveConflict("draft", "overwrite");
     await saving.ready;

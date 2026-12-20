@@ -1,10 +1,10 @@
 import { insertionAnchor, makeAnchor, resolveAnchor } from "./anchorEngine";
-import { changedRanges } from "./appliedEdits";
+import { blockText, currentBlock, mapBlock, outsideBlock } from "./inlineBlock";
 import type { DocExecutor, NoteAccess } from "./comments";
-import { editsWithOffsets, lineDiff } from "./lineDiff";
+import { lineDiff } from "./lineDiff";
 import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
-import { mapPoint, mapPos, mapRangeThrough, rangesOverlap, type TextChange } from "./positionMap";
+import { rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
 import { NoteGate } from "./noteGate";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
@@ -31,20 +31,9 @@ function inlineAnchor(source: string | EditorText, range: Range): TextAnchor {
   return anchor;
 }
 
-function afterWrite(session: InlineSession, original: Range, before: string, after: string): void {
-  let at = session.range.from;
-  // An open editor has already mapped the position. Background writes have
-  // no CM transaction, so account for both external drift and this write.
-  if (session.range === original) {
-    if (session.anchor) at = resolveAnchor(session.anchor, before).range?.from ?? at;
-    if (before.slice(0, at) !== after.slice(0, at)) {
-      for (const edit of editsWithOffsets(before, after).reverse()) {
-        at = mapPos(at, { from: edit.from, to: edit.to, insert: edit.text }, -1);
-      }
-    }
-  }
-  session.anchor = insertionAnchor(after, at);
-  session.range = { from: session.anchor.offsetHint, to: session.anchor.offsetHint };
+function afterWrite(session: InlineSession, from: number, text: string, after: string): void {
+  session.range = { from, to: from + text.length };
+  session.anchor = inlineAnchor(after, session.range);
 }
 
 export type InlinePhase = "compose" | "running" | "writing" | "done" | "conflict" | "stopped" | "error";
@@ -84,7 +73,7 @@ export type InlineSession = RuntimeScope & {
   messages: Message[];
   expanded: boolean;
   /** Soft conflict draft: keep user text + proposed for recovery. */
-  draft?: { base: string; current: string; proposed: string; reviewedAt?: number };
+  draft?: { base: string; current: string; proposed: string; block: Range; readOnly?: boolean; reviewedAt?: number };
   /** Hide the teal chrome while keeping the session for hover undo / resume. */
   quiet?: boolean;
   runtimeSession?: string;
@@ -114,7 +103,6 @@ type ActiveRun = QueueTurn & {
   session: InlineSession;
   writing: boolean;
   directInput?: { text: string; edited: boolean };
-  base: string;
 };
 
 function editRecord(
@@ -277,13 +265,7 @@ export class InlineAgent extends Observable {
     if (!changes.length) return;
     for (const session of this.sessions.values()) {
       if (session.notePath !== notePath) continue;
-      const mapped = session.range.from < session.range.to ? mapRangeThrough(session.range, changes) : undefined;
-      // A collapsed or deleted selection follows the block widget's left association.
-      if (mapped) session.range = mapped;
-      else {
-        const at = mapPoint(session.range.from, changes, -1);
-        session.range = { from: at, to: at };
-      }
+      session.range = mapBlock(session.range, changes);
       session.anchor = doc ? inlineAnchor(doc, session.range) : undefined;
     }
     // Presence ranges are mapped once by presenceExtension; syncPresence would double-shift them.
@@ -454,6 +436,11 @@ export class InlineAgent extends Observable {
       if (reply?.role === "assistant") reply.editRecord = edit;
     };
     if (action === "keep") {
+      const range = currentBlock(draft.base, draft.current, draft.block, true);
+      if (range) {
+        session.range = range;
+        session.anchor = inlineAnchor(draft.current, range);
+      }
       session.phase = "done";
       session.error = undefined;
       setEdit(editRecord(draft.base, draft.proposed, "kept", draft.current, draft.current));
@@ -466,11 +453,14 @@ export class InlineAgent extends Observable {
     if (displayedCurrent !== undefined && displayedCurrent !== draft.current) {
       throw new Error("预览有更新，请查看最新内容后再采用 AI 版本。");
     }
+    const block = draft.block;
+    const text = blockText(draft.base, draft.proposed, block);
+    if (draft.readOnly || text === undefined) throw new Error(outsideBlock);
+    let start = block.from, replacement = text;
     let next = draft.current;
     let latest: string | undefined;
     const stale = new Error("正文在查看之后有更新，已刷新预览，请重新确认后再采用 AI 版本。");
     await this.writes.run(session.notePath, async () => {
-      const original = session.range;
       await this.notes.update(session.notePath, current => {
         // A second click queued before a refresh cannot confirm the new preview.
         if (session.draft !== draft || this.sessions.get(id) !== session) throw stale;
@@ -478,12 +468,16 @@ export class InlineAgent extends Observable {
           latest = current;
           throw stale;
         }
-        // Prefer AI only on conflict hunks — keep non-overlapping human edits (e.g. section B).
-        next = resolvePrefer(draft.base, current, draft.proposed, "theirs").text;
+        const range = currentBlock(draft.base, current, block, true);
+        if (!range) throw new Error("无法安全定位写作块，请保留当前版本并重新选择正文。");
+        start = range.from;
+        replacement = resolvePrefer(draft.base.slice(block.from, block.to),
+          current.slice(start, range.to), text, "theirs").text;
+        next = current.slice(0, start) + replacement + current.slice(range.to);
         return next;
       }).catch(async error => {
         if (error === stale && latest !== undefined && session.draft === draft && this.sessions.get(id) === session) {
-          session.draft = { base: draft.base, current: latest, proposed: draft.proposed };
+          session.draft = { base: draft.base, current: latest, proposed: draft.proposed, block };
           setEdit(editRecord(draft.base, draft.proposed, "conflict", latest));
           this.publish();
           await this.persistDraft(session);
@@ -491,7 +485,7 @@ export class InlineAgent extends Observable {
         throw error;
       });
       if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");
-      afterWrite(session, original, draft.current, next);
+      afterWrite(session, start, replacement, next);
     });
     session.phase = "done";
     session.error = undefined;
@@ -504,11 +498,9 @@ export class InlineAgent extends Observable {
     void this.clearDraft(session.id);
     this.syncPresence(session);
     this.publish();
-    const before = applied.beforeApply ?? applied.base;
-    const after = applied.appliedText ?? before;
     this.onApplied?.({
       sessionId: session.id, notePath: session.notePath, edit: applied, range: session.range,
-      changed: this.changedOf(before, after)
+      changed: [session.range]
     });
     this.scheduleQuiet(session.id);
   }
@@ -610,12 +602,16 @@ export class InlineAgent extends Observable {
     notePath: string; base: string; current: string; proposed: string; prompt: string; range: Range;
   }): InlineSession | undefined {
     if (this.closed || this.sessions.has(id)) return this.sessions.get(id);
+    const block = { ...saved.range };
+    const invalid = blockText(saved.base, saved.proposed, block) === undefined;
+    const range = currentBlock(saved.base, saved.current, block, true) ?? block;
     const session: InlineSession = {
-      id, notePath: saved.notePath, range: saved.range, approximate: false,
-      anchor: inlineAnchor(saved.current, saved.range),
+      id, notePath: saved.notePath, range, approximate: false,
+      anchor: inlineAnchor(saved.current, range),
       phase: "conflict", prompt: saved.prompt, runtime: this.runtimeOf(),
+      error: invalid ? "旧草稿超出写作块，无法采用。请保留当前版本。" + outsideBlock : undefined,
       startedAt: Date.now(), liveText: "", messages: [], expanded: true,
-      draft: { base: saved.base, current: saved.current, proposed: saved.proposed },
+      draft: { base: saved.base, current: saved.current, proposed: saved.proposed, block, readOnly: invalid },
       editRecord: editRecord(saved.base, saved.proposed, "conflict", saved.current, saved.proposed)
     };
     this.sessions.set(id, session);
@@ -637,7 +633,7 @@ export class InlineAgent extends Observable {
 
   private async dispatch(session: InlineSession, runtime: RuntimeChoice, correction = false): Promise<void> {
     const canSteer = supportsSteer(runtime.agent, resumableNativeSession(session, runtime.agent));
-    const active: ActiveRun = { session, canSteer, abort: new AbortController(), steering: {}, writing: false, base: "" };
+    const active: ActiveRun = { session, canSteer, abort: new AbortController(), steering: {}, writing: false };
     this.active.set(session.id, active);
     clearTimeout(this.dropTimers.get(session.id));
     this.dropTimers.delete(session.id);
@@ -697,18 +693,24 @@ export class InlineAgent extends Observable {
         return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);
       });
       if (this.closed || active.abort.signal.aborted) throw new DOMException("已停止", "AbortError");
-      active.base = base;
       const prompt = session.messages.filter(item => item.role === "user").at(-1)?.text ?? session.prompt;
       if (session.anchor) {
         const resolved = resolveAnchor(session.anchor, base).range;
-        if (!resolved) throw new Error("原选区已改变或无法定位，请重新选择正文后再发送。");
+        const { prefix, suffix, quote } = session.anchor;
+        if (!resolved || (!quote && (prefix || suffix) &&
+            !(prefix && base.endsWith(prefix, resolved.from)) && !(suffix && base.startsWith(suffix, resolved.to)))) {
+          throw new Error("原选区已改变或无法定位，请重新选择正文后再发送。");
+        }
         if (resolved.from !== session.range.from || resolved.to !== session.range.to) {
           session.range = resolved;
           this.syncPresence(session);
           this.publish();
         }
       }
-      const anchor = inlineAnchor(base, session.range);
+      // mapNote replaces session.range; keep this exact snapshot for all write paths.
+      const block = session.range;
+      if (blockText(base, base, block) === undefined) throw new Error("无法定位写作块，请重新选择正文。");
+      const anchor = inlineAnchor(base, block);
       session.anchor = anchor;
       const thread = {
         id: session.id,
@@ -718,7 +720,7 @@ export class InlineAgent extends Observable {
         }))
       };
       const result = await this.execute({
-        note: { path, title }, base, thread,
+        note: { path, title }, base, thread, block: { ...block },
         request: {
           steering: active.steering,
           // User prompt only — location lives in scratch context.json / history tools.
@@ -738,9 +740,13 @@ export class InlineAgent extends Observable {
       }).finally(() => finishSteering(active));
       // Never drop staged edits just because the teal chrome was dismissed mid-run.
       if (this.sessions.get(session.id) !== session) this.sessions.set(session.id, session);
-      applyNativeSession(session, runtime.agent,
-        active.abort.signal.aborted ? { ...result, status: "stopped" } : result, session.messages.length);
+      const proposed = result.proposed ?? base;
+      const text = blockText(base, proposed, block);
+      const rejected = text === undefined || (result.proposedTitle !== undefined && result.proposedTitle !== title);
       const aborted = active.abort.signal.aborted;
+      applyNativeSession(session, runtime.agent, {
+        ...result, status: rejected ? "error" : aborted ? "stopped" : result.status
+      }, session.messages.length);
       Object.assign(reply, {
         text: result.text, status: aborted ? "stopped" : result.status,
         segments: result.segments, error: result.error, durationMs: Date.now() - reply.at, retrying: undefined
@@ -748,38 +754,38 @@ export class InlineAgent extends Observable {
       session.liveText = reply.text;
       session.segments = reply.segments;
       session.retrying = undefined;
-      const proposed = result.proposed ?? base;
       const hasDelta = proposed !== base;
       // Only a clean completion may auto-merge. Stop / error / length / abort keep a draft.
       const mayApply = !aborted && !incompleteAgentResult(reply.status, reply.error) && hasDelta;
-      if (mayApply) {
+      if (rejected) {
+        session.phase = reply.status = "error";
+        session.error = reply.error = outsideBlock;
+      } else if (mayApply) {
         active.writing = true;
         session.phase = "writing";
         this.syncPresence(session);
         this.publish();
         try {
-          reply.editRecord = await this.writes.run(session.notePath, () => this.apply(session, base, proposed, active.abort.signal));
+          reply.editRecord = await this.writes.run(session.notePath, () => this.apply(session, base, proposed, block, text, active.abort.signal));
           session.editRecord = reply.editRecord;
           if (reply.editRecord.status === "conflict") {
             session.phase = "conflict";
-            session.draft = { base, current: reply.editRecord.beforeApply ?? base, proposed };
+            session.draft = { block, base, current: reply.editRecord.beforeApply ?? base, proposed };
             await this.persistDraft(session);
           } else if (reply.editRecord.status === "applied" && reply.editRecord.appliedText != null
               && reply.editRecord.appliedText !== (reply.editRecord.beforeApply ?? reply.editRecord.base)) {
             session.phase = "done";
             await this.clearDraft(session.id);
-            const before = reply.editRecord.beforeApply ?? reply.editRecord.base;
-            const after = reply.editRecord.appliedText;
             this.onApplied?.({
               sessionId: session.id, notePath: session.notePath,
               edit: reply.editRecord, range: session.range,
-              changed: this.changedOf(before, after)
+              changed: [session.range]
             });
             this.scheduleQuiet(session.id);
           } else {
             // Claimed apply without a real body delta — keep recoverable draft, never toast success.
             session.phase = "conflict";
-            session.draft = { base, current: reply.editRecord.beforeApply ?? base, proposed };
+            session.draft = { block, base, current: reply.editRecord.beforeApply ?? base, proposed };
             session.error = "未能写入正文，已保留可恢复草稿。";
             reply.editRecord = editRecord(base, proposed, "conflict", session.draft.current, proposed);
             session.editRecord = reply.editRecord;
@@ -788,7 +794,7 @@ export class InlineAgent extends Observable {
         } catch (error) {
           // Abort or apply failure with a staged delta: never silently drop the draft.
           session.phase = "conflict";
-          session.draft = { base, current: base, proposed };
+          session.draft = { block, base, current: base, proposed };
           session.error = active.abort.signal.aborted
             ? "已停止，未写入正文；已保留可恢复草稿。"
             : errorText(error);
@@ -801,7 +807,7 @@ export class InlineAgent extends Observable {
       } else if (hasDelta) {
         // Incomplete / stopped / truncated output: park as recoverable draft, do not write.
         session.phase = "conflict";
-        session.draft = { base, current: base, proposed };
+        session.draft = { block, base, current: base, proposed };
         const reason = aborted || reply.status === "stopped"
           ? "已停止，未写入正文；已保留可恢复草稿。"
           : "生成未完成，未写入正文；已保留可恢复草稿。";
@@ -837,7 +843,7 @@ export class InlineAgent extends Observable {
     if (!draft || !this.drafts) return Promise.resolve();
     return this.drafts.save(session.id, {
       notePath: session.notePath, base: draft.base, current: draft.current, proposed: draft.proposed,
-      prompt: session.prompt, range: session.range, at: Date.now()
+      prompt: session.prompt, range: draft.block, at: Date.now()
     }).catch(this.report);
   }
 
@@ -850,48 +856,42 @@ export class InlineAgent extends Observable {
     return (await this.notes.read(path)) === expected;
   }
 
-  private async apply(session: InlineSession, base: string, proposed: string, signal?: AbortSignal): Promise<CommentEditRecord> {
-    let decision: { current: string; next: string; merged: boolean } | undefined;
+  private async apply(session: InlineSession, base: string, proposed: string, block: Range, text: string, signal?: AbortSignal): Promise<CommentEditRecord> {
+    let decision: { current: string; next: string; start: number } | undefined;
     const conflict = new Error("正文有冲突。");
-    const original = session.range;
+
     try {
       await this.notes.update(session.notePath, current => {
         if (signal?.aborted) throw new DOMException("已停止", "AbortError");
-        const result = threeWayMerge(base, current, proposed);
-        if (result.kind === "conflict") {
-          decision = { current, next: current, merged: false };
+        const range = currentBlock(base, current, block);
+        if (!range || (session.range !== block && (session.range.from !== range.from || session.range.to !== range.to))) {
+          decision = { current, next: current, start: block.from };
           throw conflict;
         }
-        decision = { current, next: result.text, merged: result.autoMerged };
-        return result.text;
+        const next = current.slice(0, range.from) + text + current.slice(range.to);
+        decision = { current, next, start: range.from };
+        return next;
       });
     } catch (failure) {
       if (failure === conflict && decision) {
-        session.draft = { base, current: decision.current, proposed };
         return editRecord(base, proposed, "conflict", decision.current, proposed);
       }
       throw failure;
     }
     if (!decision) {
-      session.draft = { base, current: base, proposed };
       return editRecord(base, proposed, "conflict", base, proposed);
     }
     // Task-boundary persistence: editor or disk must still carry the merge; never
     // treat a stale disk read as success, and never overwrite newer user input.
     if (!(await this.noteMatches(session.notePath, decision.next))) {
       const current = await this.notes.read(session.notePath).catch(() => decision!.current);
-      session.draft = { base, current, proposed };
       return editRecord(base, proposed, "conflict", current, proposed);
     }
-    afterWrite(session, original, decision.current, decision.next);
+    afterWrite(session, decision.start, text, decision.next);
     return {
       ...editRecord(base, proposed, "applied", decision.current, decision.next),
-      autoMerged: decision.merged
+      autoMerged: decision.current !== base
     };
-  }
-
-  private changedOf(before: string, after: string): Range[] {
-    return changedRanges(before, after);
   }
 
   private syncPresence(session: InlineSession): void {

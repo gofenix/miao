@@ -66,7 +66,7 @@ describe("inline conflict resolvePrefer", () => {
       return { status: "done", text: "ok", segments: [], proposed: "A-ai\nB\nC\n", sessionId: "s" };
     };
     const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
-    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "edit");
+    const session = inline.beginCompose("n.md", { from: 0, to: 2 }, "edit");
     await inline.send(session.id, "rewrite A");
     expect(session.phase).toBe("conflict");
     expect(notes.doc).toBe("A-human\nB-human\nC\n");
@@ -78,6 +78,29 @@ describe("inline conflict resolvePrefer", () => {
     board.dispose();
   });
 
+  it("adopts only the conflicting hunk, keeping adjacent human edits inside the block and anchoring the merge", async () => {
+    const notes = memoryNotes("top\nA\nB\nend");
+    const board = new PresenceBoard(), applied = vi.fn();
+    const inline = new InlineAgent(notes, async ({ base }) => {
+      notes.doc = "new top\nA-human\nB-human\nend!";
+      return { status: "done", text: "", segments: [], proposed: base.replace("A", "A-ai") };
+    }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }), applied);
+    try {
+      const session = inline.openCompose("n.md", { from: 4, to: 8 }, "", notes.doc);
+      await inline.send(session.id, "rewrite A");
+      expect(session.phase).toBe("conflict");
+      const current = notes.doc;
+      await inline.resolveConflict(session.id, "overwrite", current);
+      const merged = "A-ai\nB-human\n";
+      expect(notes.doc).toBe("new top\n" + merged + "end!");
+      expect(session.range).toEqual({ from: 8, to: 8 + merged.length });
+      expect(session.anchor?.quote).toBe(merged);
+      expect(applied.mock.calls[0]![0].changed).toEqual([session.range]);
+      await inline.undo(session.id);
+      expect(notes.doc).toBe(current);
+    } finally { inline.dispose(); board.dispose(); }
+  });
+
   it("rejects stale adopt after the user edits again while viewing the conflict", async () => {
     const notes = memoryNotes("alpha\nbeta\n");
     const board = new PresenceBoard();
@@ -87,7 +110,7 @@ describe("inline conflict resolvePrefer", () => {
       return { status: "done", text: "x", segments: [], proposed: "alpha!\nbeta\n", sessionId: "s" };
     };
     const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "codex", model: "", thinking: "" }));
-    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "rewrite");
+    const session = inline.beginCompose("n.md", { from: 0, to: 5 }, "rewrite");
     await inline.send(session.id, "rewrite");
     expect(session.phase).toBe("conflict");
     notes.doc = "ALPHA\nbeta\nedited-after-review\n";
@@ -115,7 +138,7 @@ describe("inline conflict resolvePrefer", () => {
       return { status: "done", text: "done", segments: [], proposed: "ONE\ntwo\n", sessionId: "s" };
     };
     const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "claude", model: "", thinking: "" }));
-    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "make one loud");
+    const session = inline.beginCompose("n.md", { from: 0, to: 3 }, "make one loud");
     const pending = inline.send(session.id, "make one loud");
     inline.stop(session.id);
     release();
@@ -132,7 +155,7 @@ describe("inline conflict resolvePrefer", () => {
       return { status: "done", text: "ok", segments: [], proposed: "ONE\ntwo\n", sessionId: "s2" };
     };
     const inline2 = new InlineAgent(notes, execute2, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
-    const done = inline2.beginCompose("n.md", { from: 0, to: 0 }, "apply");
+    const done = inline2.beginCompose("n.md", { from: 0, to: 3 }, "apply");
     await inline2.send(done.id, "apply");
     expect(done.phase).toBe("done");
     expect(doc).toBe("ONE\ntwo\n");
@@ -159,7 +182,7 @@ describe("inline conflict resolvePrefer", () => {
       return { status: "done", text: "ok", segments: [], proposed: base + "\n```mermaid\nmindmap\n  root((x))\n```\n", sessionId: "s" };
     };
     const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }), undefined, undefined, undefined, drafts);
-    const session = inline.beginCompose("n.md", { from: 4, to: 4 }, "画个图");
+    const session = inline.beginCompose("n.md", { from: 5, to: 5 }, "画个图");
     await inline.send(session.id, "画个图");
     expect(session.phase).toBe("conflict");
     expect(session.draft?.proposed).toContain("mindmap");
@@ -181,7 +204,7 @@ describe("inline conflict resolvePrefer", () => {
       return { status: "done", text: "ok", segments: [], proposed: base.replace("hello", "HELLO"), sessionId: "s" };
     };
     const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
-    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "loud");
+    const session = inline.beginCompose("n.md", { from: 0, to: 5 }, "loud");
     sessionId = session.id;
     await inline.send(session.id, "loud");
     expect(notes.doc).toBe("HELLO\n");
@@ -209,7 +232,7 @@ describe("inline conflict resolvePrefer", () => {
       renameTitle: async () => "Note.md"
     };
     const inline = new InlineAgent(flaky, execute, board, () => {}, () => ({ agent: "codex", model: "", thinking: "" }));
-    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "edit");
+    const session = inline.beginCompose("n.md", { from: 0, to: 1 }, "edit");
     await inline.send(session.id, "edit");
     expect(session.phase).toBe("conflict");
     expect(session.editRecord?.status).toBe("conflict");
@@ -236,7 +259,7 @@ describe("inline conflict resolvePrefer", () => {
     };
     const inline = new InlineAgent(notes, errorExec, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }),
       undefined, undefined, undefined, drafts);
-    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "draw");
+    const session = inline.beginCompose("n.md", { from: 5, to: 5 }, "draw");
     await inline.send(session.id, "draw");
     expect(notes.doc).toBe("base\n");
     expect(session.phase).toBe("conflict");
@@ -264,7 +287,7 @@ describe("inline conflict resolvePrefer", () => {
     };
     const inline2 = new InlineAgent(notes2, stopExec, board, () => {}, () => ({ agent: "claude", model: "", thinking: "" }),
       undefined, undefined, undefined, drafts);
-    const stopped = inline2.beginCompose("n.md", { from: 0, to: 0 }, "stop me");
+    const stopped = inline2.beginCompose("n.md", { from: 5, to: 5 }, "stop me");
     const pending = inline2.send(stopped.id, "stop me");
     await started;
     inline2.stop(stopped.id);
@@ -330,7 +353,7 @@ describe("inline conflict resolvePrefer", () => {
       };
     };
     const inline = new InlineAgent(notes, execute, board, () => {}, () => ({ agent: "claude", model: "", thinking: "" }));
-    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "fix");
+    const session = inline.beginCompose("n.md", { from: 0, to: 2 }, "fix");
     const pending = inline.send(session.id, "fix");
     await started;
     await expect(inline.steer(session.id, "纠正：只要 A-fixed")).resolves.toBeUndefined();
@@ -392,7 +415,7 @@ describe("inline conflict resolvePrefer", () => {
       confirmPersisted: async () => false
     };
     const inline = new InlineAgent(access, execute, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
-    const session = inline.beginCompose("n.md", { from: 0, to: 0 }, "edit");
+    const session = inline.beginCompose("n.md", { from: 0, to: 1 }, "edit");
     await inline.send(session.id, "edit");
     // update ran, but persistence check failed → conflict draft, not success toast.
     expect(session.phase).toBe("conflict");
@@ -445,7 +468,7 @@ describe("inline writing targets", () => {
     expect(calls[0]?.thread.anchor).toMatchObject({ offsetHint: from, quote: doc.slice(from, to),
       prefix: doc.slice(0, from), suffix: doc.slice(to) });
     expect(session.phase).toBe("done");
-    expect(session.range).toEqual({ from, to: from });
+    expect(session.range).toEqual({ from, to: from + 1 });
     inline.dispose();
     board.dispose();
   });
@@ -522,7 +545,7 @@ it("keeps an unsent follow-up across streaming, a queued write, and a model chan
     return { status: "done", text: "reply", segments: [], proposed: "B", sessionId: "native" };
   }, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
   try {
-    const session = inline.openCompose("n.md", 0);
+    const session = inline.openCompose("n.md", { from: 0, to: 1 });
     const { id } = session;
     const first = inline.send(id, "write");
     const paint = vi.fn();
@@ -602,7 +625,7 @@ it("does not hide a write with a follow-up, or drop a conflict on reopen or retr
     proposed: request.prompt === "write" ? "B" : "C"
   }), board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }));
   try {
-    const session = inline.openCompose("n.md", 0);
+    const session = inline.openCompose("n.md", { from: 0, to: 1 });
     const { id } = session;
     const first = inline.send(id, "write");
     inline.updateCompose(id, "change again");

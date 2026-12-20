@@ -25,7 +25,7 @@ export function docAgentRunner(
   attachmentPath: (relative: string) => string,
   paths?: DocAgentPaths
 ): DocExecutor {
-  return async ({ note, base, thread, request, onLive }) => {
+  return async ({ note, base, block, thread, request, onLive }) => {
     if (request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const beforeTitle = note.title;
     // CLI resume is cwd-sensitive. Recreate only an empty, private directory, never reuse stale files.
@@ -54,15 +54,12 @@ export function docAgentRunner(
       const titleFile = path.join(cwd, "title.txt");
       const originals = new Set([...thread.messages.flatMap(item => item.attachments?.map(image => image.path) ?? []), ...request.images]);
       const copies = new Map([...originals].map(relative => [relative, path.basename(relative)]));
-      const resolved = resolveAnchor(thread.anchor, thread.anchor.target === "title" ? beforeTitle : base);
+      const range = block ?? resolveAnchor(thread.anchor, thread.anchor.target === "title" ? beforeTitle : base).range;
       const location: AgentLocation = {
         note: note.path,
         files: { body: "target.md", title: "title.txt", source: "before.md" },
-        anchor: {
-          from: resolved.range?.from,
-          to: resolved.range?.to,
-          target: thread.anchor.target ?? "body"
-        },
+        anchor: { from: range?.from, to: range?.to, target: block ? "body" : thread.anchor.target ?? "body" },
+        ...(block ? { writeScope: { file: "target.md" as const, from: block.from, to: block.to } } : {}),
         tools: { history: paths?.historyTool ?? "" },
         historyRoot: paths?.historyRoot ?? ""
       };
@@ -105,7 +102,8 @@ export function docAgentRunner(
           if (!file.isFile() || file.size > limit) throw new Error("Agent 的 " + path.basename(name) + " 不再是有效的文本文件。");
           return new TextDecoder("utf-8", { fatal: true }).decode(await readFile(name));
         };
-        // A malformed title must not discard a recoverable body (or vice versa).
+        // Comments can recover each output independently. An inline block must
+        // never expose an adoptable body if its out-of-scope title cannot be verified.
         const [body, title] = await Promise.allSettled([
           readOutput(target, 16 * 1024 * 1024),
           readOutput(titleFile, 4096).then(value => value === beforeTitle ? undefined : proposedTitle(value, beforeTitle))
@@ -117,7 +115,7 @@ export function docAgentRunner(
         }
         return {
           ...result,
-          proposed: body.status === "fulfilled" ? body.value : undefined,
+          proposed: body.status === "fulfilled" && (!block || title.status === "fulfilled") ? body.value : undefined,
           proposedTitle: title.status === "fulfilled" ? title.value : undefined
         };
       } finally {
