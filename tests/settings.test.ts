@@ -6,6 +6,12 @@ import { RuntimeSelection, mentionedAgent, type AgentKind } from "../src/runtime
 import { commentDelivery } from "../src/ui/comments";
 
 describe("normalizeSettings compatibility", () => {
+  it("shows authors by default and preserves an explicit opt-out", () => {
+    expect(normalizeSettings(undefined).showAuthors).toBe(true);
+    expect(normalizeSettings({ agent: "pi" }).showAuthors).toBe(true);
+    expect(normalizeSettings({ showAuthors: false }).showAuthors).toBe(false);
+  });
+
   it("migrates legacy model/thinking into defaults[agent]", () => {
     const settings = normalizeSettings({
       agent: "claude",

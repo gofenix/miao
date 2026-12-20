@@ -22,6 +22,7 @@ export type Settings = {
   thinking: string;
   defaultShape: "expanded" | "docked";
   floatingThreshold: number;
+  showAuthors: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -37,6 +38,7 @@ export const DEFAULT_SETTINGS: Settings = {
   model: "",
   thinking: "",
   defaultShape: "expanded",
+  showAuthors: true,
   floatingThreshold: 860
 };
 
@@ -147,6 +149,7 @@ export function normalizeSettings(data: unknown): Settings {
     model: defaults[agent]?.model ?? legacyModel,
     thinking: defaults[agent]?.thinking ?? legacyThinking,
     defaultShape: raw.defaultShape === "docked" ? "docked" : "expanded",
+    showAuthors: raw.showAuthors !== false,
     floatingThreshold: typeof raw.floatingThreshold === "number" && Number.isFinite(raw.floatingThreshold)
       ? Math.max(640, Math.min(1600, raw.floatingThreshold))
       : DEFAULT_SETTINGS.floatingThreshold

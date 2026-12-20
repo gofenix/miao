@@ -113,12 +113,12 @@ function mockComments(start = initial) {
     if (next !== current) writes++;
     current = next;
   });
-  const cleanup = vi.fn(async () => {});
+  const cleanup = vi.fn(async () => {}), onReply = vi.fn(), onApplied = vi.fn();
   const comments = new Comments(repo, {
     read: async () => current, update, readTitle: async path => noteTitle(path), renameTitle: async (path, before, after) => titleRenamePath(path, before, after)
-  }, run, cleanup, vi.fn());
+  }, run, cleanup, vi.fn(), undefined, undefined, onReply, onApplied);
   const draft = () => comments.startDraft(makeAnchor(current, { from: 5, to: 8 })!);
-  return { comments, draft, run, answer, update, cleanup, current: () => current, writes: () => writes,
+  return { comments, draft, run, answer, update, cleanup, onReply, onApplied, current: () => current, writes: () => writes,
     edit: (value: string) => { current = value; }, saved: () => stored };
 }
 it("preserves a draft when clearing editor activation and still lets the draft be closed explicitly", async () => {
@@ -265,6 +265,24 @@ it.each(["overwrite", "keep"] as const)("handles an explicit conflict decision: 
   expect(writes()).toBe(action === "keep" ? 0 : 1);
   expect(saved()[0]?.messages[1]?.editRecord?.status).toBe(action === "keep" ? "kept" : "applied");
 });
+it.each(["retry", "overwrite", "keep"] as const)("records only a successful manual %s without notifying twice", async action => {
+  const { comments, draft, run, answer, edit, current, onReply, onApplied } = mockComments();
+  await comments.open("note.md");
+  draft();
+  run.mockImplementationOnce(async ({ base }) => { edit(base.replace("old", "manual")); return answer(base); });
+  await comments.send("rewrite", [], undefined, { agent: "codex", model: "", thinking: "" });
+  const thread = comments.threads[0]!, reply = thread.messages.at(-1)!;
+  expect(onApplied).not.toHaveBeenCalled();
+  if (action === "retry") edit(initial);
+  await comments.resolveEdit(thread.id, reply.id, action, current());
+  expect(onReply).toHaveBeenCalledTimes(1);
+  if (action === "keep") return expect(onApplied).not.toHaveBeenCalled();
+  expect(onApplied).toHaveBeenCalledWith("note.md", thread, reply);
+  await comments.resolveEdit(thread.id, reply.id, action, current());
+  await comments.resolveEdit(thread.id, reply.id, "undo");
+  expect(onApplied).toHaveBeenCalledTimes(1);
+});
+
 it("overwrite keeps a non-overlapping human hunk while taking AI on the conflict", async () => {
   const start = "head\nold\ntail\nextra\n";
   const { comments, draft, run, current, edit } = mockComments(start);

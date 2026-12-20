@@ -162,6 +162,11 @@ export class NoteHistory {
     });
   }
 
+  /** One consistent snapshot for local annotation, including non-agent sync patches. */
+  snapshot(notePath: string): Promise<HistoryFile> {
+    return this.serial.run(() => this.readFile(notePath));
+  }
+
   list(notePath: string): Promise<HistorySummary[]> {
     return this.serial.run(async () => {
       const file = await this.readFile(notePath);

@@ -98,7 +98,8 @@ export class ReadingCommentLayer {
     this.layer.className = "miao-editor-layer miao-reading-layer";
     preview.append(this.layer);
     this.mutation = new MutationObserver(records => {
-      if (records.some(record => !this.layer.contains(record.target))) {
+      if (records.some(record => !this.layer.contains(record.target) &&
+        !(record.target as Element).classList?.contains("miao-reading-authors"))) {
         this.dirty = true;
         this.dom = undefined;
         this.schedule();

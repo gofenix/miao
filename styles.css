@@ -697,6 +697,40 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 }
 .cm-editor:has(> .miao-editor-layer) { position: relative; }
 .markdown-preview-view:has(> .miao-reading-layer) { position: relative; }
+/* Paragraph authors sit outside the text and folding controls. */
+.cm-editor.miao-authorship-enabled > .cm-scroller,
+.markdown-preview-view.miao-authorship-enabled { padding-inline-start: 78px !important; }
+/* Balance the opposite margin only when the readable column already fits. */
+.markdown-source-view.is-readable-line-width > .cm-editor.miao-authorship-enabled:not(.miao-editor-expanded) > .cm-scroller,
+.markdown-preview-view.is-readable-line-width.miao-authorship-enabled:not(.miao-reading-expanded) {
+  padding-inline-end: clamp(32px, 100% - var(--file-line-width, 100%) - 78px, 78px) !important;
+}
+.cm-editor.miao-authorship-enabled > .cm-scroller:has(.cm-gutters:not(:empty)) {
+  padding-inline-start: 8px !important;
+}
+.cm-editor.miao-authorship-enabled .cm-gutters:not(:empty) { margin-inline-end: 78px; }
+.miao-reading-authors {
+  position: absolute; top: 0; width: 0; pointer-events: none; user-select: none;
+}
+.miao-reading-authors > span { position: absolute; left: 0; }
+.miao-authored-line[data-miao-author="me"] { --miao-author-color: #148744; }
+.miao-authored-line[data-miao-author="codex"] { --miao-author-color: #5459c5; }
+.miao-authored-line[data-miao-author="pi"] { --miao-author-color: #107e75; }
+.miao-authored-line[data-miao-author="claude"] { --miao-author-color: #b65c12; }
+.miao-authored-line[data-miao-author="agy"] { --miao-author-color: #2763bf; }
+.theme-dark .miao-authored-line[data-miao-author="me"] { --miao-author-color: #5ac983; }
+.theme-dark .miao-authored-line[data-miao-author="codex"] { --miao-author-color: #a2a5ff; }
+.theme-dark .miao-authored-line[data-miao-author="pi"] { --miao-author-color: #50c9b9; }
+.theme-dark .miao-authored-line[data-miao-author="claude"] { --miao-author-color: #eda362; }
+.theme-dark .miao-authored-line[data-miao-author="agy"] { --miao-author-color: #78afff; }
+.cm-editor .cm-line.miao-authored-line { position: relative; }
+.miao-authored-line::after {
+  content: attr(data-miao-author-label); position: absolute; right: calc(100% + 26px); top: 0; bottom: 0;
+  box-sizing: border-box; padding: 5px 6px 0 0; border-right: 2px solid currentColor;
+  font: 500 11px/16px var(--font-interface, system-ui); color: var(--miao-author-color);
+  letter-spacing: normal; text-indent: 0; white-space: nowrap; pointer-events: none; user-select: none;
+}
+.cm-line.miao-authored-line.HyperMD-header::after { padding-top: inherit; }
 /* Both layers span the pane. Keep the rail and its overflow badges outside the text. */
 .cm-editor.miao-editor-expanded, .markdown-preview-view.miao-reading-expanded {
   --miao-rail-width: min(296px, 48%);

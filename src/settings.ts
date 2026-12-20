@@ -17,6 +17,7 @@ export type SettingsTabHost = {
   preferences: Settings;
   runtime: RuntimeSelection;
   change: () => void;
+  setShowAuthors: (value: boolean) => void;
   detect: (agent: AgentKind) => Promise<FoundRuntime>;
   invalidate: (agent: AgentKind) => void;
   availability: () => Record<AgentKind, AgentAvailability>;
@@ -89,6 +90,9 @@ export class MiaoSettingsTab extends PluginSettingTab {
           prefs.defaultShape = value === "docked" ? "docked" : "expanded";
           this.host.change();
         }));
+    new Setting(containerEl).setName("在段落前显示作者")
+      .setDesc("仅显示已知的最后修改者。此开关只控制显示，不会在正文中添加署名。")
+      .addToggle(toggle => toggle.setValue(prefs.showAuthors).onChange(this.host.setShowAuthors));
     new Setting(containerEl).setName("评论栏自动收起宽度").setDesc("编辑器宽度低于此值时，评论栏将默认收起。")
       .addSlider(slider => slider.setLimits(640, 1600, 20).setValue(prefs.floatingThreshold).setDynamicTooltip()
         .onChange(value => {

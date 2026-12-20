@@ -183,7 +183,8 @@ export class Comments extends Observable {
   constructor(private readonly store: CommentRepository, private readonly notes: NoteAccess, private readonly execute: DocExecutor,
     private readonly cleanup: (path: string) => Promise<void>, private readonly report: (failure: unknown) => void,
     private readonly releaseDraft?: (key: string) => void, private readonly hasDraftContent?: (key: string) => boolean,
-    private readonly onReply?: (path: string, id: string, reply: CommentThread["messages"][number]) => void) { super(); this.writes = notes.gate ?? new NoteGate(); }
+    private readonly onReply?: (path: string, id: string, reply: CommentThread["messages"][number]) => void,
+    private readonly onApplied?: (path: string, thread: CommentThread, reply: CommentThread["messages"][number]) => void) { super(); this.writes = notes.gate ?? new NoteGate(); }
   get threads(): CommentThread[] { return this.path ? this.states.get(this.path)?.threads ?? [] : []; }
   // Only the complete Markdown source can establish that a quote disappeared.
   // Keep this reversible so undoing a deletion restores the discussion.
@@ -583,6 +584,7 @@ export class Comments extends Observable {
         if (!next) return;
         if (next.status === "conflict") throw new Error("正文仍存在冲突，未覆盖当前内容。");
         reply.editRecord = next;
+        if (canUndoEdit(next)) this.onApplied?.(note.path, thread, reply);
       }
       await this.saveThread(note);
     } finally {
@@ -726,6 +728,7 @@ export class Comments extends Observable {
           }
         }
         reply.editRecord ??= record(base, proposed, "conflict", base, proposed, title);
+        if (canUndoEdit(reply.editRecord)) this.onApplied?.(note.path, thread, reply);
       }
     } catch (failure) {
       reply.status = abort.signal.aborted ? "stopped" : "error";
