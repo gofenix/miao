@@ -90,7 +90,8 @@ const previewCatalog = async (refresh: boolean) => {
 };
 const runtime = new RuntimeSelection({
   pi: previewCatalog, claude: previewCatalog, codex: previewCatalog,
-  agy: async () => ({ models: [{ id: "preview", name: "模拟模型", efforts: [] }], defaultEfforts: [] })
+  agy: async () => ({ models: [{ id: "preview", name: "模拟模型", efforts: [] }], defaultEfforts: [] }),
+  opencode: previewCatalog
 }, { agent: "pi", model: "", thinking: "" }, () => {});
 const attachmentUrls = new Map<string, string>();
 function Preview() {

@@ -65,23 +65,29 @@ function configValues(option?: Frame): Frame[] {
     : [group]);
 }
 
+type ConfirmTool = (title: string, details: string) => boolean;
+
 export class AcpRouter {
-  constructor(private readonly confirmAgy?: (title: string, details: string) => boolean) {}
+  constructor(private readonly confirmAgy?: ConfirmTool, private readonly confirmOpenCode?: ConfirmTool) {}
 
   private readonly io = new Stdio();
-  readonly agy: RuntimeConnection = {
-    kind: "agy", acceptsSteering: false,
-    run: (request, observer) => this.runAcp("agy", request, observer),
-    stopAll: () => this.stopAll()
-  };
+  readonly agy = this.direct("agy");
+  readonly opencode = this.direct("opencode");
+  private direct(kind: "agy" | "opencode"): RuntimeConnection {
+    return {
+      kind, acceptsSteering: false,
+      run: (request, observer) => this.runAcp(kind, request, observer),
+      stopAll: () => this.stopAll()
+    };
+  }
   private generation = 0;
   stopAll(): void { this.generation++; this.io.stopAll(); }
 
   async run(native: RuntimeConnection, request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
     request.signal?.throwIfAborted();
     if (native.kind !== "agy") rejectAgyModel(request.model);
-    // Agy speaks ACP directly. Other engines use ACP only for persisted legacy IDs.
-    if (native.kind === "agy" || !request.sessionId?.startsWith(prefix)) return native.run(request, observer);
+    // Other engines use ACP only for persisted legacy IDs.
+    if (native.kind === "agy" || native.kind === "opencode" || !request.sessionId?.startsWith(prefix)) return native.run(request, observer);
     if (native.kind === "claude") await checkClaudeModel(request);
     return this.runAcp(native.kind, request, observer);
   }
@@ -96,7 +102,10 @@ export class AcpRouter {
       if (generation !== this.generation || request.signal?.aborted) throw new DOMException("已停止", "AbortError");
     };
     let binary = request.binary;
-    if (kind !== "agy") {
+    const direct = kind === "agy" || kind === "opencode";
+    const label = kind === "opencode" ? "OpenCode" : "Antigravity";
+    if (kind === "opencode") rejectAgyModel(request.model);
+    if (!direct) {
       const adapter = await discover(kind, request.env ?? process.env);
       check();
       if (!adapter) throw new Error("找不到原会话的 ACP 适配器，请检查 " + commands[kind].join(" / ") + "。");
@@ -122,7 +131,7 @@ export class AcpRouter {
     const initial = { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: 1, clientCapabilities } };
     let startupInfo = "";
     // One outstanding request. Never replay on another transport after starting ACP.
-    await this.io.exchange<void>({ ...request, binary, env }, kind === "agy" ? ["acp"] : [], initial, (frame, { send, done, started }) => {
+    await this.io.exchange<void>({ ...request, binary, env }, direct ? ["acp"] : [], initial, (frame, { send, done, started }) => {
       const call = (method: string, params: Frame) => send({ jsonrpc: "2.0", id: ++id, method, params });
       if (frame.method) {
         if (frame.id != null) {
@@ -131,11 +140,13 @@ export class AcpRouter {
             return;
           }
           const params = obj(frame.params);
-          const active = kind === "agy" && prompting && params.sessionId === sessionId;
+          const active = direct && prompting && params.sessionId === sessionId;
           const optionId = list(params.options).find(option => option.kind === "allow_once")?.optionId;
           const { title, name, rawInput, args, locations } = obj(params.toolCall);
-          const allow = active && str(optionId) &&
-            this.confirmAgy?.(str(title) || str(name) || "Antigravity", JSON.stringify({ name, rawInput, args, locations }, null, 2)) === true;
+          const confirm = kind === "opencode" ? this.confirmOpenCode : this.confirmAgy;
+          const toolName = str(title) || str(name);
+          const allow = active && str(optionId).trim() && (kind !== "opencode" || toolName.trim()) &&
+            confirm?.(toolName || label, JSON.stringify({ name, rawInput, args, locations }, null, 2)) === true;
           if (active && !allow) denied = true;
           const outcome = allow ? { outcome: "selected", optionId } : { outcome: "cancelled" };
           send({ jsonrpc: "2.0", id: frame.id, result: { outcome } });
@@ -156,6 +167,9 @@ export class AcpRouter {
       if (frame.id !== id) return;
       if (frame.error) {
         const error = obj(frame.error);
+        if (kind === "opencode" && /Free usage limit reached/i.test(str(error.message)))
+          throw new Error("OpenCode 免费额度已用尽，请稍后重试或选择其他模型（Free usage limit reached）。");
+        if (kind === "opencode" && error.code === -32000) throw new Error("OpenCode 需要认证，请在终端检查 opencode auth login。");
         if (kind === "agy" && error.code === -32000) throw new Error("Antigravity 需要认证，请在终端检查 agy 登录状态。");
         throw new Error(str(error.message) || "ACP 请求失败。");
       }
@@ -179,7 +193,7 @@ export class AcpRouter {
       if (prompting) {
         if (result.stopReason === "cancelled") throw new DOMException("已停止", "AbortError");
         if (result.stopReason !== "end_turn") throw new Error("ACP 回复未完成：" + str(result.stopReason));
-        if (denied && !hasText) throw new Error("未授权 Antigravity 工具调用，本次没有收到回复。");
+        if (denied && !hasText) throw new Error("未授权 " + label + " 工具调用，本次没有收到回复。");
         done();
         return;
       }

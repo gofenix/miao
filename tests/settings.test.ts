@@ -30,7 +30,7 @@ describe("normalizeSettings compatibility", () => {
     });
     expect(settings.agent).toBe("claude");
     expect(settings.defaults.claude).toEqual({ model: "sonnet", thinking: "high" });
-    expect(settings.enabled).toEqual({ pi: true, claude: true, codex: true, agy: true });
+    expect(settings.enabled).toEqual({ pi: true, claude: true, codex: true, agy: true, opencode: true });
     expect(settings.entryAgents).toEqual({ chat: "inherit", comment: "inherit", slash: "inherit" });
   });
 
@@ -38,7 +38,7 @@ describe("normalizeSettings compatibility", () => {
     const enabled = { pi: false, claude: false, codex: false };
     const migrated = normalizeSettings({ enabled });
     expect(migrated.agent).toBe("pi");
-    expect(enabledAgents(migrated.enabled)).toEqual(["pi", "agy"]);
+    expect(enabledAgents(migrated.enabled)).toEqual(["pi", "agy", "opencode"]);
     expect(normalizeSettings({ agent: "codex", enabled }).agent).toBe("codex");
     expect(normalizeSettings({ enabled: { ...enabled, agy: true } }).agent).toBe("agy");
   });
@@ -96,7 +96,7 @@ describe("entry routing helpers", () => {
   it("resolves inherit to the global default", () => {
     expect(resolveEntryAgent("inherit", "codex")).toBe("codex");
     expect(resolveEntryAgent("pi", "codex")).toBe("pi");
-    expect(firstEnabled({ pi: false, claude: true, codex: true, agy: true }, "pi")).toBe("claude");
+    expect(firstEnabled({ pi: false, claude: true, codex: true, agy: true, opencode: true }, "pi")).toBe("claude");
   });
 
   it("syncs legacy mirrors from defaults", () => {
@@ -187,4 +187,18 @@ it.each([
   const settings = normalizeSettings({ defaults: { pi: { model, thinking } } });
   expect(agentConfigSummary(settings, "pi")).toBe(expected);
   expect(entrySummary(settings, "pi")).toBe("Pi · " + expected);
+});
+
+it("migrates OpenCode independently and avoids borrowing a disabled engine's legacy model", () => {
+  const old = { pi: false, claude: false, codex: false, agy: false };
+  expect(normalizeSettings({ agent: "codex", enabled: old }).agent).toBe("codex");
+  const migrated = normalizeSettings({ agent: "pi", enabled: { ...old, opencode: true }, model: "pi-only", thinking: "high" });
+  expect(migrated.agent).toBe("opencode");
+  expect(migrated.model).toBe("");
+  expect(migrated.defaults.pi?.model).toBe("pi-only");
+  const raw = { agent: "opencode", opencodePath: "/custom/opencode", entryAgents: { chat: "opencode", comment: "opencode", slash: "opencode" },
+    defaults: { opencode: { model: "vendor/model", thinking: "medium" } } };
+  expect(normalizeSettings(raw)).toMatchObject(raw);
+  expect(normalizeSettings({ ...raw, enabled: { opencode: false } }).entryAgents).toEqual({ chat: "inherit", comment: "inherit", slash: "inherit" });
+  expect(mentionedAgent("@OpenCode hello", ["pi", "opencode"])).toBe("opencode");
 });

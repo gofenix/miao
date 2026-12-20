@@ -55,13 +55,40 @@ export function parseAgyModelList(text: string): RuntimeModel[] {
   return [...models.values()];
 }
 
+// OpenCode 2 exposes configured model aliases and per-model variants. The
+// modelID can point to a different upstream ID, so ACP needs providerID/id.
+export function parseOpenCodeModels(text: string, plain = false): RuntimeModel[] {
+  const models = new Map<string, RuntimeModel>();
+  const add = (id: string, name?: string, efforts: string[] = []) => {
+    if (!/^[\w.-]+\/[^\s/][^\s]*$/.test(id) || isAgyModel(id) || models.has(id)) return;
+    const provider = id.slice(0, id.indexOf("/"));
+    models.set(id, { id, provider, name: name || id, efforts });
+  };
+  if (plain) {
+    for (const line of text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split(/\r?\n/)) add(line.trim());
+  } else {
+    const rows = JSON.parse(text)?.data;
+    if (!Array.isArray(rows)) return [];
+    for (const row of rows) {
+      if (row?.enabled === false || row?.type && row.type !== "chat" ||
+          typeof row?.providerID !== "string" || typeof row.id !== "string") continue;
+      const levels = new Set<string>();
+      if (Array.isArray(row.variants)) for (const variant of row.variants) {
+        if (typeof variant?.id === "string" && variant.id && variant.id !== "default") levels.add(variant.id);
+      }
+      add(row.providerID + "/" + row.id, typeof row.name === "string" ? row.name : undefined, [...levels]);
+    }
+  }
+  return [...models.values()].sort((a, b) => Number(b.provider === "opencode") - Number(a.provider === "opencode"));
+}
+
 const TTL = 5 * 60_000;
 const MAX_OUTPUT = 4 * 1024 * 1024;
 export class CliRuntimeCatalog {
   private readonly cache = new Map<string, { expires: number; result: Promise<RuntimeCatalogSnapshot> }>();
   private readonly probes = new Map<string, () => void>();
   private closed = false;
-  constructor(private readonly agent: "pi" | "agy", private readonly now = Date.now) {}
+  constructor(private readonly agent: "pi" | "agy" | "opencode", private readonly now = Date.now) {}
   private get empty(): RuntimeCatalogSnapshot {
     return this.agent === "pi" ? EMPTY_PI_CATALOG : { models: [], defaultEfforts: [] };
   }
@@ -70,12 +97,23 @@ export class CliRuntimeCatalog {
     const cached = this.cache.get(binary);
     if (!options.refresh && cached && cached.expires > this.now()) return cached.result;
     this.probes.get(binary)?.();
-    const result = this.capture(binary, options.env).then(text => {
+    const probe = async (): Promise<RuntimeCatalogSnapshot> => {
+      if (this.agent === "opencode") {
+        let models = await this.capture(binary, ["api", "model.list"], options.env)
+          .then(text => parseOpenCodeModels(text)).catch(() => []);
+        // Older releases only support "models". Never restart an invalidated probe.
+        if (!models.length && this.cache.get(binary)?.result === result) {
+          models = parseOpenCodeModels(await this.capture(binary, ["models"], options.env), true);
+        }
+        return { models, defaultEfforts: [] };
+      }
+      const text = await this.capture(binary, [this.agent === "agy" ? "models" : "--list-models"], options.env);
       if (this.agent === "agy") return { models: parseAgyModelList(text), defaultEfforts: [] };
       const models = parsePiModelList(text);
       // The listing does not identify the CLI default. A mixed catalog cannot confirm its capabilities.
       return { models, defaultEfforts: models.every(model => model.efforts.length > 0) ? [...PI_EFFORTS] : [] };
-    }, () => this.empty);
+    };
+    const result = probe().catch(() => this.empty);
     this.cache.set(binary, { expires: this.now() + TTL, result });
     return result;
   }
@@ -87,9 +125,9 @@ export class CliRuntimeCatalog {
     for (const stop of this.probes.values()) stop();
     this.cache.clear();
   }
-  private capture(binary: string, env?: NodeJS.ProcessEnv): Promise<string> {
+  private capture(binary: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
     return new Promise((resolve, reject) => {
-      const owned = new OwnedProcess(binary, [this.agent === "agy" ? "models" : "--list-models"], os.homedir(), env);
+      const owned = new OwnedProcess(binary, args, os.homedir(), env);
       const stdout: Buffer[] = [];
       let size = 0, settled = false;
       const finish = (value?: string) => {

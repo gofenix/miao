@@ -48,10 +48,12 @@ it.each([true, false])("skips placeholder measurements and honors preserveHeight
   }
 });
 
-it.each([true, false])("queues instead of steering Antigravity in comment=%s", async comment => {
+it.each([
+  ["agy", true], ["agy", false], ["opencode", true], ["opencode", false]
+] as const)("queues instead of steering %s in comment=%s", async (agent, comment) => {
   const draft = new Draft("继续");
-  const runtime = new RuntimeSelection({ agy: async () => ({ models: [], defaultEfforts: [] }) },
-    { agent: "agy", model: "", thinking: "" }, vi.fn());
+  const runtime = new RuntimeSelection({ [agent]: async () => ({ models: [], defaultEfforts: [] }) },
+    { agent, model: "", thinking: "" }, vi.fn());
   const host = document.createElement("div");
   const submit = vi.fn(), steer = vi.fn();
   const actions = { attach: vi.fn(), remove: vi.fn(), report: vi.fn() };
@@ -102,7 +104,7 @@ it.each([true, false])("re-enables comment delivery with the thread selector, ig
     get: async () => ({ id: "n", threads: [thread] }), save: vi.fn(), rename: vi.fn(), delete: vi.fn()
   }, { read: vi.fn(), update: vi.fn(), readTitle: vi.fn(), renameTitle: vi.fn() }, vi.fn(), vi.fn(), vi.fn());
   await comments.open("n.md");
-  const runtime = new RuntimeSelection({ pi: vi.fn(), claude: vi.fn(), codex: vi.fn() },
+  const runtime = new RuntimeSelection({ pi: vi.fn(), claude: vi.fn(), codex: vi.fn(), opencode: vi.fn() },
     { agent: "pi", model: "", thinking: "" }, vi.fn());
   const draft = new Draft();
   const host = document.createElement("div");
@@ -117,6 +119,8 @@ it.each([true, false])("re-enables comment delivery with the thread selector, ig
     expect(toggle.closest("label")?.textContent).toContain("仅保存评论");
     act(() => draft.set("@Claude 你好"));
     expect(host.querySelector(".miao-recipient")?.textContent).toBe("本条发送给 Claude");
+    act(() => draft.set("@opencode 你好"));
+    expect(host.querySelector(".miao-recipient")?.textContent).toBe("本条发送给 OpenCode");
     expect(host.querySelector(".miao-comment-target")).toBeNull();
     act(() => draft.set(""));
     const restored = host.querySelector<HTMLInputElement>(".miao-comment-target input")!;

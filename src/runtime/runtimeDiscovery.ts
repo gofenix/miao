@@ -4,7 +4,7 @@ import { access, readdir, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { OwnedProcess } from "./ownedProcess";
 export type FoundRuntime = { binary: string; version: string; env: NodeJS.ProcessEnv };
-type DiscoveryOptions = { command?: "pi" | "codex" | "claude" | "agy" | "node"; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
+type DiscoveryOptions = { command?: "pi" | "codex" | "claude" | "agy" | "opencode" | "node"; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
   executable?: (file: string) => Promise<boolean>; version?: (file: string, env: NodeJS.ProcessEnv) => Promise<string>;
   directories?: (root: string) => Promise<string[]> };
 async function executable(file: string): Promise<boolean> {
@@ -70,6 +70,7 @@ export class RuntimeDiscovery {
     } else {
       dirs.push("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
         ...[".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".local/share/mise/shims", ".asdf/shims"].map(dir => paths.join(home, dir)));
+      if (command === "opencode") dirs.push(paths.join(home, ".opencode", "bin"));
       const roots = new Map<string, string[]>([
         [paths.join(env.NVM_DIR ?? paths.join(home, ".nvm"), "versions/node"), ["bin"]],
         [paths.join(home, ".local/share/fnm/node-versions"), ["installation", "bin"]],

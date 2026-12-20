@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { VaultChat } from "../src/core/vaultChatRunner";
 import type { ChatSession } from "../src/core/types";
-import { ChatRuntimeBinder, choiceEquals, resolveSessionRuntimeChoice } from "../src/runtime/chatRuntimeBind";
+import { supportsSteer, ChatRuntimeBinder, choiceEquals, resolveSessionRuntimeChoice } from "../src/runtime/chatRuntimeBind";
 import { RuntimeSelection, type AgentKind, type RuntimeChoice } from "../src/runtime/runtimeSelection";
 import type { TurnRequest } from "../src/runtime/runTurn";
 
@@ -10,7 +10,7 @@ const claudeHigh = { agent: "claude" as const, model: "sonnet", thinking: "high"
 const codexMed = { agent: "codex" as const, model: "gpt", thinking: "medium" };
 
 function enabled(all = true): Partial<Record<AgentKind, boolean>> {
-  return { pi: all, claude: all, codex: all, agy: all };
+  return { pi: all, claude: all, codex: all, agy: all, opencode: all };
 }
 
 describe("resolveSessionRuntimeChoice", () => {
@@ -243,4 +243,9 @@ it("restores per-engine chat picks after a reload and does not copy them into a 
   restored.useScope(reopened.session);
   expect(restored.choiceFor("codex")).toEqual({ agent: "codex", model: "", thinking: "" });
   expect(restored.choiceFor("claude").model).toBe("");
+});
+
+it("does not offer live steering for OpenCode", () => {
+  expect(supportsSteer("opencode")).toBe(false);
+  expect(supportsSteer("opencode", "acp:session")).toBe(false);
 });

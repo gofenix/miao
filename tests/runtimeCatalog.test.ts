@@ -1,6 +1,9 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { CliRuntimeCatalog, parseAgyModelList, parsePiModelList } from "../src/runtime/runtimeCatalog";
+import { CliRuntimeCatalog, parseOpenCodeModels, parseAgyModelList, parsePiModelList } from "../src/runtime/runtimeCatalog";
 import { EMPTY_PI_CATALOG, PI_EFFORTS, RuntimeSelection } from "../src/runtime/runtimeSelection";
 
 function row(provider: string, model: string, context: string, max: string, thinking: string, images: string) {
@@ -107,4 +110,37 @@ describe("Antigravity model catalog", () => {
     expect(await first).toEqual({ models: [], defaultEfforts: [] });
     expect(await catalog.load(binary)).toEqual({ models: [], defaultEfforts: [] });
   });
+});
+
+it("keeps OpenCode aliases, independent providers and model-specific variants", () => {
+  const models = parseOpenCodeModels(JSON.stringify({ data: [
+    { providerID: "magpie", id: "zen/model", name: "Model" },
+    { providerID: "openai", id: "alias", modelID: "upstream", variants: [{ id: "low" }, { id: "high" }, { id: "default" }] },
+    { providerID: "opencode", id: "model", name: "Model", variants: [{ id: "minimal" }] },
+    { providerID: "agy", id: "exclusive" }, { providerID: "vendor", id: "off", enabled: false },
+    { providerID: "vendor", id: "embedding", type: "embedding" }
+  ] }));
+  expect(models).toEqual([
+    { provider: "opencode", id: "opencode/model", name: "Model", efforts: ["minimal"] },
+    { provider: "magpie", id: "magpie/zen/model", name: "Model", efforts: [] },
+    { provider: "openai", id: "openai/alias", name: "openai/alias", efforts: ["low", "high"] }
+  ]);
+  expect(parseOpenCodeModels("notice\nmagpie/zen/model\nagy-cli/exclusive\nopencode/model\nopencode/model\n", true)
+    .map(model => [model.id, model.efforts])).toEqual([["opencode/model", []], ["magpie/zen/model", []]]);
+});
+
+it.skipIf(process.platform === "win32")("falls back to OpenCode models without inventing thinking levels", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "miao-opencode-"));
+  const catalog = new CliRuntimeCatalog("opencode");
+  try {
+    const binary = join(dir, "opencode");
+    await writeFile(binary, '#!/bin/sh\n[ "$1" = models ] || exit 1\necho opencode/native\n', { mode: 0o700 });
+    expect(await catalog.load(binary)).toEqual({
+      models: [{ provider: "opencode", id: "opencode/native", name: "opencode/native", efforts: [] }],
+      defaultEfforts: []
+    });
+  } finally {
+    catalog.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

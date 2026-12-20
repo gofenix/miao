@@ -2,7 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { uid, type Attachment } from "../core/types";
 import { AGENT_DISPLAY, AGENT_LABELS, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
-import { choiceEquals } from "../runtime/chatRuntimeBind";
+import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { AgentIcon } from "./agentIcon";
 import { Queued, type ComposerQueue, type QueueRow } from "./queued";
 import { RuntimeSelector } from "./runtimeSelector";
@@ -79,7 +79,7 @@ export function Composer({ draft, queue, scope, actions, runtime, submit, placeh
     area.current.setSelectionRange(draft.text.length, draft.text.length);
   });
   const canSend = (!stop || (allowQueue && (!comment || comment.toAgent || !!mentioned))) && !disabled && !draft.pending && !sending && (!!draft.quotes.length || !!draft.text.trim() || !!draft.attachments.length);
-  const steer = requestedSteer?.runtime.agent === "agy" ? undefined : requestedSteer;
+  const steer = requestedSteer && supportsSteer(requestedSteer.runtime.agent) ? requestedSteer : undefined;
   const canSteer = canSend && steer && !draft.attachments.length && mentionedAnyAgent(draft.text) === mentioned &&
     choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime);
   async function send(now = false) {

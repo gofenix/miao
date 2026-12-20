@@ -49,3 +49,12 @@ it("discovers agy under ~/.local/bin without a shell and supports a custom path"
   expect((await discovery.detect()).binary).toBe(paths[0]);
   expect((await discovery.detect(paths[1])).binary).toBe(paths[1]);
 });
+
+it("finds OpenCode on Homebrew and in its own install directory without Pi", async () => {
+  const paths = ["/opt/homebrew/bin/opencode", "/home/test/.opencode/bin/opencode"];
+  const discovery = new RuntimeDiscovery({ command: "opencode", platform: "darwin", home: "/home/test", env: { PATH: "/usr/bin" },
+    directories: async () => [], executable: async file => paths.includes(file), version: async () => "opencode v2.5.1" });
+  expect(await discovery.detect()).toMatchObject({ binary: paths[0], version: "opencode v2.5.1" });
+  paths.shift();
+  expect((await discovery.detect("", true)).binary).toBe(paths[0]);
+});

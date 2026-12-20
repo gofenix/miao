@@ -578,6 +578,10 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
   .miao-runtime-panel.is-narrow .miao-runtime-thinking .miao-menu-caption { height: 22px; }
   .miao-runtime-panel.is-narrow .miao-runtime-models .miao-menu-caption { height: 32px; }
 }
+/* Five engines and refresh share the available height, minus padding and five gaps. */
+.miao-menu-host.miao-runtime-panel .miao-runtime-header:has(.miao-runtime-agent:nth-child(5)) button {
+  height: clamp(21px, (100cqh - 28px) / 6, 36px);
+}
 .miao-resize { position: absolute; bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; touch-action: none; }
 .miao-resize::after { content: ""; position: absolute; right: 3px; bottom: 3px; width: 5px; height: 5px; border: solid var(--miao-border); border-width: 0 1px 1px 0; }
 .miao-comments-panel { display: flex; flex-direction: column; background: var(--miao-surface); height: 100%; min-height: 0; }
@@ -749,6 +753,7 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
   position: absolute; top: 0; left: 0; width: 0; pointer-events: none; user-select: none;
 }
 :is(.miao-reading-authors, .miao-table-authors) > span { position: absolute; left: 0; }
+:is(.miao-authored-line, .miao-inline-block, .miao-slash-toolbar, .miao-slash-receipt)[data-miao-author="opencode"] { --miao-author-color: var(--text-muted); }
 :is(.miao-authored-line, .miao-inline-block, .miao-slash-toolbar, .miao-slash-receipt)[data-miao-author="me"] { --miao-author-color: #148744; }
 :is(.miao-authored-line, .miao-inline-block, .miao-slash-toolbar, .miao-slash-receipt)[data-miao-author="codex"] { --miao-author-color: #5459c5; }
 :is(.miao-authored-line, .miao-inline-block, .miao-slash-toolbar, .miao-slash-receipt)[data-miao-author="pi"] { --miao-author-color: #107e75; }

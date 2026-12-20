@@ -154,10 +154,12 @@ describe.each(["chat", "comment", "inline"] as const)("%s queue", kind => {
     }
     expect(q.steer).not.toHaveBeenCalled();
     q.stop(); q.turn.resolve();
-    const acp = await running(kind, "agy");
-    await acp.enqueue("no steer");
-    expect(acp.action(acp.queue()[0]!.id)).toBeUndefined();
-    acp.stop(); acp.turn.resolve();
+    for (const agent of ["agy", "opencode"] as const) {
+      const acp = await running(kind, agent);
+      await acp.enqueue("no steer");
+      expect(acp.action(acp.queue()[0]!.id)).toBeUndefined();
+      acp.stop(); acp.turn.resolve();
+    }
   });
 
   it("restarts Claude only after the old turn settles and never requeues the promoted message", async () => {

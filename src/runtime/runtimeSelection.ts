@@ -1,9 +1,9 @@
 import { Observable } from "../core/observable";
 
-export const AGENT_LABELS = { pi: "Pi", claude: "Claude", codex: "Codex", agy: "Agy" } as const;
-export const AGENT_DISPLAY = { pi: "Pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity" } as const;
+export const AGENT_LABELS = { pi: "Pi", claude: "Claude", codex: "Codex", agy: "Agy", opencode: "OpenCode" } as const;
+export const AGENT_DISPLAY = { pi: "Pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", opencode: "OpenCode" } as const;
 export type AgentKind = keyof typeof AGENT_LABELS;
-export const AGENT_ORDER: AgentKind[] = ["pi", "claude", "codex", "agy"];
+export const AGENT_ORDER: AgentKind[] = ["pi", "claude", "codex", "agy", "opencode"];
 export function isAgentKind(value: unknown): value is AgentKind {
   return typeof value === "string" && Object.hasOwn(AGENT_LABELS, value);
 }

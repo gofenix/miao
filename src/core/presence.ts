@@ -27,7 +27,8 @@ export const AGENT_COLORS: Record<AgentKind, string> = {
   pi: "#2a9d8f",
   claude: "#d97706",
   codex: "#6366f1",
-  agy: "#4285f4"
+  agy: "#4285f4",
+  opencode: "var(--text-muted)"
 };
 
 export function agentLabel(agent: AgentKind): string {

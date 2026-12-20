@@ -43,7 +43,7 @@ afterEach(() => {
 describe("RuntimeSelector continuous panel", () => {
   it("stays open across three consecutive picks and applies the choice to the runner selection", async () => {
     const parent = new RuntimeSelection(
-      { pi: async () => bigCatalog, claude: async () => bigCatalog, codex: async () => bigCatalog, agy: async () => bigCatalog },
+      { pi: async () => bigCatalog, claude: async () => bigCatalog, codex: async () => bigCatalog, agy: async () => bigCatalog, opencode: async () => bigCatalog },
       { agent: "pi", model: "", thinking: "" },
       vi.fn(),
       { claude: { model: "", thinking: "" } }
@@ -56,9 +56,12 @@ describe("RuntimeSelector continuous panel", () => {
     expect(panel.classList.contains("is-narrow")).toBe(false);
 
     const agents = [...panel.querySelectorAll(".miao-runtime-agent")] as HTMLButtonElement[];
-    expect(agents.map(btn => btn.getAttribute("aria-label"))).toEqual(["Pi", "Claude Code", "Codex", "Antigravity"]);
+    expect(agents.map(btn => btn.getAttribute("aria-label"))).toEqual(["Pi", "Claude Code", "Codex", "Antigravity", "OpenCode"]);
     act(() => { agents[3]!.click(); });
     expect(chat.value.agent).toBe("agy");
+    act(() => { agents[4]!.click(); });
+    expect(chat.value.agent).toBe("opencode");
+    expect(agents[4]!.getAttribute("aria-selected")).toBe("true");
 
     act(() => { agents[1]!.click(); });
     expect(chat.value.agent).toBe("claude");

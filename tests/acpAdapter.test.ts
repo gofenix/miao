@@ -17,19 +17,20 @@ beforeEach(async () => {
   await writeFile(path.join(cwd, process.platform === "win32" ? "codex-acp.exe" : "codex-acp"), "", { mode: 0o700 });
 });
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   await rm(cwd, { recursive: true, force: true });
 });
 
-function exchange(caps: Frame, run: (send: (frame: Frame) => void, calls: Frame[]) => void, agyVersion?: string) {
+function exchange(caps: Frame, run: (send: (frame: Frame) => void, calls: Frame[]) => void, directVersion?: string) {
   vi.spyOn(Stdio.prototype, "exchange").mockImplementation(async (_, args, initial, handle) => {
-    expect(args).toEqual(agyVersion ? ["acp"] : []);
+    expect(args).toEqual(directVersion ? ["acp"] : []);
     expect(initial).toMatchObject({ method: "initialize", params: { protocolVersion: 1 } });
     const calls: Frame[] = [];
     const channel = { send: (frame: Frame) => calls.push(frame), done: vi.fn(), started: vi.fn() };
     const receive = (frame: Frame) => handle(frame, channel);
-    receive({ id: 1, result: { protocolVersion: 1, agentCapabilities: caps, agentInfo: { version: agyVersion } } });
+    receive({ id: 1, result: { protocolVersion: 1, agentCapabilities: caps, agentInfo: { version: directVersion } } });
     expect(channel.started).not.toHaveBeenCalled();
     run(receive, calls);
     expect(channel.started).toHaveBeenCalledOnce();
@@ -135,7 +136,7 @@ it.each([true, false])("uses Pi's configured binary and only mentions local hist
   expect(vi.mocked(Stdio.prototype.exchange).mock.calls[0]![0].env?.PI_ACP_PI_COMMAND).toBe("/custom/pi");
 });
 
-it.skipIf(process.platform === "win32")("aborts an active stdio worker without native replay", async () => {
+it.skipIf(process.platform === "win32").each(["legacy", "opencode"])("aborts an active %s worker without replay", async kind => {
   await writeFile(path.join(cwd, "codex-acp"), `#!${process.execPath}
 require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {method,id}=JSON.parse(line);
@@ -144,8 +145,16 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 });
 `);
   const controller = new AbortController();
-  observer.session.mockImplementationOnce(() => controller.abort());
-  await expect(router.run(native, { ...request, signal: controller.signal }, observer)).rejects.toHaveProperty("name", "AbortError");
+  const onWaiting = vi.fn();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  observer.session.mockImplementationOnce(() => {
+    vi.advanceTimersByTime(360_001);
+    if (kind === "opencode") router.opencode.stopAll();
+    else controller.abort();
+  });
+  await expect(router.run(kind === "opencode" ? router.opencode : native,
+    { ...request, binary: path.join(cwd, "codex-acp"), onWaiting, signal: controller.signal }, observer)).rejects.toHaveProperty("name", "AbortError");
+  expect(onWaiting.mock.calls).toEqual([[true], [false]]);
   expect(native.run).not.toHaveBeenCalled();
 });
 
@@ -394,4 +403,81 @@ it.each(["group", "item"])("rejects the AGY provider on a grouped legacy ACP %s 
     }] } });
   });
   await expect(router.run(native, { ...request, model: "gemini" }, observer)).rejects.toThrow("Antigravity");
+});
+
+it("runs OpenCode directly with MCP, refreshed effort options, and only explicit one-time approvals", async () => {
+  const mcpConfigFile = path.join(cwd, "mcp.json");
+  await writeFile(mcpConfigFile, JSON.stringify({ mcpServers: { "miao-history": { command: "node" } } }));
+  const confirm = vi.fn(() => true), agy = vi.fn(), acp = new AcpRouter(agy, confirm);
+  const input = { ...request, binary: "/custom/opencode", sessionId: undefined, mcpConfigFile, model: "openai/gpt-5.2", thinking: "high" };
+  const model = { id: "model", category: "model", type: "select", options: [{ value: input.model }] };
+  const effort = { id: "effort", category: "thought_level", type: "select", options: [{ value: "high" }] };
+  exchange({ sessionCapabilities: { resume: {} } }, (receive, calls) => {
+    expect(calls[0]).toEqual({ id: 2, jsonrpc: "2.0", method: "session/new", params: {
+      cwd, mcpServers: [{ name: "miao-history", command: "node", args: [], env: [] }]
+    } });
+    receive({ id: 2, result: { sessionId: "x", configOptions: [model] } });
+    expect(calls[1]).toMatchObject({ method: "session/set_config_option", params: { configId: "model", value: input.model } });
+    const selected = { ...model, currentValue: input.model };
+    receive({ id: 3, result: { configOptions: [selected, { ...effort, currentValue: "default" }] } });
+    expect(calls[2]).toMatchObject({ method: "session/set_config_option", params: { configId: "effort", value: "high" } });
+    receive({ id: 4, result: { configOptions: [selected, { ...effort, currentValue: "high" }] } });
+    expect(calls[3]!.params).toEqual({ sessionId: "x", prompt: [{ type: "text", text: promptWithHandoff(input) }] });
+    for (const overrides of [{ sessionId: "other" }, { toolCall: {} }, { options: [{ kind: "allow_always", optionId: "always" }] }]) {
+      receive({ ...permission, params: { ...permission.params, ...overrides } });
+      expect(calls.at(-1)).toMatchObject(cancelled);
+    }
+    receive(permission);
+    expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "single" } } });
+    receive({ method: "session/update", params: { sessionId: "x",
+      update: { sessionUpdate: "agent_message_chunk", content: { text: "ok" } } } });
+    receive({ id: 5, result: { stopReason: "end_turn" } });
+  }, "2.5.1");
+  await acp.run(acp.opencode, input, observer);
+  expect(vi.mocked(Stdio.prototype.exchange).mock.calls[0]![0].binary).toBe(input.binary);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(agy).not.toHaveBeenCalled();
+  expect(observer.session).toHaveBeenCalledWith("acp:x");
+});
+
+it("resumes the exact OpenCode session and never falls back on missing sessions", async () => {
+  exchange({ loadSession: true, sessionCapabilities: { resume: {} } }, (receive, calls) => {
+    expect(calls[0]).toMatchObject({ method: "session/resume", params: { sessionId: "x" } });
+    receive({ id: 2, error: { code: -32602, message: "Invalid params: session not found: x" } });
+  }, "2.5.1");
+  await expect(router.run(router.opencode, request, observer)).rejects.toThrow("session not found");
+  expect(Stdio.prototype.exchange).toHaveBeenCalledOnce();
+  expect(observer.session).not.toHaveBeenCalled();
+});
+
+it("blocks AGY-specific OpenCode models before dispatch, including resumed defaults", async () => {
+  exchange({ loadSession: true }, receive => {
+    receive({ id: 2, result: { configOptions: [{ id: "model", currentValue: "agy-cli/claude" }] } });
+  }, "2.5.1");
+  await expect(router.opencode.run({ ...request, model: "agy-cli/claude" }, observer)).rejects.toThrow("Antigravity");
+  expect(Stdio.prototype.exchange).not.toHaveBeenCalled();
+  await expect(router.run(router.opencode, request, observer)).rejects.toThrow("Antigravity");
+  expect(observer.session).not.toHaveBeenCalled();
+});
+
+it("reports OpenCode free quota exhaustion in Chinese without retrying or changing providers", async () => {
+  exchange({ sessionCapabilities: { resume: {} } }, (receive, calls) => {
+    receive({ id: 2, result: {} });
+    expect(calls[1]).toMatchObject({ method: "session/prompt" });
+    receive({ id: 3, error: { code: -32603, message: "Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models." } });
+  }, "2.5.1");
+  await expect(router.run(router.opencode, request, observer)).rejects.toThrow(/免费额度已用尽.*Free usage limit reached/);
+  expect(Stdio.prototype.exchange).toHaveBeenCalledOnce();
+});
+
+it("maps OpenCode cancellation to an abort and denies permission without its own confirmation handler", async () => {
+  const confirmAgy = vi.fn(() => true), acp = new AcpRouter(confirmAgy);
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive({ id: 2, result: {} });
+    receive(permission);
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    receive({ id: 3, result: { stopReason: "cancelled" } });
+  }, "2.5.1");
+  await expect(acp.run(acp.opencode, request, observer)).rejects.toHaveProperty("name", "AbortError");
+  expect(confirmAgy).not.toHaveBeenCalled();
 });

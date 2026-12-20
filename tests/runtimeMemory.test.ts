@@ -15,7 +15,7 @@ const load = async () => ({ models: [], defaultEfforts: ["low", "high", "max"] }
 const loaders = { pi: load, claude: load, codex: load };
 
 function enabled() {
-  return { pi: true, claude: true, codex: true, agy: true };
+  return { pi: true, claude: true, codex: true, agy: true, opencode: true };
 }
 
 describe("harness memory", () => {

@@ -56,6 +56,11 @@ import { Draft, type UIActions } from "./ui/shared";
 import type { ChatProps } from "./ui/chat";
 import type { CommentUI } from "./ui/comments";
 import type { FloatingGeometry } from "./ui/floatingChat";
+function confirmOnce(agent: AgentKind) {
+  return (title: string, details: string) =>
+    globalThis.confirm(`${AGENT_DISPLAY[agent]} 请求执行以下操作，是否仅允许本次？\n\n${title}\n${details}`);
+}
+
 export default class MiaoObsidian extends Plugin {
   private preferences = normalizeSettings(undefined);
   private readonly saves = new Serial();
@@ -63,11 +68,12 @@ export default class MiaoObsidian extends Plugin {
   private readonly claude = new RuntimeDiscovery({ command: "claude" });
   private readonly codex = new RuntimeDiscovery({ command: "codex" });
   private readonly agy = new RuntimeDiscovery({ command: "agy" });
-  private readonly acp = new AcpRouter((title, details) =>
-    globalThis.confirm(`Antigravity 请求执行以下操作，是否仅允许本次？\n\n${title}\n${details}`));
+  private readonly opencode = new RuntimeDiscovery({ command: "opencode" });
+  private readonly acp = new AcpRouter(confirmOnce("agy"), confirmOnce("opencode"));
   private readonly codexAdapter = new CodexAdapter();
   private readonly piCatalog = new CliRuntimeCatalog("pi");
   private readonly agyCatalog = new CliRuntimeCatalog("agy");
+  private readonly opencodeCatalog = new CliRuntimeCatalog("opencode");
   private readonly runtimes: Partial<Record<AgentKind, { adapter: RuntimeConnection; find: () => Promise<FoundRuntime>; catalog: (refresh: boolean) => ReturnType<CliRuntimeCatalog["load"]> }>> = {
     pi: {
       adapter: new PiAdapter(),
@@ -87,6 +93,14 @@ export default class MiaoObsidian extends Plugin {
         const found = await this.agy.detect(this.preferences.agyPath, refresh);
         return this.agyCatalog.load(found.binary, { env: found.env, refresh });
       }
+    },
+    opencode: {
+      adapter: this.acp.opencode,
+      find: () => this.opencode.detect(this.preferences.opencodePath),
+      catalog: async refresh => {
+        const found = await this.opencode.detect(this.preferences.opencodePath, refresh);
+        return this.opencodeCatalog.load(found.binary, { env: found.env, refresh });
+      }
     }
   };
   private runtimeSelection!: RuntimeSelection;
@@ -94,7 +108,8 @@ export default class MiaoObsidian extends Plugin {
   private chatRuntimeBinder!: ChatRuntimeBinder;
   private commentRuntime!: RuntimeSelection;
   private readonly availability: Record<AgentKind, AgentAvailability> = {
-    pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" }, agy: { status: "unknown" }
+    pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" }, agy: { status: "unknown" },
+    opencode: { status: "unknown" }
   };
   private storage!: PluginStorage;
   private adapter!: FileSystemAdapter;
@@ -125,7 +140,7 @@ export default class MiaoObsidian extends Plugin {
   private readonly titleMoves = new Map<TFile, { from: string; migration?: Promise<void> }>();
   private disposed = false;
   private hadSettingsFile = false;
-  private pathSnapshot = { piPath: "", claudePath: "", codexPath: "", agyPath: "" };
+  private pathSnapshot = { piPath: "", claudePath: "", codexPath: "", agyPath: "", opencodePath: "" };
   private dockRequest?: Promise<void>;
   private sidebarRequest?: Promise<void>;
   private readonly report = (error: unknown) => { if (!this.disposed) new Notice("MiaoObsidian · " + errorText(error), 7500); };
@@ -165,7 +180,8 @@ export default class MiaoObsidian extends Plugin {
       piPath: this.preferences.piPath,
       claudePath: this.preferences.claudePath,
       codexPath: this.preferences.codexPath,
-      agyPath: this.preferences.agyPath
+      agyPath: this.preferences.agyPath,
+      opencodePath: this.preferences.opencodePath
     };
     this.shape = this.preferences.defaultShape;
     const loaders = Object.fromEntries(
@@ -436,6 +452,8 @@ export default class MiaoObsidian extends Plugin {
     this.piCatalog.dispose();
     this.agyCatalog.dispose();
     this.agy.dispose();
+    this.opencodeCatalog.dispose();
+    this.opencode.dispose();
     this.discovery.dispose();
     this.codex.dispose();
     this.claude.dispose();
@@ -602,6 +620,7 @@ export default class MiaoObsidian extends Plugin {
   private invalidateAgent(agent: AgentKind): void {
     const discovery = agent === "pi" ? this.discovery : this[agent];
     discovery.invalidate();
+    if (agent === "opencode") this.opencodeCatalog.invalidate();
     if (agent === "agy") this.agyCatalog.invalidate();
     if (agent === "pi") this.piCatalog.invalidate();
     this.runtimeSelection.invalidate(agent);
