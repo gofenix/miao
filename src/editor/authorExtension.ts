@@ -2,6 +2,7 @@ import { StateEffect, Transaction, type ChangeSet, type Text } from "@codemirror
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { Author, Authorship } from "../core/authorship";
 import { AGENT_LABELS } from "../runtime/runtimeSelection";
+import { tableLayer } from "./authorTable";
 
 type AuthorSource = Pick<Authorship, "authors" | "load" | "edited" | "subscribe">;
 type Pending = { before: Text; after: Text; changes: ChangeSet };
@@ -33,7 +34,9 @@ function visibleAuthors(view: EditorView, authors: readonly (Author | undefined)
     let previous: Author | undefined;
     for (let n = Math.max(last + 1, doc.lineAt(from).number); n <= end; n++) {
       const line = doc.line(n);
-      if (!line.text.trim()) continue;
+      // A replaced block's first and last lines can still touch visibleRanges
+      // at their endpoints. Neither belongs to the paragraph on either side.
+      if (line.to <= from || line.from >= to || !line.text.trim()) continue;
       const author = authors[n - 1];
       if (author) {
         const attributes: Record<string, string> = { "data-miao-author": author };
@@ -52,11 +55,13 @@ function visibleAuthors(view: EditorView, authors: readonly (Author | undefined)
 export function createAuthorExtension(authorship: AuthorSource, path: (view: EditorView) => string | undefined,
   enabled: () => boolean) {
   const markdownPath = (view: EditorView) => {
+    if (view.dom.closest(".cm-table-widget, .internal-embed")) return;
     const file = path(view);
     return file && /\.md$/i.test(file) ? file : undefined;
   };
   const editors = new Set<{ refresh(): void; flush(): void }>();
   const plugin = ViewPlugin.define(view => {
+    const tables = tableLayer(view);
     let file = markdownPath(view);
     let pending: Pending | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -88,6 +93,7 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
       update(update: ViewUpdate) {
         const next = markdownPath(view);
         if (next !== file) {
+          tables.clear();
           flush();
           file = next;
           this.decorations = Decoration.none;
@@ -110,7 +116,7 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
           timer = setTimeout(() => { flush(); refresh(); }, 140);
           return;
         }
-        if (!enabled()) { this.decorations = Decoration.none; return; }
+        if (!enabled()) { tables.clear(); this.decorations = Decoration.none; return; }
         if (pending) return;
         if (update.transactions.some(tr => tr.effects.some(effect => effect.is(refreshAuthors)))) {
           const doc = view.state.doc, text = doc.toString();
@@ -120,10 +126,15 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
             const close = /\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(text);
             if (close) skip = doc.lineAt(close.index + 1).number;
           }
-        } else if (!update.viewportChanged) return;
+        } else if (!update.viewportChanged) {
+          if (update.geometryChanged) tables.schedule();
+          return;
+        }
+        tables.update(authors, skip);
         this.decorations = visibleAuthors(view, authors, skip);
       },
       destroy() {
+        tables.clear();
         editors.delete(editor);
         off();
         flush();

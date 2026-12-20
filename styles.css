@@ -709,10 +709,10 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
   padding-inline-start: 8px !important;
 }
 .cm-editor.miao-authorship-enabled .cm-gutters:not(:empty) { margin-inline-end: 78px; }
-.miao-reading-authors {
-  position: absolute; top: 0; width: 0; pointer-events: none; user-select: none;
+.miao-reading-authors, .miao-table-authors {
+  position: absolute; top: 0; left: 0; width: 0; pointer-events: none; user-select: none;
 }
-.miao-reading-authors > span { position: absolute; left: 0; }
+:is(.miao-reading-authors, .miao-table-authors) > span { position: absolute; left: 0; }
 .miao-authored-line[data-miao-author="me"] { --miao-author-color: #148744; }
 .miao-authored-line[data-miao-author="codex"] { --miao-author-color: #5459c5; }
 .miao-authored-line[data-miao-author="pi"] { --miao-author-color: #107e75; }

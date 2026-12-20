@@ -1,12 +1,12 @@
 /** @vitest-environment happy-dom */
-import { Transaction } from "@codemirror/state";
-import { EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { Transaction, type Extension } from "@codemirror/state";
+import { Decoration, EditorView, keymap, lineNumbers, WidgetType } from "@codemirror/view";
 import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
 import { expect, it, vi } from "vitest";
 import type { Author } from "../src/core/authorship";
 import { createAuthorExtension } from "../src/editor/authorExtension";
 
-function mount(doc: string, owners: (Author | undefined)[] = []) {
+function mount(doc: string, owners: (Author | undefined)[] = [], extra: Extension = []) {
   let path: string | undefined = "note.md", enabled = true;
   const source = {
     load: vi.fn(async (_: string) => {}), subscribe: vi.fn(() => vi.fn()),
@@ -14,7 +14,7 @@ function mount(doc: string, owners: (Author | undefined)[] = []) {
   };
   const extension = createAuthorExtension(source, () => path, () => enabled);
   const view = new EditorView({ doc, parent: document.body, extensions: [
-    history(), keymap.of(defaultKeymap), lineNumbers(), extension.extension
+    history(), keymap.of(defaultKeymap), lineNumbers(), extension.extension, extra
   ] });
   const labels = () => Array.from(view.contentDOM.querySelectorAll<HTMLElement>("[data-miao-author-label]"),
     el => el.dataset.miaoAuthorLabel);
@@ -31,6 +31,47 @@ function mount(doc: string, owners: (Author | undefined)[] = []) {
     destroy() { view.destroy(); view.dom.remove(); }
   };
 }
+
+it("maps a delayed live-preview table to its own source rows, never a separator, embedded editor, or neighbour", async () => {
+  const widget = document.createElement("div");
+  widget.className = "cm-embed-block cm-table-widget";
+  const replacement = new class extends WidgetType { toDOM() { return widget; } }();
+  const rows = ["before", "| A |", "| :- |", "| B |", "| C |", "| D |", "| E |", "after"];
+  const doc = rows.join("\n");
+  const { view, toggle, labels, destroy } = mount(doc, ["pi", "pi", "me", "pi", undefined, "pi", "claude", "claude"],
+    EditorView.decorations.of(Decoration.set([Decoration.replace({ widget: replacement, block: true })
+      .range(doc.indexOf("|"), doc.lastIndexOf("|") + 1)])));
+  const marks = () => [...view.scrollDOM.querySelectorAll<HTMLElement>(".miao-table-authors > span")];
+  try {
+    await vi.waitFor(() => expect(widget.isConnected).toBe(true));
+    widget.innerHTML = '<div class="table-wrapper"><table><thead><tr><th>A</th></tr></thead><tbody>' +
+      ["B", "C", "D", "E"].map(cell => "<tr><td>" + cell + "</td></tr>").join("") + "</tbody></table></div>";
+    const table = widget.querySelector("table")!;
+    table.getBoundingClientRect = () => new DOMRect(view.dom.classList.contains("miao-editor-expanded") ? 210 : 337, 40, 320, 150);
+    Array.from(table.rows).forEach((row, i) => {
+      row.getBoundingClientRect = () => new DOMRect(80, 40 + i * 30, 320, 30);
+    });
+    await vi.waitFor(() => expect(marks().map(m => m.dataset.miaoAuthorLabel)).toEqual(["Pi", "Pi", "Claude"]));
+    expect(marks().map(m => m.style.height)).toEqual(["60px", "30px", "30px"]);
+    expect(labels()).toEqual(["Pi", "Claude"]);
+    expect(widget.querySelector(".miao-authored-line")).toBeNull();
+    expect(view.state.doc.toString()).toBe(doc);
+    // Opening the rail shifts a centred note without changing the table's width.
+    const overlay = view.scrollDOM.querySelector<HTMLElement>(".miao-table-authors")!;
+    overlay.getBoundingClientRect = () => new DOMRect(60, 10, 0, 0);
+    view.dom.classList.add("miao-editor-expanded");
+    await vi.waitFor(() => expect(marks()[0]?.style.left).toBe("150px"));
+    expect(marks()[0]?.style.top).toBe("30px");
+    view.dom.classList.remove("miao-editor-expanded");
+    await vi.waitFor(() => expect(marks()[0]?.style.left).toBe("277px"));
+    toggle(false);
+    await vi.waitFor(() => expect(marks()).toHaveLength(0));
+    toggle(true);
+    await vi.waitFor(() => expect(marks()).toHaveLength(3));
+    table.deleteRow(-1);
+    await vi.waitFor(() => expect(marks()).toHaveLength(0));
+  } finally { destroy(); }
+});
 
 it("marks only known runs in CM, spanning blank lines but skipping front matter and leaving text untouched", async () => {
   const doc = "---\nkey: value\n---\nfirst\n\nsecond\nunknown\nthird\nfourth\nfifth\nsixth";

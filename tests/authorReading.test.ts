@@ -76,3 +76,67 @@ it("keeps nested list owners separate and drops stale or detached code sections"
   expect(f.names()).toEqual([]);
   detach();
 });
+
+it("joins matching owners across visible breaks and soft wraps but stops at unknown lines", async () => {
+  const f = fixture("长行\n乙\n旧行\n丙\n丁\n戊", ["me", "me", undefined, "pi", "me", "pi"]);
+  f.add(0, '<p data-y="10" data-h="120">长行<br data-y="34">乙<br data-y="58">旧行<br data-y="82">丙</p>', 3);
+  f.add(4, '<p data-y="150">丁 戊</p>', 5);
+  const detach = f.attach();
+  await frame();
+  expect(f.names()).toEqual(["我", "Pi"]);
+  expect(f.marks().map(m => [m.style.top, m.style.height])).toEqual([
+    ["10px", "72px"], ["106px", "24px"]
+  ]);
+  detach();
+});
+
+it("starts a new group at the table, skips its delimiter and breaks at unknown rows", async () => {
+  const f = fixture("说明\n甲 | 乙\n:-- | --:\n1 | 2\n3 | 4\n5 | 6\n7 | 8\n",
+    ["codex", "codex", "agy", "codex", undefined, "pi", "pi"]);
+  f.add(0, '<p data-y="0">说明</p>');
+  f.add(1, `<div class="table-wrapper"><table data-y="30" data-h="144">
+    <thead><tr data-y="30"><th>甲</th><th>乙</th></tr></thead>
+    <tbody><tr data-y="54" data-h="48"><td>1</td><td>2</td></tr>
+    <tr data-y="102"><td>3</td><td>4</td></tr>
+    <tr data-y="126"><td>5</td><td>6</td></tr>
+    <tr data-y="150"><td>7</td><td>8</td></tr></tbody></table></div>`, 7, 0);
+  const detach = f.attach();
+  await frame();
+  expect(f.names()).toEqual(["Codex", "Codex", "Pi"]);
+  expect(f.marks().map(m => [m.style.top, m.style.height])).toEqual([
+    ["0px", "24px"], ["30px", "72px"], ["126px", "48px"]
+  ]);
+  detach();
+});
+
+it("skips tables from embeds, generated code and mismatched renderer rows", async () => {
+  const f = fixture("![[A]]\n~~~query\nA\n~~~\n|甲|\n|-|\n|乙|", Array(7).fill("pi"));
+  const table = '<table data-y="10"><thead><tr data-y="10"><th>甲</th></tr></thead></table>';
+  f.add(0, '<div class="internal-embed" data-y="0">' + table + '</div>');
+  f.add(1, table, 3);
+  f.add(4, table, 6);
+  const detach = f.attach();
+  await frame();
+  expect(f.names()).toEqual([]);
+  detach();
+});
+
+it("keeps the whole same-author table together and refreshes individual row attribution", async () => {
+  const owners: (Author | undefined)[] = ["me", undefined, "me", "me", "me"];
+  const f = fixture("|甲|\n|---|\n|乙|\n|丙|\n说明", owners);
+  f.add(0, `<table data-y="10" data-h="72">
+    <thead><tr data-y="10"><th>甲</th></tr></thead>
+    <tbody><tr data-y="34"><td>乙</td></tr><tr data-y="58"><td>丙</td></tr></tbody>
+  </table>`, 3);
+  f.add(4, '<p data-y="100">说明</p>');
+  const detach = f.attach();
+  await frame();
+  expect(f.names()).toEqual(["我", "我"]);
+  expect(f.marks()[0]!.style.height).toBe("72px");
+  owners[2] = "pi";
+  f.refresh();
+  await frame();
+  expect(f.names()).toEqual(["我", "Pi", "我", "我"]);
+  expect(f.marks().map(m => m.style.height)).toEqual(Array(4).fill("24px"));
+  detach();
+});
