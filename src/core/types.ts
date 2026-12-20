@@ -20,7 +20,10 @@ export type CommentEditRecord = {
 };
 export type FileUndo = { path: string; before: string | null; after: string; reverted?: boolean };
 export type Reaction = { emoji: string; at: number };
+// Survives UI spreads, but JSON and structuredClone omit symbol keys.
+export const waitingForResponse = Symbol("waitingForResponse");
 export type Message = {
+  [waitingForResponse]?: true;
   /** Local annotation excluded from handoffs, conversation queries and attachment staging. */
   personal?: true;
   /** Links the ask and accepted steering messages to their original reply. */

@@ -11,6 +11,7 @@ export type RuntimeEvent =
 export class PiFirstResponseTimeout extends Error {}
 export type Steering = { used?: boolean; send?: (text: string) => Promise<void> };
 export type RuntimeRequest = {
+  onWaiting?: (waiting: boolean) => void;
   steering?: Steering;
   scratch?: boolean; binary: string; cwd: string; prompt: string; handoff?: string; sessionId?: string; sessionDir?: string;
   model?: string; thinking?: string; instructions?: string; images?: string[];

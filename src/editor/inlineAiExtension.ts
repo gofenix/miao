@@ -9,7 +9,7 @@ import { conflictRegions } from "../core/threeWayMerge";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { resumableNativeSession } from "../core/nativeSession";
 import { AGENT_LABELS, type RuntimeSelection } from "../runtime/runtimeSelection";
-import type { LiveChatSegment } from "../core/types";
+import { waitingForResponse, type LiveChatSegment } from "../core/types";
 import { Icon } from "../ui/shared";
 import { RuntimeSelector } from "../ui/runtimeSelector";
 import { destroyInlineProgress, processLength, replyProse, syncInlineProgress } from "./inlineProgress";
@@ -31,6 +31,7 @@ type InlinePaint = {
   liveText: string;
   expanded: boolean;
   error?: string;
+  waiting?: boolean;
   retrying?: boolean;
   turnStartedAt?: number;
   agent: InlineSession["runtime"]["agent"];
@@ -102,6 +103,7 @@ function paintOf(session: InlineSession, inline: InlineAgent): InlinePaint {
     liveText: replyProse(session.segments, session.liveText),
     expanded: session.expanded,
     error: session.error,
+    waiting: reply?.[waitingForResponse],
     retrying: session.retrying,
     turnStartedAt: session.turnStartedAt,
     agent: session.runningRuntime?.agent ?? reply?.agent ?? session.runtime.agent,
@@ -307,7 +309,7 @@ function InlinePanel({ paint, actions }: PanelProps) {
       running ? h(Fragment, null,
         h("span", { class: "miao-inline-agent" }, AGENT_LABELS[paint.agent]),
         h("span", { class: "miao-inline-clock" },
-          phase === "writing" ? "写入中" : paint.retrying ? "重试中" : "生成中", " · ", h("span", { ref: elapsed, class: "miao-elapsed" })),
+          phase === "writing" ? "写入中" : paint.waiting ? "仍在等待响应" : paint.retrying ? "重试中" : "生成中", " · ", h("span", { ref: elapsed, class: "miao-elapsed" })),
         h("button", { type: "button", class: "miao-inline-progress-toggle", "aria-expanded": paint.expanded,
           onClick: () => actions.setExpanded(id, !paint.expanded) }, paint.expanded ? "收起过程" : "查看过程"),
         h("button", { type: "button", class: "miao-inline-stop", title: "停止", "aria-label": "停止",
@@ -345,7 +347,7 @@ class InlineBlock extends WidgetType {
       a.historyEnd === b.historyEnd && a.durationMs === b.durationMs && a.undoable === b.undoable && a.liveText === b.liveText &&
       a.expanded === b.expanded && a.error === b.error && a.agent === b.agent &&
       a.selectedAgent === b.selectedAgent && a.supportsSteer === b.supportsSteer && a.model === b.model && a.thinking === b.thinking &&
-      a.retrying === b.retrying && a.turnStartedAt === b.turnStartedAt &&
+      a.waiting === b.waiting && a.retrying === b.retrying && a.turnStartedAt === b.turnStartedAt &&
       a.segmentSig === b.segmentSig && a.editSig === b.editSig && a.current === b.current && a.proposed === b.proposed &&
       sameQueue(a.queue, b.queue);
   }

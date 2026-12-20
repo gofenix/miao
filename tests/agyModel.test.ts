@@ -44,10 +44,10 @@ it("filters Codex model IDs and providers, and stops a resumed AGY thread before
     handle({ id: 2, result: { data: [
       { id: "agy-cli/one", model: "one" }, { model: "agy/two" },
       { model: "gemini", modelProvider: "antigravity" }, { model: "gemini", provider: "google" }
-    ] } }, { send, done });
+    ] } }, { send, done, started: vi.fn() });
     return done.mock.calls[0]![0];
   }).mockImplementationOnce(async (_, __, ___, handle) => {
-    handle({ id: 2, result: { thread: { id: "x", modelProvider: "agy-cli" } } }, { send, done: vi.fn() });
+    handle({ id: 2, result: { thread: { id: "x", modelProvider: "agy-cli" } } }, { send, done: vi.fn(), started: vi.fn() });
   });
   expect((await codex.catalog({ binary: "unused", version: "", env: {} })).models.map(m => m.id)).toEqual(["gemini"]);
   await expect(codex.run({ ...request, sessionId: "x" }, observer)).rejects.toThrow("Antigravity");
@@ -67,7 +67,7 @@ it("checks Pi's actual RPC model before sending the prompt or attaching a sessio
   vi.spyOn(Stdio.prototype, "exchange").mockImplementation(async (_, __, initial, handle) => {
     expect(initial).toEqual({ type: "get_state" });
     handle({ type: "response", command: "get_state", success: true,
-      data: { sessionId: "x", model: { id: "claude", provider: "google-antigravity" } } }, { send, done: vi.fn() });
+      data: { sessionId: "x", model: { id: "claude", provider: "google-antigravity" } } }, { send, done: vi.fn(), started: vi.fn() });
   });
   await expect(new PiAdapter().run({ ...request, steering: {} }, observer)).rejects.toThrow("Antigravity");
   expect(send).not.toHaveBeenCalled();

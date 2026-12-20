@@ -3,7 +3,7 @@ import { firstAsk } from "./handoff";
 import { lineDiff } from "./lineDiff";
 import { applyNativeSession, changeHistory, conversationContext, resumableNativeSession } from "./nativeSession";
 import { proposedTitle } from "./noteTitle";
-import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { editPending, finishSteering, liveAction, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { NoteGate } from "./noteGate";
 import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
@@ -711,12 +711,14 @@ export class Comments extends Observable {
         return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);
       });
       if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
+      const waiting = liveWaiting(reply, () => this.publish());
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
         thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).filter(item => !item.personal).map(item => ({
           id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
         })) },
         request: {
+          onWaiting: waiting.update,
           steering,
           prompt: user.text,
           ...conversationContext(thread, runtime.agent),
@@ -725,7 +727,7 @@ export class Comments extends Observable {
           images: user.attachments?.map(item => item.path) ?? []
         },
         onLive: update => { if (this.live(note, thread)) { Object.assign(reply, update); this.publish(); } }
-      }).finally(() => finishSteering(active));
+      }).finally(() => { waiting.close(); return finishSteering(active); });
       // Even if the rail selection moved away, keep writeback — staged edits must not vanish with the UI.
       active.writing = true;
       const status = abort.signal.aborted || result.status === "stopped" ? "stopped"

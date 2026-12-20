@@ -2,6 +2,7 @@ import { memo } from "preact/compat";
 import { elapsedText, toolSummary } from "./toolSummary";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
+import { waitingForResponse } from "../core/types";
 import type { FileChange, FileUndo, LiveChatSegment, Message, ToolStep } from "../core/types";
 import { AGENT_LABELS } from "../runtime/runtimeSelection";
 import { AgentIcon } from "./agentIcon";
@@ -311,7 +312,7 @@ export function ReplyBody({ message, source, actions, streaming = false, openFil
     return <MarkdownBlock text={text} source={message.sourcePath ?? source} actions={actions} />;
   };
   const count = message.role === "assistant" ? processLength(segments) : 0;
-  const status = live ? <><i class="miao-pulse" />{message.retrying ? "重试中" : segments.length || message.text ? "处理中" : "等待"}<Elapsed at={message.at} compact={header} /></> :
+  const status = live ? <><i class="miao-pulse" />{message[waitingForResponse] ? "仍在等待响应" : message.retrying ? "重试中" : segments.length || message.text ? "处理中" : "等待"}<Elapsed at={message.at} compact={header} /></> :
     message.status === "stopped" ? "已停止" : message.status === "error" ? "运行失败" :
     message.durationMs != null ? (header && message.durationMs >= 3600000 ? shortDuration(message.durationMs)
       : "用时 " + (header ? shortDuration : elapsedText)(message.durationMs)) : count ? "工作过程" : null;

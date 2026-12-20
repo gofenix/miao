@@ -1,11 +1,22 @@
 import { promptWithHandoff } from "../src/core/handoff";
 import { Stdio } from "../src/runtime/stdio";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runTurn, type TurnExecutor } from "../src/runtime/runTurn";
 import { PiAdapter, piArguments } from "../src/runtime/piAdapter";
 const request = { binary: fileURLToPath(new URL("./fixtures/pi-stub.cjs", import.meta.url)), cwd: process.cwd(), prompt: "ok" };
 const observer = () => ({ event: vi.fn(), session: vi.fn() });
+// Keep real child I/O, but advance the idle clock only once the tool has started.
+function quietTool() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const events = observer();
+  events.event.mockImplementation(event => {
+    if (event.type === "tool-start") vi.advanceTimersByTime(360_001);
+  });
+  return events;
+}
+afterEach(() => vi.useRealTimers());
+
 it("builds the Pi argument vector without shell interpolation or system-prompt injection", () => {
   expect(piArguments({ ...request, sessionId: "sid", sessionDir: "/session dir", model: " model ", thinking: "high",
     instructions: " system ", piExtension: "/ext.js",
@@ -29,9 +40,25 @@ describe.skipIf(process.platform === "win32")("PiAdapter real child lifecycle", 
   it.each([["exit", "missing model"], ["incomplete", "未完成"], ["bad", "invalid JSON"], ["late failure", "9"]])("reports %s", async (prompt, error) => {
     await expect(new PiAdapter(2000).run({ ...request, prompt }, observer())).rejects.toThrow(error);
   });
-  it("enforces idle timeout", async () => {
+  it("enforces startup timeout before receiving any frames", async () => {
     await expect(new PiAdapter(60).run({ ...request, prompt: "idle" }, observer())).rejects.toThrow("未返回");
   });
+  it("clears waiting on exit and reports the real exit code", async () => {
+    const onWaiting = vi.fn();
+    await expect(new PiAdapter().run({ ...request, prompt: "slow-exit", onWaiting }, quietTool())).rejects.toThrow("4");
+    expect(onWaiting.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it.each(["abort", "stopAll"])("clears waiting after %s", async mode => {
+    const adapter = new PiAdapter(), signal = new AbortController();
+    const onWaiting = vi.fn((waiting: boolean) => {
+      if (waiting) mode === "abort" ? signal.abort() : adapter.stopAll();
+    });
+    await expect(adapter.run({ ...request, signal: signal.signal, prompt: "stuck-tool", onWaiting }, quietTool()))
+      .rejects.toHaveProperty("name", "AbortError");
+    expect(onWaiting.mock.calls).toEqual([[true], [false]]);
+  });
+
   it("honors both AbortSignal and stopAll for concurrent children", async () => {
     const adapter = new PiAdapter(2000);
     const signal = new AbortController();
@@ -67,9 +94,10 @@ describe.skipIf(process.platform === "win32")("Pi first response", () => {
     expect(execute).toHaveBeenCalledTimes(2);
     expect(update).toHaveBeenCalledWith([], "", true);
   });
-  it("allows the tool round to outlast the first response deadline", async () => {
-    const adapter = new PiAdapter(2000, 60);
-    await expect(adapter.run({ ...request, steering: {}, prompt: "slow-tool" }, observer())).resolves.toBeUndefined();
+  it.each(["rpc", "json"])("reports a quiet %s tool once, then resumes after both deadlines", async mode => {
+    const adapter = new PiAdapter(), onWaiting = vi.fn();
+    await adapter.run({ ...request, steering: mode === "rpc" ? {} : undefined, prompt: "slow-tool", onWaiting }, quietTool());
+    expect(onWaiting.mock.calls).toEqual([[true], [false]]);
   });
   it("never replays after steering or thinking on a resumed session", async () => {
     for (const used of [true, false]) {
@@ -91,7 +119,7 @@ it("sends the handoff once in Pi CLI and RPC user inputs only", async () => {
   const exchange = vi.spyOn(Stdio.prototype, "exchange").mockImplementation(async (_, args, initial, handle) => {
     expect(args).toEqual(["--mode", "rpc"]);
     expect(initial).toEqual({ type: "get_state" });
-    const channel = { send, done: vi.fn() };
+    const channel = { send, done: vi.fn(), started: vi.fn() };
     handle({ type: "response", command: "get_state", success: true }, channel);
     handle({ type: "agent_end" }, channel);
   });

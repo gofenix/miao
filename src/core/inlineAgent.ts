@@ -2,7 +2,7 @@ import { insertionAnchor, makeAnchor, resolveAnchor } from "./anchorEngine";
 import { blockText, currentBlock, mapBlock, titleError, writtenRanges } from "./inlineBlock";
 import type { DocExecutor, NoteAccess } from "./comments";
 import { lineDiff } from "./lineDiff";
-import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { editPending, finishSteering, liveAction, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
@@ -741,9 +741,11 @@ export class InlineAgent extends Observable {
           id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, attachments: item.attachments
         }))
       };
+      const waiting = liveWaiting(reply, () => this.publish());
       const result = await this.execute({
         note: { path, title }, base, thread, block: { ...block },
         request: {
+          onWaiting: waiting.update,
           steering: active.steering,
           // User prompt only — location lives in scratch context.json / history tools.
           prompt,
@@ -759,7 +761,7 @@ export class InlineAgent extends Observable {
           session.retrying = update.retrying;
           this.publish();
         }
-      }).finally(() => finishSteering(active));
+      }).finally(() => { waiting.close(); return finishSteering(active); });
       // Never drop staged edits just because the teal chrome was dismissed mid-run.
       if (this.sessions.get(session.id) !== session) this.sessions.set(session.id, session);
       const proposed = result.proposed ?? base;

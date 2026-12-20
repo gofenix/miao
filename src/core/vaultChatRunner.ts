@@ -2,7 +2,7 @@ import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
 import { VaultTurnEdits, preflightVaultEdit, undoVaultEdit, verifiedEdit, type VaultUndoAccess } from "./vaultUndo";
 import { syncScopeChoice, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
-import { editPending, finishSteering, liveAction, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { editPending, finishSteering, liveAction, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
@@ -344,7 +344,9 @@ export class VaultChat extends Observable {
         session: observer.session,
         event: event => { tracked?.push(event); observer.event(event); }
       });
+      const waiting = liveWaiting(reply, () => this.publish());
       const turn: TurnRequest = {
+        onWaiting: waiting.update,
         steering: active.steering,
         prompt: binding && item.note ? boundPrompt(binding, item.text) : item.text,
         images: item.attachments.map(image => image.path),
@@ -357,7 +359,7 @@ export class VaultChat extends Observable {
         env: binding?.env
       };
       const result = await runTurn(execute, turn,
-        (segments, prose, retrying) => { reply.retrying = retrying; reply.segments = segments; reply.text = prose; this.publish(); }).finally(() => finishSteering(active));
+        (segments, prose, retrying) => { reply.retrying = retrying; reply.segments = segments; reply.text = prose; this.publish(); }).finally(() => { waiting.close(); return finishSteering(active); });
       // Persist a trusted native ID even when this turn was stopped or errored after attach.
       applyNativeSession(session, reply.agent,
         active.abort.signal.aborted ? { ...result, status: "stopped" } : result, session.messages.length);

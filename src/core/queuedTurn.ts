@@ -1,5 +1,6 @@
 import { choiceEquals } from "../runtime/chatRuntimeBind";
 import { mentionedAnyAgent, type RuntimeChoice } from "../runtime/runtimeSelection";
+import { waitingForResponse, type Message } from "./types";
 import type { Steering } from "../runtime/types";
 
 export type QueuedAction = "steer" | "restart" | "send" | "busy" | undefined;
@@ -53,6 +54,17 @@ export async function promoteSteer(
     release();
     publish();
   }
+}
+
+export function liveWaiting(reply: Message, publish: () => void) {
+  let closed = false;
+  const update = (waiting: boolean) => {
+    if (closed || !!reply[waitingForResponse] === waiting) return;
+    if (waiting) reply[waitingForResponse] = true;
+    else delete reply[waitingForResponse];
+    publish();
+  };
+  return { update, close: () => { closed = true; delete reply[waitingForResponse]; } };
 }
 
 export function finishSteering(active: QueueTurn): Promise<void> | undefined {

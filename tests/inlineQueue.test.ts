@@ -42,6 +42,15 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     await vi.waitFor(() => expect(button(".miao-inline-stop")).toBeTruthy());
     expect(button(".miao-inline-cancel")).toBeNull();
     expect(button(".miao-inline-stop").closest(".miao-slash-toolbar")?.textContent).toContain("生成中 · ");
+    const onWaiting = execute.mock.calls[0]![0].request.onWaiting!;
+    const clock = button(".miao-inline-clock .miao-elapsed");
+    expect(clock).toBeTruthy();
+    onWaiting(true);
+    await vi.waitFor(() => expect(button(".miao-inline-clock").textContent).toContain("仍在等待响应"));
+    expect(button(".miao-inline-stop").disabled).toBe(false);
+    expect(button(".miao-inline-clock .miao-elapsed")).toBe(clock);
+    onWaiting(false);
+    await vi.waitFor(() => expect(button(".miao-inline-clock").textContent).toContain("生成中"));
     expect(button(".miao-inline-progress .miao-inline-progress-toggle")).toBeNull();
     live({ text: "answer", segments: [{ type: "thinking", text: "working" }, { type: "text", text: "answer" }] });
     await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-live-body")?.textContent).toBe("answer"));

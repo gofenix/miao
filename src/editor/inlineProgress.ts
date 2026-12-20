@@ -9,6 +9,7 @@ export type InlineProgressState = {
   /** Signature for cheap change detection — caller supplies segmentSignature(). */
   segmentSig: string;
   expanded: boolean;
+  waiting?: boolean;
   retrying?: boolean;
   /** Wall clock when the current send/turn began (not compose draft time). */
   turnStartedAt?: number;
@@ -43,7 +44,7 @@ export function processLength(segments: LiveChatSegment[]): number {
   return 0;
 }
 
-export function statusLabel(state: Pick<InlineProgressState, "phase" | "retrying" | "liveText" | "segments" | "editRecord" | "hasDraft" | "error">): string {
+export function statusLabel(state: Pick<InlineProgressState, "phase" | "waiting" | "retrying" | "liveText" | "segments" | "editRecord" | "hasDraft" | "error">): string {
   if (state.phase === "writing") return "写入中";
   if (state.phase === "done") {
     if (state.editRecord?.reverted) return "已撤销";
@@ -54,6 +55,7 @@ export function statusLabel(state: Pick<InlineProgressState, "phase" | "retrying
   if (state.phase === "error") return "运行失败";
   if (state.phase === "conflict") return state.hasDraft && state.error ? "已保留草稿" : "正文冲突";
   if (state.phase !== "running") return "";
+  if (state.waiting) return "仍在等待响应";
   if (state.retrying) return "重试中";
   const pending = latestPendingTool(state.segments);
   if (pending) return "执行中";

@@ -122,7 +122,7 @@ export class AcpRouter {
     const initial = { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: 1, clientCapabilities } };
     let startupInfo = "";
     // One outstanding request. Never replay on another transport after starting ACP.
-    await this.io.exchange<void>({ ...request, binary, env }, kind === "agy" ? ["acp"] : [], initial, (frame, { send, done }) => {
+    await this.io.exchange<void>({ ...request, binary, env }, kind === "agy" ? ["acp"] : [], initial, (frame, { send, done, started }) => {
       const call = (method: string, params: Frame) => send({ jsonrpc: "2.0", id: ++id, method, params });
       if (frame.method) {
         if (frame.id != null) {
@@ -225,6 +225,7 @@ export class AcpRouter {
           (category === "model" ? "模型" : "思考强度") + "：" + value + "。请重新选择或切换至 CLI 默认。");
       }
       prompting = true;
+      started();
       call("session/prompt", { sessionId, prompt: [{ type: "text", text: promptWithHandoff(request, tool) }, ...images] });
       if (!request.scratch) observer.session(prefix + sessionId);
     });

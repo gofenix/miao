@@ -7,7 +7,7 @@ import { VaultChat } from "../src/core/vaultChatRunner";
 import { canUndoEdit, Comments, mentionsPi, type CommentRepository, type DocExecutor } from "../src/core/comments";
 import { makeAnchor } from "../src/core/anchorEngine";
 import { noteTitle, titleRenamePath } from "../src/core/noteTitle";
-import { message, type ChatSession, type CommentThread } from "../src/core/types";
+import { waitingForResponse, message, type ChatSession, type CommentThread } from "../src/core/types";
 const request = (sessionId?: string): TurnRequest => ({ prompt: "current question", signal: new AbortController().signal, images: [], instructions: "", sessionId });
 afterEach(() => { vi.useRealTimers(); });
 it("throttles timeline and keeps tool steps between prose segments", () => {
@@ -87,10 +87,19 @@ it("queues rather than steering, supports single-item cancel, and ties changes t
   chat.cancelQueued(chat.queue[0]!.id);
   await vi.waitFor(() => expect(turns.length).toBe(1));
   expect(turns[0]?.prompt).toBe("first");
+  const first = chat.session!.messages.at(-1)!;
+  const before = JSON.stringify(first);
+  turns[0]!.onWaiting!(true);
+  expect(first[waitingForResponse]).toBe(true);
+  expect(JSON.stringify(first)).toBe(before);
+  expect(structuredClone(first)[waitingForResponse]).toBeUndefined();
   chat.fileChanged({ kind: "create", path: "new.md" });
   chat.fileChanged({ kind: "modify", path: "new.md" });
   release?.();
   await vi.waitFor(() => { expect(turns.length).toBe(2); expect(chat.active).toBeUndefined(); });
+  expect(first[waitingForResponse]).toBeUndefined();
+  turns[0]!.onWaiting!(true);
+  expect(first[waitingForResponse]).toBeUndefined();
   expect(clean).toHaveBeenCalledWith("attachments/aa.png");
   expect(turns[1]).toMatchObject({ sessionId: "sid", prompt: "next" });
   expect(chat.session?.messages[1]?.changes).toEqual([{ kind: "create", path: "new.md" }]);
@@ -752,4 +761,25 @@ it("keeps a real steering follow-up in the handoff after removing the original q
   const request = run.mock.calls[1]![0].request;
   expect(request.history?.map(m => m.text)).toEqual(["P", "S", "R"]);
   expect(JSON.parse(request.handoff!).messages.map((m: { text: string }) => m.text)).toEqual(["S", "R"]);
+});
+
+it("clears silent comment state on resumed output or failure without altering retry state", async () => {
+  const { comments, draft, run } = mockComments();
+  await comments.open("note.md");
+  draft();
+  const states: unknown[] = [];
+  run.mockImplementationOnce(async ({ request, onLive }) => {
+    onLive({ text: "", segments: [], retrying: true });
+    const reply = comments.threads[0]!.messages.at(-1)!;
+    for (const value of [true, false, true]) {
+      request.onWaiting!(value);
+      states.push([reply[waitingForResponse], reply.retrying]);
+    }
+    throw new Error("disconnected");
+  });
+  await comments.send("@Pi rewrite", [], undefined, { agent: "pi", model: "", thinking: "" });
+  expect(states).toEqual([[true, true], [undefined, true], [true, true]]);
+  const reply = comments.threads[0]!.messages.at(-1)!;
+  expect(reply.status).toBe("error");
+  expect(reply[waitingForResponse]).toBeUndefined();
 });

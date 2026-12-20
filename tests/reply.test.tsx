@@ -3,7 +3,7 @@ import { act } from "preact/test-utils";
 import { render } from "preact";
 import { isValidElement, toChildArray, type ComponentChildren, type VNode } from "preact";
 import { describe, expect, it, vi } from "vitest";
-import type { Message } from "../src/core/types";
+import { waitingForResponse, type Message } from "../src/core/types";
 import { followBottom, trackScroll, Elapsed, ReplyBody, WorkProcess, processLength } from "../src/ui/reply";
 
 import { elapsedText, toolSummary } from "../src/ui/toolSummary";
@@ -30,6 +30,15 @@ function trace(overrides: Partial<Message>) {
 }
 
 describe("inline activity", () => {
+  it("shows silent chat and comment turns without replacing the clock or terminal status", () => {
+    for (const segments of [[], [{ type: "thinking" as const, text: "work" }]]) {
+      const waiting = trace({ [waitingForResponse]: true, retrying: true, segments });
+      expect(waiting.text).toBe("仍在等待响应");
+      expect(waiting.elapsed?.props).toMatchObject({ at: 1000 });
+      expect(trace({ retrying: true, segments }).text).toBe("重试中");
+      expect(trace({ [waitingForResponse]: true, status: "error", segments }).text).toBe("运行失败");
+    }
+  });
   it("shows one live timer and formats elapsed work time once", () => {
     expect(trace({}).elapsed?.props).toMatchObject({ at: 1000 });
     expect(trace({ status: "done", durationMs: 556000 }).text).toBe("用时 9 分 16 秒");

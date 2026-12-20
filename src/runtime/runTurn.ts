@@ -4,6 +4,7 @@ import { LiveChatTimeline } from "./liveChatTimeline";
 import type { RuntimeChoice } from "./runtimeSelection";
 import { PiFirstResponseTimeout, type RuntimeObserver } from "./types";
 export type TurnRequest = {
+  onWaiting?: (waiting: boolean) => void;
   history?: Message[];
   steering?: import("./types").Steering;
   prompt: string; handoff?: string; sessionId?: string; scratch?: boolean; signal: AbortSignal; images: string[];

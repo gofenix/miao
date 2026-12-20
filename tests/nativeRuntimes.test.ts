@@ -121,7 +121,7 @@ describe("native full access", () => {
 
     const codex = new CodexAdapter(), send = vi.fn();
     vi.spyOn(codex, "exchange").mockImplementation(async (_, __, ___, handle) => {
-      const channel = { send, done: vi.fn() };
+      const channel = { send, done: vi.fn(), started: vi.fn() };
       handle({ id: 1 }, channel);
       handle({ id: 2, result: { thread: { id: "t" } } }, channel);
     });
@@ -137,14 +137,25 @@ describe("native full access", () => {
     ]);
     expect(observer.session).not.toHaveBeenCalled();
   });
+  it("switches Claude from startup timeout to wait reporting at init", async () => {
+    const claude = new ClaudeAdapter();
+    vi.spyOn(claude, "exchange").mockImplementation(async (_, __, ___, handle) => {
+      const channel = { send: vi.fn(), done: vi.fn(), started: vi.fn() };
+      handle({ type: "system", subtype: "init", session_id: "c" }, channel);
+      expect(channel.started).toHaveBeenCalledOnce();
+    });
+    await claude.run({ binary: "unused", cwd: process.cwd(), prompt: "test" }, recorder());
+  });
   it("publishes a Codex session ID only after turn/start so an immediate stop can resume", async () => {
     const observer = recorder();
     const codex = new CodexAdapter();
     vi.spyOn(codex, "exchange").mockImplementation(async (_, __, ___, handle) => {
-      const channel = { send: vi.fn(), done: vi.fn() };
+      const channel = { send: vi.fn(), done: vi.fn(), started: vi.fn() };
       handle({ id: 2, result: { thread: { id: "thread-1" } } }, channel);
       expect(observer.session).not.toHaveBeenCalled();
+      expect(channel.started).not.toHaveBeenCalled();
       handle({ id: 3, result: { turn: { id: "turn-1" } } }, channel);
+      expect(channel.started).toHaveBeenCalledOnce();
     });
     await codex.run({ binary: "unused", cwd: process.cwd(), prompt: "test" }, observer);
     expect(observer.session).toHaveBeenCalledWith("thread-1");
@@ -168,7 +179,7 @@ it("targets the exact Codex turn and waits for steer acknowledgement", async () 
   const codex = new CodexAdapter(), send = vi.fn();
   const steering: import("../src/runtime/types").Steering = {};
   vi.spyOn(codex, "exchange").mockImplementation(async (_, __, ___, handle) => {
-    const channel = { send, done: vi.fn() };
+    const channel = { send, done: vi.fn(), started: vi.fn() };
     handle({ id: 2, result: { thread: { id: "t" } } }, channel);
     handle({ id: 3, result: { turn: { id: "active" } } }, channel);
     const pending = steering.send!("keep");

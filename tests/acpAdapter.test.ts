@@ -27,10 +27,12 @@ function exchange(caps: Frame, run: (send: (frame: Frame) => void, calls: Frame[
     expect(args).toEqual(agyVersion ? ["acp"] : []);
     expect(initial).toMatchObject({ method: "initialize", params: { protocolVersion: 1 } });
     const calls: Frame[] = [];
-    const channel = { send: (frame: Frame) => calls.push(frame), done: vi.fn() };
+    const channel = { send: (frame: Frame) => calls.push(frame), done: vi.fn(), started: vi.fn() };
     const receive = (frame: Frame) => handle(frame, channel);
     receive({ id: 1, result: { protocolVersion: 1, agentCapabilities: caps, agentInfo: { version: agyVersion } } });
+    expect(channel.started).not.toHaveBeenCalled();
     run(receive, calls);
+    expect(channel.started).toHaveBeenCalledOnce();
     expect(channel.done).toHaveBeenCalledOnce();
     return channel.done.mock.calls[0]![0];
   });

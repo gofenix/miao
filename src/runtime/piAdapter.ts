@@ -2,7 +2,7 @@ import { rejectAgyModel } from "./agyModel";
 import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { Stdio, obj, str } from "./stdio";
+import { Stdio, obj, responseWatch, str } from "./stdio";
 import { NDJSONBuffer } from "./ndjsonBuffer";
 import { OwnedProcess } from "./ownedProcess";
 import { parsePiEvent } from "./piProtocol";
@@ -48,7 +48,7 @@ export class PiAdapter implements RuntimeConnection {
     // Time only the initial silent provider wait. Never interrupt a tool or a steered turn.
     const disarm = () => { clearTimeout(first); first = undefined; };
     try {
-      await this.rpc.exchange<void>({ ...request, signal }, args, { type: "get_state" }, (frame, { send, done }) => {
+      await this.rpc.exchange<void>({ ...request, signal }, args, { type: "get_state" }, (frame, { send, done, started }) => {
         if (frame.type === "response") {
           if (frame.command === "steer") {
             if (frame.success) pending?.resolve();
@@ -63,6 +63,7 @@ export class PiAdapter implements RuntimeConnection {
             const id = str(state.sessionId);
             if (id) observer.session(id);
             first = setTimeout(() => timeout.abort(), this.firstResponseMs);
+            started();
             send({ type: "prompt", message: promptWithHandoff(request), images });
           }
           return;
@@ -116,23 +117,21 @@ export class PiAdapter implements RuntimeConnection {
       const announce = () => {
         if (!announced && nativeId) { announced = true; observer.session(nativeId); }
       };
-      let timer: ReturnType<typeof setTimeout>;
       const finish = (failure?: unknown, stop = true) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        watch.clear();
         request.signal?.removeEventListener("abort", cancel);
         this.active.delete(cancel);
         if (stop) owned.stop();
         if (failure) reject(failure); else resolve();
       };
       const cancel = () => finish(new DOMException("已停止", "AbortError"));
-      const touch = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => finish(new Error("Pi 已超过 " + this.idleMs / 1000 + " 秒未返回响应。")), this.idleMs);
-      };
+      const watch = responseWatch(request, this.idleMs, () =>
+        finish(new Error("Pi 已超过 " + this.idleMs / 1000 + " 秒未返回响应。")));
       const buffer = new NDJSONBuffer(frame => {
         if (settled) return;
+        if (frame.type !== "session") watch.started();
         for (const event of parsePiEvent(frame)) {
           if (event.type === "session") nativeId = event.id;
           else if (event.type === "error") { finish(new Error(event.message)); return; }
@@ -142,10 +141,9 @@ export class PiAdapter implements RuntimeConnection {
       });
       this.active.add(cancel);
       request.signal?.addEventListener("abort", cancel, { once: true });
-      touch();
       owned.child.stdout?.on("data", (chunk: Buffer) => {
         if (settled) return;
-        touch();
+        watch.touch();
         try { buffer.push(chunk); } catch (error) { finish(error); }
       });
       owned.child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-1400); });

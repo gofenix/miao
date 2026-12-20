@@ -8,7 +8,25 @@ export const obj = (value: unknown): Frame =>
 export const list = (value: unknown): Frame[] => Array.isArray(value) ? value.map(obj) : [];
 export const str = (value: unknown): string => typeof value === "string" ? value : "";
 
-type Channel<T> = { send(frame: Frame): void; done(result: T): void };
+// Handshakes and discovery must finish. After dispatch, silence can be a
+// long-running tool or a permission prompt; only the user can cancel the turn.
+export function responseWatch(request: RuntimeRequest, ms: number, startupTimeout: () => void) {
+  let running = false, waiting = false;
+  const notify = (value: boolean) => {
+    if (waiting === value) return;
+    waiting = value;
+    request.onWaiting?.(value);
+  };
+  const idle = () => running ? notify(true) : startupTimeout();
+  let timer = setTimeout(idle, ms);
+  return {
+    started: () => { running = true; },
+    touch: () => { clearTimeout(timer); timer = setTimeout(idle, ms); notify(false); },
+    clear: () => { clearTimeout(timer); notify(false); }
+  };
+}
+
+type Channel<T> = { send(frame: Frame): void; done(result: T): void; started(): void };
 export class Stdio {
   private active = new Set<() => void>();
   stopAll(): void { for (const cancel of [...this.active]) cancel(); }
@@ -23,11 +41,10 @@ export class Stdio {
       const { child } = owned;
       let ended = false;
       let closed = false;
-      let timer: ReturnType<typeof setTimeout>;
       const afterClose = (finish: () => void) => { if (closed) finish(); else child.once("close", finish); };
       const cleanup = () => {
         ended = true;
-        clearTimeout(timer);
+        watch.clear();
         signal?.removeEventListener("abort", cancel);
         this.active.delete(cancel);
         owned.stop();
@@ -39,11 +56,9 @@ export class Stdio {
         cleanup();
         afterClose(() => reject(new DOMException("已停止", "AbortError")));
       };
-      const touch = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => fail(new Error("等待 CLI 响应超时，请稍后重试。")), timeout);
-      };
+      const watch = responseWatch(request, timeout, () => fail(new Error("等待 CLI 响应超时，请稍后重试。")));
       const channel: Channel<T> = {
+        started: watch.started,
         send: frame => { child.stdin!.write(JSON.stringify(frame) + "\n"); },
         done: value => { if (!ended) { cleanup(); afterClose(() => resolve(value)); } }
       };
@@ -54,7 +69,7 @@ export class Stdio {
       child.stdin!.on("error", fail);
       child.stdout!.on("data", (chunk: Buffer) => {
         if (ended) return;
-        touch();
+        watch.touch();
         try { buffer.push(chunk); } catch (error) { fail(error); }
       });
       // Only compare the exact, opt-in startup diagnostic. Never publish raw stderr.
@@ -75,7 +90,6 @@ export class Stdio {
         }
         fail(new Error("CLI 未完成回复（" + code + "）。请在终端检查 CLI 登录和模型设置。"));
       });
-      touch();
       channel.send(initial);
       if (singleInput) child.stdin!.end();
     });

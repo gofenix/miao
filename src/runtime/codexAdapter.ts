@@ -105,7 +105,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
     const steering = request.steering;
     const config = await mcpConfigFromFile(request.mcpConfigFile);
     try {
-      await this.exchange<void>(request, args, init, (frame, { send, done }) => {
+      await this.exchange<void>(request, args, init, (frame, { send, done, started }) => {
         if (frame.id === 4 && pending) {
           if (frame.error) pending.reject(new Error(str(obj(frame.error).message) || "Codex 未接受补充说明。"));
           else pending.resolve();
@@ -131,6 +131,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
             effort: request.thinking || undefined, input: [{ type: "text", text: promptWithHandoff(request), text_elements: [] },
               ...(request.images ?? []).map(path => ({ type: "localImage", path }))] } });
         } else if (frame.id === 3) {
+          started();
           if (!request.scratch) observer.session(threadId);
           if (steering) {
             const expectedTurnId = str(obj(obj(frame.result).turn).id);

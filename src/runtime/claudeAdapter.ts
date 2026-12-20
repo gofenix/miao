@@ -120,6 +120,7 @@ export class ClaudeAdapter extends Stdio implements RuntimeConnection {
     const message = { role: "user", content: [...images, { type: "text", text: promptWithHandoff(request) }] };
     const accept = claudeStream(request.scratch ? { event: observer.event, session: () => {} } : observer);
     await this.exchange<void>(request, args, { type: "user", message }, (frame, channel) => {
+      if (frame.type !== "system" || frame.subtype === "init") channel.started();
       if (accept(frame)) channel.done();
     }, true);
     observer.event({ type: "completed" });

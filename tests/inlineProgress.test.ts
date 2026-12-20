@@ -18,6 +18,8 @@ afterEach(() => {
 });
 
 it("labels waiting until real events arrive, then tools / streaming / writing", () => {
+  expect(statusLabel({ phase: "running", liveText: "partial", waiting: true, retrying: true })).toBe("仍在等待响应");
+  expect(statusLabel({ phase: "stopped", liveText: "partial", waiting: true })).toBe("已停止");
   expect(statusLabel({ phase: "running", liveText: "", segments: undefined })).toBe("等待响应");
   expect(statusLabel({ phase: "running", liveText: "", segments: [], retrying: true })).toBe("重试中");
   expect(statusLabel({

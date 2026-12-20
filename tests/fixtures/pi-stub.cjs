@@ -31,6 +31,13 @@ if (process.env.MIAO_TEST_STDERR) {
   setInterval(() => {}, 10000);
 } else if (prompt === "--list-models" && process.env.MIAO_TEST_CATALOG === "idle") {
   setInterval(() => {}, 10000);
+} else if (prompt === "slow-tool" || prompt === "stuck-tool" || prompt === "slow-exit") {
+  show({ type: "tool_execution_start", toolCallId: "r", toolName: "read" });
+  if (prompt === "stuck-tool") setInterval(() => {}, 10000);
+  else setTimeout(() => {
+    if (prompt === "slow-exit") process.exitCode = 4;
+    else show({ type: "turn_end", message: { stopReason: "stop" } });
+  }, 150);
 } else if (prompt === "idle") {
   setInterval(() => {}, 10000);
 } else if (prompt === "exit") {
