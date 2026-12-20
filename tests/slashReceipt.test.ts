@@ -2,7 +2,7 @@
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { AppliedEditBoard } from "../src/core/appliedEdits";
-import { appliedEditExtension } from "../src/editor/appliedEditExtension";
+import { appliedEditExtension, revealSlash } from "../src/editor/appliedEditExtension";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -23,7 +23,8 @@ function setup(partial = false) {
     ranges: [{ from: partial ? 1 : 0, to: 5 }, { from: 16, to: 20 }], actions });
   const nativeRect = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
-    if (this.matches(".cm-line")) return new DOMRect(50, this.textContent === "last" ? 260 : 100, 500, 20);
+    if (this.matches(".cm-line")) return new DOMRect(50, this.textContent === "last" ? 260 : this.textContent === "prior" ? 65 : this.textContent === "untouched" ? 130 : 100, 500, 20);
+    if (this.matches(".miao-applied-mark")) return new DOMRect(105, 130, 88, 20);
     if (this.matches(".miao-slash-applied-toolbar")) return new DOMRect(0, 0, 220, 30);
     return nativeRect.call(this);
   });
@@ -65,6 +66,8 @@ it("outlines changed hunks separately, then opens actions at the column edge wit
 it("flips below occupied text, dismisses on Escape and scrolling, and uses a menu for dense prose", () => {
   const q = setup();
   try {
+    q.view.dispatch({ changes: { from: 0, insert: "prior\n" } });
+    vi.advanceTimersByTime(60);
     const above = new DOMRect(80, 65, 460, 20);
     q.ink.mockReturnValue([above] as unknown as DOMRectList);
     q.enter(1);
@@ -102,8 +105,8 @@ it("keeps comment controls separate and cancels a pending slash hover on input",
     const comment = q.view.dom.querySelector<HTMLElement>(".miao-applied-mark.is-ready")!;
     expect(comment.textContent).toBe("untouched");
     comment.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-    expect(document.querySelector(".miao-applied-tip")?.textContent).toContain("查看修改");
-    expect(q.bar()).toBeNull();
+    expect(q.bar()?.textContent).toContain("查看修改");
+    expect(q.bar()?.classList.contains("miao-applied-tip")).toBe(true);
   } finally { q.destroy(); }
 });
 
@@ -198,6 +201,8 @@ it("cycles between separate logical blocks and uses the same jump in the narrow 
     vi.advanceTimersByTime(120);
     expect(q.bar()?.textContent).toContain("1/2 处");
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    q.view.dispatch({ changes: { from: 0, insert: "prior\n" } });
+    vi.advanceTimersByTime(60);
     q.ink.mockReturnValue([new DOMRect(80, 65, 460, 100)] as unknown as DOMRectList);
     q.enter();
     vi.advanceTimersByTime(250);
@@ -205,7 +210,7 @@ it("cycles between separate logical blocks and uses the same jump in the narrow 
     q.menu.mock.calls[0]![1][0].run();
     vi.advanceTimersByTime(120);
     expect(q.bar()?.textContent).toContain("2/2 处");
-    expect(q.view.state.doc.toString()).toBe(q.doc);
+    expect(q.view.state.doc.toString()).toBe("prior\n" + q.doc);
   } finally { q.destroy(); }
 });
 
@@ -227,5 +232,68 @@ it("skips a leading newline and keeps the exact receipt through a hidden whole-b
     q.enter();
     vi.advanceTimersByTime(250);
     expect(q.bar()?.textContent).toBe("Pi查看过程撤销继续调整");
+  } finally { q.destroy(); }
+});
+
+it("focuses the requested controls and returns to the editor without collapsing its selection", () => {
+  const q = setup();
+  try {
+    q.view.dispatch({ selection: { anchor: 1, head: 4 } });
+    revealSlash(q.view, "slash:id", 1, true);
+    vi.advanceTimersByTime(120);
+    expect(document.activeElement).toBe(q.bar()!.querySelector("button"));
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(q.bar()).toBeNull();
+    expect(document.activeElement).toBe(q.view.contentDOM);
+    expect(q.view.state.selection.main).toMatchObject({ from: 1, to: 4 });
+  } finally { q.destroy(); }
+});
+
+it("keeps exact comments mapped during typing without dispatching a second decoration transaction", () => {
+  const q = setup();
+  try {
+    q.applied.record({ id: "comment:1", notePath: "n.md", author: "Codex", agent: "codex",
+      source: "comment", actions: q.actions, ranges: [{ from: 6, to: 15 }] });
+    vi.advanceTimersByTime(1600);
+    const dispatch = vi.spyOn(q.view, "dispatch");
+    q.view.dispatch({ changes: { from: 2, insert: "abc" } });
+    vi.advanceTimersByTime(100);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(q.view.contentDOM.querySelector(".miao-applied-mark")?.textContent).toBe("untouched");
+    expect(q.mark().textContent).toBe("fiabcrst");
+    q.view.dispatch({ changes: { from: 9, to: 18, insert: "mine" } });
+    vi.advanceTimersByTime(100);
+    expect(q.view.contentDOM.querySelector(".miao-applied-mark")).toBeNull();
+  } finally { q.destroy(); }
+});
+
+it("opens from a pen and measures text only within a candidate strip", () => {
+  const q = setup();
+  try {
+    q.ink.mockClear();
+    q.mark().dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "pen" }));
+    vi.advanceTimersByTime(150);
+    expect(q.bar()).toBeTruthy();
+    expect(q.ink).not.toHaveBeenCalled();
+  } finally { q.destroy(); }
+});
+
+it("survives synthetic mouse/caret events after touch and cycles exact comment hunks", () => {
+  const q = setup();
+  try {
+    q.applied.remove("slash:id");
+    q.applied.record({ id: "comment:1", notePath: "n.md", author: "Codex", agent: "codex",
+      source: "comment", actions: q.actions, ranges: [{ from: 1, to: 4 }, { from: 17, to: 20 }] });
+    vi.advanceTimersByTime(1600);
+    const mark = q.view.contentDOM.querySelector<HTMLElement>(".miao-applied-mark")!;
+    mark.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch" }));
+    mark.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
+    q.view.dispatch({ selection: { anchor: 2 } });
+    vi.advanceTimersByTime(150);
+    expect(q.bar()?.textContent).toBe("Codex1/2 处查看修改撤销本轮继续调整");
+    q.bar()!.querySelector("button")!.click();
+    vi.advanceTimersByTime(130);
+    expect(q.bar()?.textContent).toContain("2/2 处");
+    expect(Array.from(q.view.contentDOM.querySelectorAll(".miao-applied-mark"), el => el.textContent)).toEqual(["irs", "ast"]);
   } finally { q.destroy(); }
 });

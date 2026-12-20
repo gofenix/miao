@@ -28,9 +28,8 @@ const MessageRow = memo(function MessageRow({ item, chat, text, actions, source,
     undoDisabled: boolean;
   }) {
   return <article class={"miao-message " + item.role}>
-    {item.role === "assistant" ? <div class="miao-message-label"><AgentIcon agent={item.agent ?? "pi"} size={16} />{AGENT_LABELS[item.agent ?? "pi"]}
-      <CopyMessage text={text} actions={actions} /></div> : <CopyMessage text={text} actions={actions} />}
-    <ReplyBody message={item} actions={actions} source={source} openFile={openFile} streaming={streaming}
+    {item.role === "user" && <CopyMessage text={text} actions={actions} />}
+    <ReplyBody header={item.role === "assistant"} message={item} actions={actions} source={source} openFile={openFile} streaming={streaming}
       undo={() => void chat.undoFiles(item.id).catch(actions.report)} undoDisabled={undoDisabled} />
   </article>;
 });

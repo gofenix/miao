@@ -1,0 +1,116 @@
+/** @vitest-environment happy-dom */
+import { options, render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, expect, it, vi } from "vitest";
+import { documentAnchor } from "../src/core/anchorEngine";
+import { Comments } from "../src/core/comments";
+import { message, type Message, type CommentThread } from "../src/core/types";
+import { RuntimeSelection } from "../src/runtime/runtimeSelection";
+import { CommentCard } from "../src/ui/comments";
+import { ReplyBody } from "../src/ui/reply";
+import { Draft } from "../src/ui/shared";
+
+const host = document.createElement("div");
+const button = (selector: string, parent: ParentNode = host) => parent.querySelector<HTMLButtonElement>(selector)!;
+afterEach(() => { act(() => render(null, host)); host.remove(); });
+
+async function fixture(messages: Message[], compact = false) {
+  const thread: CommentThread = { id: "discussion", messages, anchor: documentAnchor() };
+  const comments = new Comments({
+    get: async () => ({ id: "n", threads: [thread] }), save: vi.fn(), rename: vi.fn(), delete: vi.fn()
+  }, { read: async () => "", update: vi.fn(), readTitle: vi.fn(), renameTitle: vi.fn() }, vi.fn(), vi.fn(), vi.fn());
+  await comments.open("n.md");
+  const runtime = new RuntimeSelection({}, { agent: "pi", model: "", thinking: "" }, vi.fn());
+  const draft = new Draft();
+  const ui = { runtime, comments, sendToAgent: false, remove: vi.fn(), quoteChat: vi.fn(), reveal: vi.fn(),
+    draftFor: () => draft, actions: { attach: vi.fn(), remove: vi.fn(), report: vi.fn() } };
+  document.body.append(host);
+  const paint = (onActivate?: () => void) => render(<CommentCard ui={{ ...ui }} thread={thread}
+    source="" compact={compact} onActivate={onActivate} />, host);
+  const unsubscribe = comments.subscribe(() => paint());
+  act(() => paint());
+  return { thread, draft, comments, paint, dispose: () => { unsubscribe(); comments.dispose(); } };
+}
+
+it("keeps streamed work in the header and avoids re-rendering history, without missing status or reactions", async () => {
+  const live = message("assistant", "");
+  const history = Array.from({ length: 80 }, (_, index) => message("user", "question " + index));
+  const { comments, thread, paint, dispose } = await fixture([...history, live]);
+  const previous = options.diffed;
+  let renders = 0;
+  options.diffed = vnode => { if (vnode.type === ReplyBody) renders++; previous?.(vnode); };
+  try {
+    comments.active.set(thread.id, {} as never);
+    act(() => paint());
+    renders = 0;
+    for (let i = 0; i < 36; i++) {
+      live.text = "frame " + i;
+      live.segments = [{ type: "tools", steps: [{ id: "t", name: "Read", input: "n.md", output: "ok" }] }, { type: "text", text: live.text }];
+      act(() => paint());
+    }
+    expect(renders).toBe(36);
+    const last = host.querySelector(".miao-comment-message:last-child")!;
+    const header = last.querySelector(".miao-message-label")!;
+    expect(header.getAttribute("data-status")).toBe("running");
+    expect(header.querySelector("time")).toBeTruthy();
+    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("处理中");
+    expect(last.querySelector(".miao-work-content")).toBeNull();
+    act(() => button(".miao-work-toggle", header).click());
+    expect(header.querySelector(".miao-work-content .miao-trace-summary")).toBeTruthy();
+    expect(header.querySelector(".miao-message-actions .miao-copy-message")).toBeTruthy();
+    expect(last.querySelector(".miao-prose")?.textContent).toBe("frame 35");
+    live.status = "stopped";
+    act(() => paint());
+    expect(header.getAttribute("data-status")).toBe("stopped");
+    expect(header.querySelector(".miao-work-toggle")?.textContent).toBe("已停止");
+    live.status = "error";
+    live.error = "read failed";
+    history[0]!.reactions = [{ emoji: "❤️", at: 1 }];
+    act(() => paint());
+    expect(header.querySelector(".miao-work-toggle")?.textContent).toBe("运行失败");
+    expect(last.querySelector(".miao-error")?.textContent).toBe("read failed");
+    expect(host.querySelector(".miao-reactions")?.textContent).toBe("❤️");
+  } finally { options.diffed = previous; comments.active.clear(); dispose(); }
+});
+
+it("opens a reaction picker, preserves selected emoji, and keeps edit and delete inside the menu", async () => {
+  const { dispose } = await fixture([message("user", "question")]);
+  try {
+    const smile = button('[aria-label="表情回应"]');
+    expect(document.querySelector(".miao-reaction-choices")).toBeNull();
+    act(() => smile.click());
+    expect(document.querySelectorAll(".miao-reaction-choices button")).toHaveLength(5);
+    act(() => button('[aria-label="添加回应 👍"]', document).click());
+    expect(document.querySelector(".miao-reaction-choices")).toBeNull();
+    expect(host.querySelector(".miao-reactions")?.textContent).toBe("👍");
+    act(() => smile.click());
+    expect(button('.miao-reaction-choices [aria-label="取消回应 👍"]', document).getAttribute("aria-pressed")).toBe("true");
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(document.activeElement).toBe(smile);
+    act(() => button('[aria-label="更多消息操作"]').click());
+    expect(button('[aria-label="删除"]', document)).toBeTruthy();
+    act(() => button('[aria-label="编辑"]', document).click());
+    expect(host.querySelector<HTMLTextAreaElement>(".miao-comment-editor textarea")?.value).toBe("question");
+  } finally { dispose(); }
+});
+
+it("skips compact controls during scroll and uses current callbacks, edited text and failure state", async () => {
+  const first = message("user", "question"), last = message("assistant", "answer");
+  const { paint, dispose } = await fixture([first, last], true);
+  const previous = options.diffed;
+  let summaries = 0;
+  options.diffed = vnode => { if (vnode.type === "button" && "class" in vnode.props && vnode.props.class === "miao-comment-summary") summaries++; previous?.(vnode); };
+  try {
+    for (let frame = 0; frame < 10; frame++) act(() => paint());
+    expect(summaries).toBe(0);
+    first.text = "edited"; last.status = "error";
+    act(() => paint());
+    expect(host.querySelector(".miao-comment-excerpt")?.textContent).toBe("edited");
+    expect(host.querySelector(".miao-comment-replies")?.textContent).toBe("运行失败");
+    const activate = vi.fn();
+    act(() => paint(activate));
+    act(() => button(".miao-comment-summary").click());
+    expect(activate).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(host.querySelector(".miao-composer textarea"));
+  } finally { options.diffed = previous; dispose(); }
+});

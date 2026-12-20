@@ -54,6 +54,10 @@ export function Composer({ draft, queue, scope, actions, runtime, submit, placeh
   const inputLabelId = id + "-input-label";
   const targetLabelId = id + "-target-label";
   const mentioned = mentionedAgent(draft.text, runtime.agents);
+  const target = mentionedAnyAgent(draft.text);
+  const recipient = target && <span class="miao-recipient">
+    <AgentIcon agent={target} size={14} />{runtime.agents.includes(target) ? "本条发送给 " + AGENT_LABELS[target] : AGENT_LABELS[target] + " 已停用"}
+  </span>;
   const matches = menu ? runtime.agents.filter(agent => agent.startsWith(menu.query) ||
     AGENT_DISPLAY[agent].toLowerCase().startsWith(menu.query) || (agent === "claude" && menu.query === "cc")) : [];
   useLayoutEffect(() => {
@@ -179,7 +183,8 @@ export function Composer({ draft, queue, scope, actions, runtime, submit, placeh
       <button type="button" class="miao-text-button" disabled={!editable} onClick={() => finish(true)}>更新 ↵</button>
       {stop && <button class="miao-stop" type="button" aria-label="停止生成" onClick={stop}><Icon name="square" size={15} /></button>}
     </div> : <>
-    {stop && comment && !comment.toAgent && !mentioned && <small>本轮结束后可保存评论</small>}
+    {!comment && recipient}
+    {stop && comment && !comment.toAgent && !target && <small>本轮结束后可保存评论</small>}
     {stop && canSend && <div class="miao-follow-actions">
       {steer && <button type="button" class="miao-text-button" disabled={!canSteer}
         title={canSteer ? "⌘/Ctrl + Enter 立即发送给 " + AGENT_LABELS[steer.runtime.agent] : "切换引擎、模型、思考强度或附带图片时，请加入队列"}
@@ -188,12 +193,13 @@ export function Composer({ draft, queue, scope, actions, runtime, submit, placeh
     </div>}
     <div class="miao-composer-tools">
       <div class="miao-composer-leading">
-        {comment && !mentioned && <label class="miao-comment-target" title="勾选后将发送给 AI；正文中使用 @ 提及也会发送给对应 Agent。">
+        {comment && !target && <label class={"miao-comment-target" + (comment.toAgent ? "" : " is-personal")}
+          title={comment.toAgent ? "点击切换为仅保存评论" : "点击切换为发送给 AI，也可用 @ 指定本条收件人"}>
           <span id={targetLabelId} hidden>发送给 AI</span>
           <input type="checkbox" aria-labelledby={targetLabelId} checked={comment.toAgent} onChange={event => comment.set(event.currentTarget.checked)} />
+          {!comment.toAgent && <><Icon name="messageSquare" size={14} />仅保存评论</>}
         </label>}
-        {comment && (mentioned ? <small>本条发送给 {AGENT_LABELS[mentioned]}</small> :
-          comment.toAgent ? <RuntimeSelector runtime={runtime} comment /> : <small>仅保存评论</small>)}
+        {comment && (recipient || (comment.toAgent && <RuntimeSelector runtime={runtime} comment />))}
         <button class="miao-icon-button miao-add-image" type="button" aria-label="添加图片" title="添加图片"
           onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="plus" /></button>
         {leading}

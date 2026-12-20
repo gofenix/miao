@@ -53,6 +53,9 @@ class FloatingCommentLayer {
   private source?: string;
   private sourceDoc?: EditorView["state"]["doc"];
   private cachedThreads?: CommentThread[];
+  private sourceDirty = true;
+  private mappedDoc?: EditorView["state"]["doc"];
+  private mappedPath?: string;
   private cachedAnchors = new Map<string, { anchor: CommentThread["anchor"]; range?: Range }>();
   constructor(private readonly view: EditorView, private readonly bridge: EditorBridge) {
     this.win = view.dom.ownerDocument.defaultView ?? window;
@@ -60,7 +63,11 @@ class FloatingCommentLayer {
     this.el.className = "miao-editor-layer";
     view.dom.append(this.el);
     layers.set(view.dom, this);
-    this.off = bridge.ui().comments.subscribe(this.schedule);
+    this.off = bridge.ui().comments.subscribe(() => {
+      // Threads are mutated in place. Queues and pending writes also affect orphan detection.
+      this.sourceDirty = true;
+      this.schedule();
+    });
     this.observer = new ResizeObserver(this.schedule);
     this.observer.observe(view.dom);
     this.titleObserver = new MutationObserver(records => {
@@ -69,7 +76,7 @@ class FloatingCommentLayer {
     this.titleObserver.observe(view.dom.closest(".markdown-source-view") ?? view.scrollDOM, {
       childList: true, subtree: true, characterData: true
     });
-    view.scrollDOM.addEventListener("scroll", this.schedule, { passive: true });
+    view.scrollDOM.addEventListener("scroll", this.scroll, { passive: true });
     view.contentDOM.addEventListener("mousedown", this.mouseDown);
     this.win.addEventListener("mouseup", this.mouseUp, true);
     this.win.addEventListener("blur", this.mouseUp);
@@ -82,7 +89,9 @@ class FloatingCommentLayer {
   update(update: ViewUpdate): void {
     if (update.docChanged) {
       this.dismissedSelection = undefined;
-      if (this.active() && update.view.hasFocus && this.cachedAnchors.size) {
+      if (this.active() && this.mappedPath === this.bridge.path(update.view) &&
+          this.mappedDoc === update.startState.doc && this.cachedAnchors.size) {
+        this.mappedDoc = update.state.doc;
         const comments = this.bridge.ui().comments;
         let changed = false;
         for (const thread of comments.threads) {
@@ -94,7 +103,7 @@ class FloatingCommentLayer {
           // A deletion or wholesale replacement has no surviving text to bind to.
           if (start >= end) { cached.range = undefined; continue; }
           cached.range = { from: start, to: end };
-          if (!update.changes.touchesRange(from, to)) continue;
+          if (!update.view.hasFocus || !update.changes.touchesRange(from, to)) continue;
           const quote = update.state.doc.sliceString(start, end);
           if (!quote.trim() || quote === (thread.anchor.updatedQuote ?? thread.anchor.quote)) continue;
           const doc = update.state.doc;
@@ -110,7 +119,8 @@ class FloatingCommentLayer {
       const { from, to } = update.state.selection.main;
       if (this.dismissedSelection !== from + ":" + to) this.dismissedSelection = undefined;
     }
-    if (update.docChanged || update.viewportChanged || update.geometryChanged || update.selectionSet || update.focusChanged) this.schedule();
+    if (update.docChanged || update.selectionSet || update.focusChanged) this.schedule();
+    else if (update.viewportChanged || update.geometryChanged) this.scroll();
   }
   destroy(): void {
     this.destroyed = true;
@@ -120,7 +130,7 @@ class FloatingCommentLayer {
     this.titleObserver.disconnect();
     this.bindTitle(undefined);
     this.off();
-    this.view.scrollDOM.removeEventListener("scroll", this.schedule);
+    this.view.scrollDOM.removeEventListener("scroll", this.scroll);
     this.view.contentDOM.removeEventListener("mousedown", this.mouseDown);
     this.win.removeEventListener("mouseup", this.mouseUp, true);
     this.win.removeEventListener("blur", this.mouseUp);
@@ -373,6 +383,14 @@ class FloatingCommentLayer {
     // An offscreen or disabled draft must never leave the selected note editable by accident.
     if (this.view.hasFocus) this.view.contentDOM.blur();
   }
+  private scroll = () => {
+    const comments = this.bridge.ui().comments;
+    if (!this.el.hasChildNodes() && !this.cachedAnchors.size && !this.overlap &&
+        this.view.state.selection.main.empty && !nativeRange(this.win, this.title) &&
+        !this.view.dom.classList.contains("miao-editor-expanded") &&
+        !comments.threads.length && !comments.draft && !comments.parkedDrafts.length) return;
+    this.schedule();
+  };
   private schedule = () => {
     if (!this.destroyed && this.frame == null) this.frame = this.win.requestAnimationFrame(() => {
       this.frame = undefined;
@@ -388,9 +406,28 @@ class FloatingCommentLayer {
     const scroller = view.scrollDOM.getBoundingClientRect();
     const doc = active ? view.state.doc : undefined;
     const text = doc && this.sourceDoc === doc ? this.source! : doc?.toString() ?? "";
-    this.sourceDoc = doc;
     const allThreads = active ? comments.threads : undefined;
-    if (active) comments.updateSource(text);
+    if (active && (this.sourceDirty || this.sourceDoc !== doc || this.cachedThreads !== allThreads)) {
+      this.sourceDirty = false;
+      if (this.sourceDoc !== doc && doc === this.mappedDoc && this.mappedPath === comments.path && allThreads === this.cachedThreads) {
+        let moved = false;
+        for (const thread of comments.threads) {
+          const cached = this.cachedAnchors.get(thread.id);
+          if (!cached?.range || cached.anchor !== thread.anchor) continue;
+          const { range } = comments.resolveBody(thread.anchor, text, cached.range);
+          // Only a verified mapping returns this exact range. Keep navigation
+          // and the cloned anchor used by the next model turn on the same copy.
+          if (range === cached.range && thread.anchor.offsetHint !== range.from) {
+            thread.anchor.offsetHint = range.from;
+            moved = true;
+          }
+        }
+        if (moved) comments.anchorsChanged();
+      }
+      comments.updateSource(text);
+    }
+    this.sourceDoc = this.mappedDoc = doc;
+    this.mappedPath = active ? comments.path : undefined;
     const threads = allThreads?.filter(thread => !comments.isHistorical(thread)) ?? [];
     const draft = active && !comments.selected ? comments.draft : undefined;
     const titles = threads.filter(thread => thread.anchor.target === "title");
@@ -415,18 +452,22 @@ class FloatingCommentLayer {
     const min = Math.max(4, Math.min(scroller.top, titleVisible ? titleRect.top : scroller.top) - bounds.top + 4);
     const reserve = this.bridge.bottomReserve(bounds);
     const max = Math.min(bounds.height - 4 - reserve, scroller.bottom - bounds.top - 4);
+    const { from: start, to: end } = view.viewport;
+    let documentTop: number | undefined;
+    const coordsInView = (pos: number) => pos >= start && pos <= end ? view.coordsAtPos(pos) : null;
     const add = (range: Range | undefined, id: string, mode: DisplayAnchor["mode"], thread?: CommentThread) => {
       const selected = mode !== "open";
       if (!range) { visible.push({ id, thread, selected, anchor: min, unanchored: true, detached: true }); return; }
       decorations.push({ ...range, id, mode });
-      let coords = view.coordsAtPos(range.from);
+      let coords = coordsInView(range.from);
       if (!coords) {
         const line = view.lineBlockAt(range.from);
-        coords = { top: view.documentTop + line.top, bottom: view.documentTop + line.bottom, left: 0, right: 0 };
+        documentTop ??= view.documentTop;
+        coords = { top: documentTop + line.top, bottom: documentTop + line.bottom, left: 0, right: 0 };
       }
       if (thread) anchors.push({ id, top: coords.top, bottom: coords.bottom });
       if (!thread && coords.bottom <= scroller.top && range.to > range.from) {
-        const end = view.coordsAtPos(range.to);
+        const end = coordsInView(range.to);
         if (end && end.bottom > scroller.top && end.top < scroller.bottom) coords = end;
       }
       if (coords.bottom > scroller.top && coords.top < scroller.bottom) {
@@ -491,8 +532,8 @@ class FloatingCommentLayer {
       } else if (view.hasFocus && sel.from < sel.to && this.dismissedSelection !== selKey) {
         key = selKey;
         anchor = makeAnchor(text, sel);
-        end = view.coordsAtPos(sel.to);
-        rect = view.coordsAtPos(sel.from);
+        end = coordsInView(sel.to);
+        rect = coordsInView(sel.from);
         if (!rect || rect.bottom <= scroller.top || rect.top >= scroller.bottom) {
           rect = end && end.bottom > scroller.top && end.top < scroller.bottom
             ? end : nativeRange(this.win, view.contentDOM)?.getBoundingClientRect();

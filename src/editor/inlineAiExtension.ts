@@ -13,6 +13,7 @@ import type { LiveChatSegment } from "../core/types";
 import { Icon } from "../ui/shared";
 import { RuntimeSelector } from "../ui/runtimeSelector";
 import { destroyInlineProgress, processLength, replyProse, syncInlineProgress } from "./inlineProgress";
+import { restoreEditorFocus } from "./slashReceipt";
 import { scrollDeltaForBlockResize } from "./presenceLayout";
 
 const syncInline = StateEffect.define<InlinePaint[]>();
@@ -225,7 +226,11 @@ function InlineComposer({ paint, actions, selector }: PanelProps & { selector?: 
     const input = area.current!;
     const modifier = event.metaKey || event.ctrlKey;
     if (editing && event.key === "Escape") setEditing();
-    else if (event.key === "Escape" && phase === "compose" && !input.value.trim()) actions.cancelCompose(id);
+    else if (event.key === "Escape" && phase === "compose" && !input.value.trim()) {
+      const view = EditorView.findFromDOM(input);
+      actions.cancelCompose(id);
+      if (view) restoreEditorFocus(view);
+    }
     else if (!editing && event.key === "ArrowUp" && event.altKey && !input.selectionStart && !input.selectionEnd) {
       const last = queue.items.at(-1);
       if (!last || last.correction || queue.action(last.id) === "busy") return;
@@ -514,7 +519,8 @@ export function inlineAiEditorExtension(bridge: InlineBridge): Extension {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const paint = () => {
         const path = bridge.path(view);
-        view.dispatch({ effects: syncInline.of(path ? paintsFor(bridge, path) : []) });
+        const paints = path ? paintsFor(bridge, path) : [];
+        if (paints.length || view.state.field(inlineField).size) view.dispatch({ effects: syncInline.of(paints) });
       };
       const schedule = () => {
         if (timer) return;
@@ -523,7 +529,8 @@ export function inlineAiEditorExtension(bridge: InlineBridge): Extension {
           if (view.dom.isConnected) paint();
         }, 48);
       };
-      const off = bridge.inline.subscribe(schedule);
+      let mapping = false;
+      const off = bridge.inline.subscribe(() => { if (!mapping) schedule(); });
       // CM6 disallows synchronous dispatch during plugin initialization.
       schedule();
       return {
@@ -540,7 +547,11 @@ export function inlineAiEditorExtension(bridge: InlineBridge): Extension {
             changes.push({ from: fromA, to: toA, insert: inserted.toString() });
           });
           // CM6 reports old-document offsets. Map right to left so earlier edits cannot shift later offsets.
-          if (changes.length) bridge.inline.mapNote(path, changes.reverse(), update.state.doc);
+          // The StateField already maps each block widget. Repaint only when
+          // the change touches its anchor and CM may have removed the widget.
+          mapping = !sessions.some(session => !session.quiet && update.changes.touchesRange(session.range.from));
+          try { bridge.inline.mapNote(path, changes.reverse(), update.state.doc); }
+          finally { mapping = false; }
         },
         destroy() {
           clearTimeout(timer);

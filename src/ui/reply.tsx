@@ -3,6 +3,8 @@ import { elapsedText, toolSummary } from "./toolSummary";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { FileChange, FileUndo, LiveChatSegment, Message, ToolStep } from "../core/types";
+import { AGENT_LABELS } from "../runtime/runtimeSelection";
+import { AgentIcon } from "./agentIcon";
 import { Icon, type UIActions } from "./shared";
 import { verifiedEdit } from "../core/vaultUndo";
 import { editLocations } from "../core/editLocations";
@@ -76,7 +78,12 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source }: { t
   }, [markdown, text, source]);
   return markdown ? <div class="miao-markdown markdown-rendered" ref={ref} /> : <PreviewMarkdown text={text} source={source} open={actions.openLink} />;
 });
-export function Elapsed({ at }: { at?: number }) {
+function shortDuration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds >= 3600) return Math.floor(seconds / 3600) + "h" + Math.floor((seconds % 3600) / 60) + "m";
+  return seconds < 60 ? seconds + "秒" : Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+export function Elapsed({ at, compact }: { at?: number; compact?: boolean }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (at == null) return;
@@ -85,8 +92,24 @@ export function Elapsed({ at }: { at?: number }) {
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [at]);
-  return <span class="miao-elapsed">{elapsedText(now - (at ?? now))}</span>;
+  return <span class="miao-elapsed">{(compact ? shortDuration : elapsedText)(now - (at ?? now))}</span>;
 }
+export function commentWhen(at: number, now = Date.now()): string {
+  const delta = Math.max(0, now - at);
+  if (delta < 60_000) return "刚刚";
+  if (delta < 3_600_000) return Math.floor(delta / 60_000) + " 分钟前";
+  if (delta < 86_400_000) return Math.floor(delta / 3_600_000) + " 小时前";
+  const date = new Date(at);
+  return (date.getMonth() + 1) + "月" + date.getDate() + "日";
+}
+
+const MessageTime = memo(function MessageTime({ at }: { at: number }) {
+  const date = new Date(at);
+  return <time class="miao-comment-when" title={date.toLocaleString()}>
+    {String(date.getHours()).padStart(2, "0")}:{String(date.getMinutes()).padStart(2, "0")}
+  </time>;
+});
+
 export function CopyMessage({ text, actions }: { text: string; actions: UIActions }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
@@ -170,7 +193,7 @@ export function trackScroll(el: HTMLElement, follow: { current: boolean }, thres
 
 export function preserveReadingPosition(event: MouseEvent, nearBottom: { current: boolean }, threshold: number) {
   const el = event.currentTarget as HTMLElement;
-  if (!(event.target as Element).closest(".miao-work-toggle, .miao-trace-summary summary, .miao-change-toggle")) return;
+  if (!(event.target as Element).closest(".miao-work-toggle, .miao-trace-summary summary, .miao-change-toggle, .miao-edit-diff summary")) return;
   nearBottom.current = false;
   el.ownerDocument.defaultView?.requestAnimationFrame(() => {
     if (el.isConnected) nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
@@ -232,7 +255,7 @@ function ChangeFileButton({ file, label, edit, openFile }: {
       disabled={file.kind === "delete" || (edit?.before === null && !!edit.reverted) || !openFile}
       onClick={() => openFile?.(file.path)}>
       <Icon name="file" size={13} /><span>{label}</span>
-      <small>{edit?.reverted ? "已撤销" : CHANGE_KIND[file.kind]}</small>
+      {(edit?.reverted || file.kind !== "modify") && <small>{edit?.reverted ? "已撤销" : CHANGE_KIND[file.kind]}</small>}
     </button>
     {edit && count > 0 && <button type="button" class="miao-text-button miao-change-jump"
       title={`${file.path} · 查看第 ${next + 1}/${count} 处修改`}
@@ -274,7 +297,8 @@ const ChangeList = memo(function ChangeList({ changes, reversible, openFile, und
   </div>;
 });
 
-export function ReplyBody({ message, source, actions, streaming = false, openFile, undo, undoDisabled }: {
+export function ReplyBody({ message, source, actions, streaming = false, openFile, undo, undoDisabled, header, tools }: {
+  header?: boolean; tools?: ComponentChildren;
   message: Message; source: string; actions: UIActions; streaming?: boolean; openFile?: OpenFile; undo?: () => void; undoDisabled?: boolean;
 }) {
   const segments = message.segments ?? [];
@@ -287,13 +311,21 @@ export function ReplyBody({ message, source, actions, streaming = false, openFil
     return <MarkdownBlock text={text} source={message.sourcePath ?? source} actions={actions} />;
   };
   const count = message.role === "assistant" ? processLength(segments) : 0;
-  const status = live ? <><i class="miao-pulse" />{message.retrying ? "正在重试" : segments.length || message.text ? "处理中" : "等待响应"} <Elapsed at={message.at} /></> :
+  const status = live ? <><i class="miao-pulse" />{message.retrying ? "重试中" : segments.length || message.text ? "处理中" : "等待"}<Elapsed at={message.at} compact={header} /></> :
     message.status === "stopped" ? "已停止" : message.status === "error" ? "运行失败" :
-    message.durationMs != null ? "用时 " + elapsedText(message.durationMs) : count ? "工作过程" : null;
-  return <>
-    {count ? <WorkProcess segments={segments} count={count} actions={actions} source={message.sourcePath ?? source}
+    message.durationMs != null ? (header && message.durationMs >= 3600000 ? shortDuration(message.durationMs)
+      : "用时 " + (header ? shortDuration : elapsedText)(message.durationMs)) : count ? "工作过程" : null;
+  const activity = count ? <WorkProcess segments={segments} count={count} actions={actions} source={message.sourcePath ?? source}
       finished={!live}>{status}</WorkProcess> :
-      message.role === "assistant" && status && <div class="miao-run-status" title={!live ? "本次未记录可展开的工作过程" : undefined}>{status}</div>}
+      message.role === "assistant" && status && <div class="miao-run-status" title={!live ? "本次未记录可展开的工作过程" : undefined}>{status}</div>;
+  return <>
+    {header ? <div class="miao-message-label" data-status={live ? "running" : message.status}>
+      <strong>{message.role === "user" ? "你" : <><AgentIcon agent={message.agent ?? "pi"} size={16} />{AGENT_LABELS[message.agent ?? "pi"]}</>}</strong>
+      <MessageTime at={message.at} />
+      {message.editedAt != null && <time class="miao-comment-edited" title={new Date(message.editedAt).toLocaleString()}>已编辑</time>}
+      {activity}
+      <span class="miao-message-actions"><CopyMessage text={message.text} actions={actions} />{tools}</span>
+    </div> : activity}
     {segments.length ? segments.slice(count).map((segment, index) => segment.type === "text" &&
       <div class="miao-reply-segment" key={index + count}>{body(segment.text, index + count === segments.length - 1)}</div>
     ) : message.text ? body(message.text) : null}

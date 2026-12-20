@@ -4,7 +4,7 @@ import {
   type AppliedEdit, type AppliedEditBoard
 } from "../core/appliedEdits";
 import { AGENT_COLORS } from "../core/presence";
-import { slashReceipt, type Box, type SlashMenu } from "./slashReceipt";
+import { restoreEditorFocus, slashReceipt, type Box, type SlashMenu } from "./slashReceipt";
 
 const setApplied = StateEffect.define<AppliedEdit[]>();
 
@@ -34,10 +34,15 @@ export function slashGroups(doc: Text, entries: AppliedEdit[]) {
   return groups;
 }
 
-const reveal = StateEffect.define<{ id: string; first: number }>();
-export function revealSlash(view: EditorView, id: string, first: number): void {
+export function receiptGroups(doc: Text, entry: AppliedEdit, entries: AppliedEdit[]) {
+  if (entry.source === "comment") return slashGroups(doc, [{ ...entry, source: "slash" }]).get(entry.id);
+  return slashGroups(doc, entries).get(entry.id);
+}
+
+const reveal = StateEffect.define<{ id: string; first: number; focus: boolean }>();
+export function revealSlash(view: EditorView, id: string, first: number, focus = false): void {
   view.dispatch({ effects: [EditorView.scrollIntoView(view.state.doc.line(first).from, { y: "center" }),
-    reveal.of({ id, first })] });
+    reveal.of({ id, first, focus })] });
 }
 
 type AppliedPaint = {
@@ -124,85 +129,22 @@ type TipState = {
   hideTimer?: ReturnType<typeof setTimeout>;
 };
 
-function ensureTipHost(view: EditorView): HTMLElement {
-  const parent = view.dom.parentElement ?? view.dom;
-  let host = parent.querySelector(".miao-applied-tip-host") as HTMLElement | null;
-  if (!host) {
-    host = document.createElement("div");
-    host.className = "miao-applied-tip-host";
-    parent.append(host);
-  }
-  return host;
-}
-
-function buildTip(entry: AppliedEdit, close: () => void): HTMLElement {
-  const tip = document.createElement("div");
-  tip.className = "miao-applied-tip";
-  tip.style.setProperty("--miao-agent", AGENT_COLORS[entry.agent]);
-  tip.setAttribute("data-miao-applied-tip", entry.id);
-  tip.setAttribute("role", "dialog");
-
-  const who = document.createElement("span");
-  who.className = "miao-applied-tip-author";
-  who.textContent = entry.author;
-  tip.append(who);
-
-  const actions = document.createElement("div");
-  actions.className = "miao-applied-tip-actions";
-  const button = (label: string, run: () => void) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "miao-text-button";
-    btn.textContent = label;
-    btn.onclick = event => {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      run();
-    };
-    actions.append(btn);
-  };
-  button(entry.source === "comment" ? "查看修改" : "查看过程", entry.actions.viewProcess);
-  if (entry.actions.undo) button("撤销", () => { void Promise.resolve(entry.actions.undo?.()); });
-  button("继续调整", entry.actions.continueAdjust);
-  tip.append(actions);
-  return tip;
-}
-
-function placeTip(view: EditorView, tip: HTMLElement, anchor: HTMLElement): void {
-  const host = ensureTipHost(view);
-  const hostRect = host.getBoundingClientRect();
-  const markRect = anchor.getBoundingClientRect();
-  const scrollRect = view.scrollDOM.getBoundingClientRect();
-  tip.style.visibility = "hidden";
-  host.append(tip);
-  const tipRect = tip.getBoundingClientRect();
-  let left = markRect.left - hostRect.left;
-  let top = markRect.top - hostRect.top - tipRect.height - 6;
-  // Keep inside the editor scrollport; prefer above, else below.
-  if (top < scrollRect.top - hostRect.top + 4) {
-    top = markRect.bottom - hostRect.top + 6;
-  }
-  left = Math.max(4, Math.min(left, hostRect.width - tipRect.width - 4));
-  tip.style.left = `${Math.round(left)}px`;
-  tip.style.top = `${Math.round(top)}px`;
-  tip.style.visibility = "";
-}
-
 export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
   return [
     appliedField,
     ViewPlugin.define(view => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let lastSig: string | undefined = "";
+      let mapping = false;
       let tip: TipState | undefined;
       let jumping: ReturnType<typeof setTimeout> | undefined;
       let hover: ReturnType<typeof setTimeout> | undefined;
+      let tap: ReturnType<typeof setTimeout> | undefined;
       let flashes: HTMLElement[] = [];
       const clearFlash = () => { flashes.forEach(layer => layer.remove()); flashes = []; };
       const hideSlash = () => {
         clearTimeout(hover);
-        if (tip?.el.classList.contains("miao-slash-receipt")) hideTip(true);
+        hideTip(true);
       };
 
       const hideTip = (immediate = false) => {
@@ -213,39 +155,44 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
           tip = undefined;
           return;
         }
+        if (tip.el.contains(view.dom.ownerDocument.activeElement)) return;
         tip.hideTimer = setTimeout(() => {
           tip?.el.remove();
           tip = undefined;
-        }, tip.el.classList.contains("miao-slash-receipt") ? 420 : 160);
+        }, 420);
       };
 
-      const showTip = (id: string, anchor: HTMLElement) => {
+      const showTip = (id: string, anchor: HTMLElement, focus = false) => {
         const path = bridge.path(view);
-        const entry = path ? bridge.applied.list(path).find(item => item.id === id) : undefined;
-        // Slash hover can interrupt its outline. Comments retain their existing delay.
-        if (!entry || entry.hidden || (entry.source === "comment" && entry.phase !== "ready")) return;
+        const entry = bridge.applied.get(id);
+        if (!entry || entry.notePath !== path || entry.hidden) return;
         if (entry.source === "slash") clearFlash();
-        if (tip?.id === id && tip.hunk === anchor.dataset.miaoHunk) {
+        if (tip?.id === id && (tip.anchor === anchor || (tip.hunk && tip.hunk === anchor.dataset.miaoHunk))) {
+          if (focus) tip.el.querySelector("button")?.focus({ preventScroll: true });
           clearTimeout(tip.hideTimer);
           tip.hideTimer = undefined;
           return;
         }
         hideTip(true);
         const close = () => hideTip(true);
-        const groups = entry.source === "slash" ? slashGroups(view.state.doc, bridge.applied.list(entry.notePath)).get(id) : undefined;
-        const index = groups?.findIndex(group => String(group.first) === anchor.dataset.miaoHunk) ?? -1;
+        const groups = receiptGroups(view.state.doc, entry, bridge.applied.list(entry.notePath));
+        const line = anchor.dataset.miaoHunk ? Number(anchor.dataset.miaoHunk) : view.state.doc.lineAt(view.posAtDOM(anchor)).number;
+        const index = groups?.findIndex(group => group.first <= line && group.last >= line) ?? -1;
         const jump = groups && groups.length > 1 && index >= 0 ? {
           label: (index + 1) + "/" + groups.length + " 处",
-          run: () => revealSlash(view, id, groups[(index + 1) % groups.length]!.first)
+          run: () => revealSlash(view, id, groups[(index + 1) % groups.length]!.first, focus)
         } : undefined;
-        const receipt = entry.source === "slash" ? slashReceipt(view, entry, anchor, close, bridge.menu, jump) : undefined;
-        const el = entry.source === "comment" ? buildTip(entry, close) : receipt?.el;
+        const receipt = slashReceipt(view, entry, anchor, close, bridge.menu, jump);
+        const el = receipt?.el;
         if (!el) return;
         el.addEventListener("mouseenter", () => {
           if (tip?.id === id) clearTimeout(tip.hideTimer);
         });
         el.addEventListener("mouseleave", () => hideTip());
-        if (entry.source === "comment") placeTip(view, el, anchor);
+        el.addEventListener("focusout", event => {
+          if (event.relatedTarget instanceof Node && !el.contains(event.relatedTarget)) close();
+        });
+        if (focus) el.querySelector("button")?.focus({ preventScroll: true });
         tip = { id, el, anchor, hunk: anchor.dataset.miaoHunk, safe: receipt?.safe };
       };
 
@@ -266,13 +213,13 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
             if (layer) flashes.push(layer.el);
           }
         }
-        if (tip && !visible.some(item => item.id === tip!.id && (item.phase === "ready" || item.source === "slash"))) {
+        if (tip && !visible.some(item => item.id === tip!.id)) {
           hideTip(true);
         }
       };
 
       const schedule = () => {
-        if (timer) return;
+        if (timer || mapping) return;
         timer = setTimeout(() => {
           timer = undefined;
           if (view.dom.isConnected) refresh();
@@ -281,7 +228,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
 
       const onOver = (event: MouseEvent) => {
         const target = event.target;
-        if (!(target instanceof Element)) return;
+        if (event.buttons || !(target instanceof Element)) return;
         const mark = target.closest("[data-miao-applied]") as HTMLElement | null;
         if (!mark) return;
         const id = mark.getAttribute("data-miao-applied");
@@ -292,6 +239,19 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
             if (mark.isConnected && mark.dataset.miaoApplied === id) showTip(id, mark);
           }, 250);
         } else showTip(id, mark);
+      };
+      const touch = (event: PointerEvent) => {
+        if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+        const mark = event.target instanceof Element && event.target.closest<HTMLElement>("[data-miao-applied]");
+        clearTimeout(tap);
+        if (mark && mark.dataset.miaoApplied) {
+          const id = mark.dataset.miaoApplied;
+          // Synthetic mouse and caret events follow touchend. Wait for CM to settle
+          // without allowing those events to cancel a genuine tap.
+          tap = setTimeout(() => {
+            if (mark.isConnected && mark.dataset.miaoApplied === id && view.state.selection.main.empty) showTip(id, mark);
+          }, 120);
+        }
       };
       const onOut = (event: MouseEvent) => {
         clearTimeout(hover);
@@ -317,17 +277,28 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
       };
       const leave = () => { if (tip?.safe) hideTip(); };
       const dismiss = () => { hideSlash(); clearFlash(); };
+      const cancelTap = () => clearTimeout(tap);
+      const scroll = () => { cancelTap(); dismiss(); };
       const keydown = (event: KeyboardEvent) => {
+        cancelTap();
         if (event.key !== "Escape") return;
         clearTimeout(jumping);
+        const focused = tip?.el.contains(view.dom.ownerDocument.activeElement);
         dismiss();
+        if (focused) {
+          event.preventDefault();
+          event.stopPropagation();
+          restoreEditorFocus(view);
+        }
       };
       const off = bridge.applied.subscribe(schedule);
       view.dom.ownerDocument.addEventListener("keydown", keydown, true);
       view.dom.addEventListener("mousemove", track);
       view.dom.addEventListener("mouseleave", leave);
       view.contentDOM.addEventListener("mousedown", dismiss);
-      view.scrollDOM.addEventListener("scroll", dismiss);
+      view.contentDOM.addEventListener("pointerdown", cancelTap);
+      view.contentDOM.addEventListener("pointerup", touch);
+      view.scrollDOM.addEventListener("scroll", scroll);
       view.contentDOM.addEventListener("mouseover", onOver);
       view.contentDOM.addEventListener("mouseout", onOut);
       schedule();
@@ -335,14 +306,18 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
       return {
         update(update) {
           const path = bridge.path(update.view);
+          if (update.docChanged) cancelTap();
           if (update.docChanged || update.selectionSet) clearTimeout(jumping);
           for (const tr of update.transactions) for (const effect of tr.effects) if (effect.is(reveal)) {
-            const { id, first } = effect.value;
+            const { id, first, focus } = effect.value;
             clearTimeout(jumping);
             // Let CM materialize the destination viewport before measuring it.
             jumping = setTimeout(() => {
-              const line = view.contentDOM.querySelector<HTMLElement>(`[data-miao-hunk="${first}"]`);
-              if (line?.dataset.miaoApplied === id) showTip(id, line);
+              for (const line of view.contentDOM.querySelectorAll<HTMLElement>("[data-miao-applied]")) {
+                if (line.dataset.miaoApplied !== id) continue;
+                const n = line.dataset.miaoHunk ? Number(line.dataset.miaoHunk) : view.state.doc.lineAt(view.posAtDOM(line)).number;
+                if (n === first) { showTip(id, line, focus); break; }
+              }
             }, 100);
           }
           if (update.docChanged || update.selectionSet) dismiss();
@@ -357,21 +332,15 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
             update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
               changes.push({ from: fromA, to: toA, insert: inserted.toString() });
             });
-            if (changes.length) bridge.applied.mapNote(path, changes.reverse());
-            // Splitting or joining lines can change the blocks without moving a diff.
-            if (entries.some(entry => entry.source === "slash") &&
-                changes.some(c => c.insert.includes("\n") || c.to > update.startState.doc.lineAt(c.from).to)) {
-              lastSig = undefined;
-              schedule();
-            }
-          }
-          if (update.docChanged || update.viewportChanged) {
-            // Reposition open tip cheaply; never re-diff the note.
-            if (tip?.el.isConnected && !tip.el.classList.contains("miao-slash-receipt")) {
-              const anchor = update.view.contentDOM.querySelector(`[data-miao-applied="${CSS.escape(tip.id)}"]`);
-              if (anchor instanceof HTMLElement) placeTip(update.view, tip.el, anchor);
-              else hideTip(true);
-            }
+            // CM maps existing decorations on ordinary typing. Rebuild for line
+            // regrouping or a comment boundary removed by a replacement.
+            const regroup = changes.some(c => c.insert.includes("\n") || c.to > update.startState.doc.lineAt(c.from).to ||
+              entries.some(entry => entry.source === "comment" && entry.ranges.some(r =>
+                (c.from <= r.from && c.to >= r.from) || (c.from <= r.to && c.to >= r.to))));
+            mapping = !regroup;
+            try { bridge.applied.mapNote(path, changes.reverse()); }
+            finally { mapping = false; }
+            if (regroup) { lastSig = undefined; schedule(); }
           }
         },
         destroy() {
@@ -382,12 +351,14 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
           view.dom.removeEventListener("mousemove", track);
           view.dom.removeEventListener("mouseleave", leave);
           view.contentDOM.removeEventListener("mousedown", dismiss);
-          view.scrollDOM.removeEventListener("scroll", dismiss);
+          cancelTap();
+          view.contentDOM.removeEventListener("pointerdown", cancelTap);
+          view.contentDOM.removeEventListener("pointerup", touch);
+          view.scrollDOM.removeEventListener("scroll", scroll);
           hideTip(true);
           off();
           view.contentDOM.removeEventListener("mouseover", onOver);
           view.contentDOM.removeEventListener("mouseout", onOut);
-          view.dom.parentElement?.querySelector(".miao-applied-tip-host")?.remove();
         }
       };
     })

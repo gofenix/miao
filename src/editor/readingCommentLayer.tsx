@@ -80,6 +80,7 @@ export class ReadingCommentLayer {
   private pendingJump?: { id: string; requestedLine?: number };
   private dirty = true;
   private source?: string;
+  private sourceDirty = true;
   private lineStarts = [0];
   private projection?: ReturnType<typeof projectMarkdown>;
   private dom?: ReturnType<typeof collectText>;
@@ -116,6 +117,11 @@ export class ReadingCommentLayer {
     this.win.addEventListener("blur", this.mouseUp);
     this.doc.addEventListener("selectionchange", this.schedule);
     this.doc.addEventListener("keydown", this.escape);
+    this.schedule();
+  }
+
+  refresh(): void {
+    this.sourceDirty = true;
     this.schedule();
   }
 
@@ -418,6 +424,7 @@ export class ReadingCommentLayer {
     const source = this.view.previewMode.get();
     if (source !== this.source) {
       this.source = source;
+      this.sourceDirty = true;
       this.lineStarts = [0, ...Array.from(source.matchAll(/\n/g), match => match.index + 1)];
       this.sourceRanges.clear();
       this.projection = undefined;
@@ -427,7 +434,10 @@ export class ReadingCommentLayer {
     const title = preview.querySelector<HTMLElement>(".inline-title") ?? undefined;
     if (this.sizer !== sizer) { this.sizer = sizer; this.dirty = true; this.dom = undefined; }
     if (this.title !== title) { this.updateTitle(this.title); this.title = title; }
-    comments.updateSource(source);
+    if (this.sourceDirty) {
+      this.sourceDirty = false;
+      comments.updateSource(source);
+    }
     const threads = comments.threads.filter(thread => !comments.isHistorical(thread)), draft = comments.selected ? undefined : comments.draft;
     const targets: ReadingTarget[] = threads.map(thread => ({ id: thread.id, anchor: thread.anchor,
       mode: thread.id === comments.selected ? "selected" : "open" }));

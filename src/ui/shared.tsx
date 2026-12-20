@@ -88,6 +88,8 @@ const paths = {
   file: "M13 3H5v18h14V9zm0 0v6h6M8 13h8m-8 4h6",
   clip: "m9 13 5-5a2 2 0 0 1 3 3l-7 7a4 4 0 0 1-6-6l8-8",
   chevron: "m9 6 6 6-6 6",
+  messageSquare: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z",
+  smile: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 14q4 5 8 0M9 9h.01M15 9h.01",
   more: "M5 12h.01m7 0h.01m7 0h.01",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5",
   branch: "M6 3v16m0-8h8l4-4m-4 0h4v4"

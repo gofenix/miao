@@ -6,7 +6,7 @@ import {
 import { commentEditorExtension, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
 import { editLocationFlash, flashEditLine } from "./editor/editLocationFlash";
-import { appliedEditExtension, revealSlash, slashGroups } from "./editor/appliedEditExtension";
+import { appliedEditExtension, receiptGroups, revealSlash, slashGroups } from "./editor/appliedEditExtension";
 import { focusInlineCompose, inlineAiEditorExtension } from "./editor/inlineAiExtension";
 import { presenceEditorExtension } from "./editor/presenceExtension";
 import { ReadingCommentLayer } from "./editor/readingCommentLayer";
@@ -315,11 +315,14 @@ export default class MiaoObsidian extends Plugin {
     }));
     this.addRibbonIcon("messages-square", "Vault Agent", () => this.toggleChat());
     this.addRibbonIcon("message-square", "历史评论", () => this.showComments());
-    // Only register AI 写作 for slash/palette by default. Extra commands stay
-    // available when the user already bound a custom hotkey — never rename the
-    // plugin brand to hide them, and never hijack `/`.
+    // Keep AI 写作 the only editor command matching /ai.
     this.registerBoundCommands();
-    // Native slash menu + command palette — the sole always-on editor command.
+    this.addCommand({
+      id: "review-latest-change",
+      name: "查看最近修改",
+      icon: "file-diff",
+      checkCallback: checking => this.latestReceipt(checking)
+    });
     this.addCommand({
       id: "ai-write",
       name: "AI 写作",
@@ -336,6 +339,8 @@ export default class MiaoObsidian extends Plugin {
     const workspace = this.app.workspace, vault = this.app.vault;
     this.registerEvent(workspace.on("file-menu", (menu, file, source) => {
       if (source !== "more-options" || !(file instanceof TFile) || file.extension !== "md") return;
+      if (this.latestReceipt(true, file.path)) menu.addItem(item => item.setTitle("查看最近修改").setIcon("file-diff")
+        .onClick(() => { this.latestReceipt(false, file.path); }));
       menu.addItem(item => item.setTitle("在段落前显示作者").setChecked(this.preferences.showAuthors)
         .onClick(() => this.setShowAuthors(!this.preferences.showAuthors)));
     }));
@@ -787,8 +792,23 @@ export default class MiaoObsidian extends Plugin {
       this.reading?.destroy();
       this.reading = preview?.isConnected && view ? new ReadingCommentLayer(view, preview, this.commentBridge) : undefined;
     }
-    this.reading?.schedule();
+    this.reading?.refresh();
   }
+  private latestReceipt(checking: boolean, path = this.app.workspace.getActiveFile()?.path): boolean {
+    if (!path || this.disposed) return false;
+    const cm = (this.findEditor(path) as { cm?: import("@codemirror/view").EditorView } | undefined)?.cm;
+    if (!cm) return false;
+    const entries = this.applied.list(path);
+    const entry = entries.filter(item => !item.hidden && item.ranges.length).at(-1);
+    if (!entry) return false;
+    if (!checking) {
+      const first = receiptGroups(cm.state.doc, entry, entries)?.[0];
+      if (!first) return false;
+      revealSlash(cm, entry.id, first.first, true);
+    }
+    return true;
+  }
+
   private syncInlineReceipts = (): void => {
     this.syncPresence();
     for (const entry of this.applied.list()) {
@@ -880,6 +900,7 @@ export default class MiaoObsidian extends Plugin {
           if (first) revealSlash(view, appliedId, first.first);
         };
       }
+      return; // The multi-location toast already covers offscreen completion.
     }
     this.announceOffscreenDone({
       id: "done:" + sessionId,

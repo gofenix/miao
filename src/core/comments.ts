@@ -193,14 +193,20 @@ export class Comments extends Observable {
   private source?: string;
   private resolutions = new WeakMap<TextAnchor, ReturnType<typeof resolveAnchor>>();
   private missing = new WeakSet<CommentThread>();
-  resolveBody(anchor: TextAnchor, source: string) {
+  resolveBody(anchor: TextAnchor, source: string, mapped?: Range) {
     if (source !== this.source) {
       this.source = source;
       this.resolutions = new WeakMap();
     }
     let result = this.resolutions.get(anchor);
     if (!result) {
-      result = resolveAnchor(anchor, source);
+      // A live editor can track the original occurrence even among repeated
+      // quotes. Reuse it only when both contexts and the preferred quote survived.
+      const quote = anchor.updatedQuote || anchor.quote;
+      if (mapped && quote && mapped.to - mapped.from === quote.length && source.startsWith(quote, mapped.from) &&
+          source.endsWith(anchor.prefix, mapped.from) && source.startsWith(anchor.suffix, mapped.to)) {
+        result = { status: anchor.updatedQuote ? "updatedByAgent" : "anchored", range: mapped };
+      } else result = resolveAnchor(anchor, source);
       this.resolutions.set(anchor, result);
     }
     return result;

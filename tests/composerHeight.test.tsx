@@ -114,7 +114,14 @@ it.each([true, false])("re-enables comment delivery with the thread selector, ig
     const toggle = host.querySelector<HTMLInputElement>(".miao-comment-target input")!;
     if (!personal) act(() => toggle.click());
     expect(toggle.checked).toBe(false);
-    act(() => toggle.click());
+    expect(toggle.closest("label")?.textContent).toContain("仅保存评论");
+    act(() => draft.set("@Claude 你好"));
+    expect(host.querySelector(".miao-recipient")?.textContent).toBe("本条发送给 Claude");
+    expect(host.querySelector(".miao-comment-target")).toBeNull();
+    act(() => draft.set(""));
+    const restored = host.querySelector<HTMLInputElement>(".miao-comment-target input")!;
+    expect(restored.checked).toBe(false);
+    act(() => restored.click());
     expect(host.querySelector(".miao-runtime-selector button")?.getAttribute("title"))
       .toBe(personal ? "发送给 Pi · CLI 默认" : "发送给 Codex · custom · High");
   } finally { act(() => render(null, host)); host.remove(); comments.dispose(); }

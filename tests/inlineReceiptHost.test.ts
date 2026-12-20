@@ -133,3 +133,25 @@ it("shows a live multi-edit jump only while the receipt is available", async () 
     vi.unstubAllGlobals(); vi.useRealTimers(); await win.happyDOM.close();
   }
 });
+
+it("offers keyboard access to the newest visible edit in just the active note", async () => {
+  const Plugin = await loadPlugin();
+  const host = new Plugin();
+  const dispatch = vi.fn();
+  const cm = { state: { doc: Text.of(["first", "prior", "last"]) }, dispatch };
+  host.app = { workspace: { getActiveFile: () => ({ path: "note.md" }) } };
+  host.findEditor = () => ({ cm });
+  const board: AppliedEditBoard = host.applied;
+  try {
+    expect(host.latestReceipt(true)).toBe(false);
+    const entry = board.record({ id: "slash:first", source: "slash", author: "Pi", agent: "pi", notePath: "note.md",
+      ranges: [{ from: 0, to: 3 }], actions: { viewProcess: vi.fn(), continueAdjust: vi.fn() } });
+    board.record({ ...entry, source: "comment", id: "comment:latest", ranges: [{ from: 12, to: 16 }] });
+    board.record({ ...entry, id: "slash:draft", hidden: true });
+    board.record({ ...entry, id: "slash:elsewhere", notePath: "other.md" });
+    expect(host.latestReceipt(true)).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    host.latestReceipt(false);
+    expect(dispatch.mock.calls[0]![0].effects[1].value).toEqual({ id: "comment:latest", first: 3, focus: true });
+  } finally { board.dispose(); }
+});

@@ -5,6 +5,12 @@ export type Box = { left: number; right: number; top: number; bottom: number };
 type Action = { label: string; run: () => void };
 export type SlashMenu = (event: MouseEvent, items: Action[]) => void;
 
+export function restoreEditorFocus(view: EditorView): void {
+  const selection = view.state.selection;
+  view.focus();
+  if (!view.state.selection.eq(selection)) view.dispatch({ selection });
+}
+
 function position(node: HTMLElement, host: DOMRect, left: number, top: number) {
   node.style.left = Math.round(left - host.left) + "px";
   node.style.top = Math.round(top - host.top) + "px";
@@ -34,12 +40,13 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   close: () => void, menu?: SlashMenu, jump?: Action): Box {
   const doc = view.dom.ownerDocument;
   const scroll = view.scrollDOM.getBoundingClientRect();
-  const actions: Action[] = [{ label: "查看过程", run: entry.actions.viewProcess }];
+  const actions: Action[] = [{ label: entry.source === "comment" ? "查看修改" : "查看过程", run: entry.actions.viewProcess }];
   if (jump) actions.unshift(jump);
   if (entry.actions.undo) actions.push({ label: jump ? "撤销本轮" : "撤销", run: entry.actions.undo });
   actions.push({ label: "继续调整", run: entry.actions.continueAdjust });
   const bar = doc.createElement("div");
   bar.className = "miao-slash-toolbar miao-slash-applied-toolbar";
+  if (entry.source === "comment") bar.classList.add("miao-applied-tip");
   bar.setAttribute("role", "toolbar");
   bar.setAttribute("aria-label", entry.author + " 的修改");
   const author = doc.createElement("span");
@@ -60,22 +67,39 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   const lineRight = anchor.closest(".cm-line")?.getBoundingClientRect().right ?? box.right;
   const right = Math.min(edge - 6, Math.max(lineRight, scroll.left + width + 6));
   const left = right - width;
-  // Measure ink only on hover, not on mousemove or scroll. CM line boxes
-  // occupy the entire column even when a heading only has a few characters.
-  const ink: DOMRect[] = [];
+  // CM's directly rendered lines and block widgets are in document order.
+  // Only measure ink inside the candidate strip, never scan text on mousemove.
+  const children = view.contentDOM.children;
+  const ink = new Map<Element, DOMRect[]>();
   const range = doc.createRange();
-  for (const line of view.contentDOM.querySelectorAll<HTMLElement>(".cm-line")) {
-    const rect = line.getBoundingClientRect();
-    if (rect.bottom < scroll.top || rect.top > scroll.bottom) continue;
-    range.selectNodeContents(line);
-    for (const r of range.getClientRects()) if (r.width && r.height) ink.push(r);
-  }
-  for (const widget of view.contentDOM.querySelectorAll("img, table, iframe, video, .internal-embed, .cm-widgetBuffer + [contenteditable=false], .cm-blockWidget, .miao-inline-block")) {
-    ink.push(widget.getBoundingClientRect());
-  }
-  const fits = (x: number, y: number, w: number, h: number) =>
-    x >= scroll.left && x + w <= edge && y >= scroll.top && y + h <= scroll.bottom &&
-    !ink.some(r => r.left < x + w + 2 && r.right > x - 2 && r.bottom > y - 2 && r.top < y + h + 2);
+  const fits = (x: number, y: number, w: number, h: number) => {
+    if (x < scroll.left || x + w > edge || y < scroll.top || y + h > scroll.bottom) return false;
+    let lo = 0, hi = children.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (children[mid]!.getBoundingClientRect().bottom <= y - 2) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < children.length; i++) {
+      const line = children[i]!;
+      const rect = line.getBoundingClientRect();
+      if (rect.top >= y + h + 2) break;
+      if (!rect.height || rect.bottom <= y - 2) continue;
+      let boxes = ink.get(line);
+      if (!boxes) {
+        if (line.matches(".cm-line")) {
+          range.selectNodeContents(line);
+          boxes = Array.from(range.getClientRects());
+          for (const widget of line.querySelectorAll("img, table, iframe, video, .internal-embed, [contenteditable=false]"))
+            boxes.push(widget.getBoundingClientRect());
+        } else boxes = [rect];
+        ink.set(line, boxes);
+      }
+      if (boxes.some(r => r.width && r.height && r.left < x + w + 2 && r.right > x - 2 &&
+          r.bottom > y - 2 && r.top < y + h + 2)) return false;
+    }
+    return true;
+  };
   for (const top of [box.top - height - 5, box.bottom + 5]) {
     if (!fits(left, top, width, height)) continue;
     position(bar, host, left, top);
@@ -101,22 +125,25 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   bar.replaceWith(launcher);
   launcher.onclick = event => {
     event.stopPropagation();
+    const rect = launcher.getBoundingClientRect();
     close();
-    menu?.(event, actions);
+    if (!event.detail) restoreEditorFocus(view);
+    menu?.(event.detail ? event : new MouseEvent("click", { clientX: rect.left, clientY: rect.bottom }), actions);
   };
   return { left: top === undefined ? edge - 8 : x, right: edge, top: top ?? y, bottom: (top ?? y) + 22 };
 }
 
 export function slashReceipt(view: EditorView, entry: AppliedEdit, anchor?: HTMLElement,
   close?: () => void, menu?: SlashMenu, jump?: Action): { el: HTMLElement; safe?: Box } | undefined {
-  const boxes = bounds(view, entry.id);
+  const boxes = entry.source === "comment" && anchor
+    ? new Map([["comment", anchor.getBoundingClientRect()]]) : bounds(view, entry.id);
   if (!boxes.size) return;
   const doc = view.dom.ownerDocument;
   const host = view.dom.getBoundingClientRect();
   const layer = doc.createElement("div");
   layer.className = "miao-slash-receipt";
   layer.dataset.miaoAuthor = entry.agent;
-  for (const box of boxes.values()) {
+  if (entry.source === "slash") for (const box of boxes.values()) {
     const frame = doc.createElement("div");
     frame.className = "miao-slash-frame";
     if (!anchor) {
@@ -129,7 +156,7 @@ export function slashReceipt(view: EditorView, entry: AppliedEdit, anchor?: HTML
     layer.append(frame);
   }
   view.dom.append(layer);
-  const box = anchor && boxes.get(anchor.dataset.miaoHunk!);
+  const box = anchor && boxes.get(entry.source === "comment" ? "comment" : anchor.dataset.miaoHunk!);
   if (!anchor || !box || !close) return { el: layer };
   const bar = controls(view, host, layer, box, anchor, entry, close, menu, jump);
   return { el: layer, safe: {
