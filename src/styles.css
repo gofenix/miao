@@ -1186,7 +1186,7 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
   background: transparent; color: var(--text-normal); font: inherit; cursor: pointer;
 }
 
-/* Slash write receipts are overlays, not editor content or line decorations. */
+/* Slash write receipts draw over CM lines without changing their layout. */
 .cm-editor .miao-slash-receipt {
   position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 6;
 }
@@ -1197,7 +1197,6 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 }
 .miao-slash-frame.is-flash { animation: miao-slash-fade 1.5s ease forwards; }
 @keyframes miao-slash-fade { 0%, 25% { opacity: 1; } 100% { opacity: 0; } }
-.cm-editor .miao-applied-delete[data-miao-hunk]::after { animation: none; width: 8px; left: -4px; background: transparent; }
 .miao-slash-receipt .miao-slash-applied-toolbar {
   position: absolute; pointer-events: auto; width: max-content; white-space: nowrap;
 }

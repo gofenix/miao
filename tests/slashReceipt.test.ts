@@ -23,8 +23,7 @@ function setup(partial = false) {
     ranges: [{ from: partial ? 1 : 0, to: 5 }, { from: 16, to: 20 }], actions });
   const nativeRect = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
-    if (this.dataset.miaoHunk) return new DOMRect(50, this.dataset.miaoHunk === "0" ? 100 : 260, 60, 20);
-    if (this.matches(".cm-line")) return new DOMRect(50, 100, 500, 20);
+    if (this.matches(".cm-line")) return new DOMRect(50, this.textContent === "last" ? 260 : 100, 500, 20);
     if (this.matches(".miao-slash-applied-toolbar")) return new DOMRect(0, 0, 220, 30);
     return nativeRect.call(this);
   });
@@ -108,12 +107,14 @@ it("keeps comment controls separate and cancels a pending slash hover on input",
   } finally { q.destroy(); }
 });
 
-it("keeps a short word tightly framed while crossing blank space slowly, without repeating layout reads", () => {
+it("frames the entire line for a partial edit while crossing blank space slowly, without repeating layout reads", () => {
   const q = setup(true);
   try {
     q.enter();
     vi.advanceTimersByTime(250);
-    expect(q.view.dom.querySelector<HTMLElement>(".miao-slash-frame")?.style.width).toBe("70px");
+    expect(q.view.dom.querySelector<HTMLElement>(".miao-slash-frame")?.style.width).toBe("510px");
+    expect(q.mark().textContent).toBe("first");
+    expect(q.applied.get("slash:id")!.ranges[0]).toEqual({ from: 1, to: 5 });
     const reads = q.ink.mock.calls.length;
     q.mark().dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: q.view.contentDOM }));
     for (const x of [115, 225, 345, 475]) {
@@ -125,5 +126,62 @@ it("keeps a short word tightly framed while crossing blank space slowly, without
     q.view.dom.dispatchEvent(new MouseEvent("mouseleave"));
     vi.advanceTimersByTime(500);
     expect(q.bar()).toBeNull();
+  } finally { q.destroy(); }
+});
+
+it("combines adjacent edited lines and fragmented changes without covering the next untouched line", () => {
+  const q = setup();
+  try {
+    const ranges = [{ from: 1, to: 2 }, { from: 3, to: 4 }, { from: 7, to: 16 }];
+    q.applied.record({ ...q.applied.get("slash:id")!, ranges });
+    vi.advanceTimersByTime(60);
+    const lines = q.view.contentDOM.querySelectorAll<HTMLElement>(".cm-line");
+    expect(lines[0]!.dataset.miaoHunk).toBeTruthy();
+    expect(lines[0]!.dataset.miaoHunk).toBe(lines[1]!.dataset.miaoHunk);
+    expect(lines[2]!.dataset.miaoHunk).toBeUndefined();
+    expect(q.view.dom.querySelectorAll(".miao-slash-frame")).toHaveLength(1);
+    expect(q.applied.get("slash:id")!.ranges).toEqual(ranges);
+    q.view.dispatch({ changes: { from: 16, insert: "\n" } });
+    vi.advanceTimersByTime(60);
+    expect(q.view.contentDOM.querySelectorAll(".miao-slash-mark")).toHaveLength(2);
+  } finally { q.destroy(); }
+});
+
+it("gives the latest session the whole wrapped line even for a zero-width deletion", () => {
+  const q = setup(true);
+  try {
+    q.enter();
+    vi.advanceTimersByTime(250);
+    const undo = vi.fn();
+    q.applied.record({ ...q.applied.get("slash:id")!, id: "slash:new", ranges: [{ from: 0, to: 0 }],
+      actions: { ...q.actions, undo } });
+    vi.advanceTimersByTime(60);
+    expect(q.bar()).toBeNull();
+    expect(q.mark().dataset.miaoApplied).toBe("slash:new");
+    vi.spyOn(q.mark(), "getBoundingClientRect").mockReturnValue(new DOMRect(50, 100, 500, 96));
+    q.enter();
+    vi.advanceTimersByTime(250);
+    expect(q.view.dom.querySelector<HTMLElement>(".miao-slash-frame:not(.is-flash)")?.style.height).toBe("102px");
+    q.bar()!.querySelectorAll("button")[1]!.click();
+    expect(undo).toHaveBeenCalledOnce();
+    expect(q.actions.undo).not.toHaveBeenCalled();
+    q.applied.remove("slash:new");
+    vi.advanceTimersByTime(60);
+    expect(q.mark().dataset.miaoApplied).toBe("slash:id");
+  } finally { q.destroy(); }
+});
+
+it("regroups when a newline moves and the line count stays unchanged", () => {
+  const q = setup();
+  try {
+    const ranges = [{ from: 1, to: 2 }, { from: 16, to: 17 }];
+    q.applied.record({ ...q.applied.get("slash:id")!, ranges });
+    vi.advanceTimersByTime(60);
+    expect(q.view.dom.querySelectorAll(".miao-slash-frame")).toHaveLength(2);
+    q.view.dispatch({ changes: [{ from: 5, to: 6, insert: " " }, { from: 18, to: 19, insert: "\n" }] });
+    vi.advanceTimersByTime(60);
+    expect(q.view.state.doc.lines).toBe(3);
+    expect(q.applied.get("slash:id")!.ranges).toEqual(ranges);
+    expect(q.view.dom.querySelectorAll(".miao-slash-frame")).toHaveLength(1);
   } finally { q.destroy(); }
 });

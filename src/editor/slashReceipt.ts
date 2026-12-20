@@ -19,11 +19,10 @@ function bounds(view: EditorView, id: string): Map<string, Box> {
     const key = el.dataset.miaoHunk!;
     const rect = el.getBoundingClientRect();
     if (!rect.height) continue;
-    const line = el.hasAttribute("data-miao-full-line") ? el.closest(".cm-line")?.getBoundingClientRect() : undefined;
     const box = boxes.get(key);
     boxes.set(key, {
-      left: Math.min(box?.left ?? Infinity, (line?.left ?? rect.left) - 5),
-      right: Math.max(box?.right ?? -Infinity, (line?.right ?? rect.right) + 5),
+      left: Math.min(box?.left ?? Infinity, rect.left - 5),
+      right: Math.max(box?.right ?? -Infinity, rect.right + 5),
       top: Math.min(box?.top ?? Infinity, rect.top - 3),
       bottom: Math.max(box?.bottom ?? -Infinity, rect.bottom + 3)
     });

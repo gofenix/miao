@@ -13,18 +13,16 @@ type AppliedPaint = {
   phase: AppliedEdit["phase"];
   agent: AppliedEdit["agent"];
   author: string;
-  hunk?: string;
 };
 
 class AppliedDeleteMark extends WidgetType {
   constructor(private readonly paint: AppliedPaint) { super(); }
   override eq(other: AppliedDeleteMark): boolean {
-    return this.paint.id === other.paint.id && this.paint.hunk === other.paint.hunk && this.paint.phase === other.paint.phase;
+    return this.paint.id === other.paint.id && this.paint.phase === other.paint.phase;
   }
   override toDOM(): HTMLElement {
     const el = document.createElement("span");
     el.className = "miao-applied-delete" + (this.paint.phase === "flash" ? " is-flash" : " is-ready");
-    if (this.paint.hunk) el.dataset.miaoHunk = this.paint.hunk;
     el.style.setProperty("--miao-agent", AGENT_COLORS[this.paint.agent]);
     el.setAttribute("data-miao-applied", this.paint.id);
     el.setAttribute("aria-label", this.paint.author + " 的修改");
@@ -39,34 +37,44 @@ const appliedField = StateField.define<DecorationSet>({
     value = value.map(tr.changes);
     for (const effect of tr.effects) if (effect.is(setApplied)) {
       const widgets = [];
+      const doc = tr.state.doc;
+      // The board keeps the exact diff. Only slash receipts own whole display
+      // lines, and the last write wins if multiple sessions touch the same line.
+      const slashLines = new Map<number, string>();
       for (const entry of effect.value) {
         const paint: AppliedPaint = {
           id: entry.id, phase: entry.phase, agent: entry.agent, author: entry.author
         };
-        for (const [index, range] of entry.ranges.entries()) {
-          const hunk = entry.source === "slash" ? String(index) : undefined;
-          const from = Math.max(0, Math.min(range.from, tr.state.doc.length));
-          const to = Math.max(from, Math.min(range.to, tr.state.doc.length));
-          if (to > from) {
-            const doc = tr.state.doc;
-            const full = hunk && /^\s*(?:#{1,6}\s+|[-+*]\s+|\d+[.)]\s+)?$/.test(doc.sliceString(doc.lineAt(from).from, from)) &&
-              (doc.lineAt(to).from === to || !doc.sliceString(to, doc.lineAt(to).to).trim());
+        for (const range of entry.ranges) {
+          const from = Math.max(0, Math.min(range.from, doc.length));
+          const to = Math.max(from, Math.min(range.to, doc.length));
+          if (entry.source === "slash") {
+            const last = doc.lineAt(Math.max(from, to - 1)).number;
+            for (let n = doc.lineAt(from).number; n <= last; n++) slashLines.set(n, entry.id);
+          } else if (to > from) {
             widgets.push(Decoration.mark({
-              class: hunk ? "miao-slash-mark" : "miao-applied-mark" + (entry.phase === "flash" ? " is-flash" : " is-ready"),
+              class: "miao-applied-mark" + (entry.phase === "flash" ? " is-flash" : " is-ready"),
               attributes: {
                 "data-miao-applied": entry.id,
-                ...(hunk ? { "data-miao-hunk": hunk } : {}),
-                ...(full ? { "data-miao-full-line": "" } : {}),
                 style: `--miao-agent:${AGENT_COLORS[entry.agent]}`,
                 "aria-label": entry.author + " 的修改"
               }
             }).range(from, to));
           } else {
             widgets.push(Decoration.widget({
-              widget: new AppliedDeleteMark({ ...paint, hunk }), side: 1
+              widget: new AppliedDeleteMark(paint), side: 1
             }).range(from));
           }
         }
+      }
+      let hunk = "";
+      for (const n of [...slashLines.keys()].sort((a, b) => a - b)) {
+        const id = slashLines.get(n)!;
+        if (slashLines.get(n - 1) !== id) hunk = String(n);
+        widgets.push(Decoration.line({
+          class: "miao-slash-mark",
+          attributes: { "data-miao-applied": id, "data-miao-hunk": hunk }
+        }).range(doc.line(n).from));
       }
       value = Decoration.set(widgets, true);
     }
@@ -85,6 +93,7 @@ type TipState = {
   id: string;
   el: HTMLElement;
   hunk?: string;
+  anchor: HTMLElement;
   safe?: Box;
   hideTimer?: ReturnType<typeof setTimeout>;
 };
@@ -159,7 +168,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
     appliedField,
     ViewPlugin.define(view => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let lastSig = "";
+      let lastSig: string | undefined = "";
       let tip: TipState | undefined;
       let hover: ReturnType<typeof setTimeout> | undefined;
       let flashes: HTMLElement[] = [];
@@ -204,7 +213,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         });
         el.addEventListener("mouseleave", () => hideTip());
         if (entry.source === "comment") placeTip(view, el, anchor);
-        tip = { id, el, hunk: anchor.dataset.miaoHunk, safe: receipt?.safe };
+        tip = { id, el, anchor, hunk: anchor.dataset.miaoHunk, safe: receipt?.safe };
       };
 
       const refresh = () => {
@@ -216,6 +225,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         if (sig !== lastSig) {
           lastSig = sig;
           view.dispatch({ effects: setApplied.of(visible) });
+          if (tip?.hunk && (!tip.anchor.isConnected || tip.anchor.dataset.miaoApplied !== tip.id)) hideSlash();
           clearFlash();
           for (const entry of visible) {
             if (entry.source !== "slash" || entry.phase !== "flash") continue;
@@ -246,7 +256,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         if (mark.dataset.miaoHunk && (tip?.id !== id || tip.hunk !== mark.dataset.miaoHunk)) {
           clearTimeout(hover);
           if (!event.buttons) hover = setTimeout(() => {
-            if (mark.isConnected) showTip(id, mark);
+            if (mark.isConnected && mark.dataset.miaoApplied === id) showTip(id, mark);
           }, 250);
         } else showTip(id, mark);
       };
@@ -290,7 +300,8 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
           const path = bridge.path(update.view);
           if (update.docChanged || update.selectionSet) dismiss();
           else if (update.geometryChanged) hideSlash();
-          if (!path || !bridge.applied.list(path).length) {
+          const entries = path ? bridge.applied.list(path) : [];
+          if (!path || !entries.length) {
             if (lastSig) schedule();
             return;
           }
@@ -300,6 +311,12 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
               changes.push({ from: fromA, to: toA, insert: inserted.toString() });
             });
             if (changes.length) bridge.applied.mapNote(path, changes.reverse());
+            // Splitting or joining lines can change the blocks without moving a diff.
+            if (entries.some(entry => entry.source === "slash") &&
+                changes.some(c => c.insert.includes("\n") || c.to > update.startState.doc.lineAt(c.from).to)) {
+              lastSig = undefined;
+              schedule();
+            }
           }
           if (update.docChanged || update.viewportChanged) {
             // Reposition open tip cheaply; never re-diff the note.
