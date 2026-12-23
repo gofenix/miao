@@ -167,7 +167,9 @@ export class Comments extends Observable {
       const reply = thread.messages.at(-1)!;
       await active.steering.send(text);
       if (!this.live(active.note, thread)) return;
-      thread.messages.splice(thread.messages.indexOf(reply), 0, { ...message("user", text), replyId: reply.id });
+      const supplement = { ...message("user", text), replyId: reply.id };
+      active.steering.latestMessageId = supplement.id;
+      thread.messages.splice(thread.messages.indexOf(reply), 0, supplement);
       this.publish();
       await this.saveThread(active.note).catch(this.report);
       return;
@@ -205,6 +207,12 @@ export class Comments extends Observable {
     private readonly releaseDraft?: (key: string) => void, private readonly hasDraftContent?: (key: string) => boolean,
     private readonly onReply?: (path: string, id: string, reply: CommentThread["messages"][number]) => void,
     private readonly onApplied?: (path: string, thread: CommentThread, reply: CommentThread["messages"][number]) => void) { super(); this.writes = notes.gate ?? new NoteGate(); }
+  onThreadClosed?: (id: string) => void;
+  async isOpen(path: string, id: string) {
+    await this.load(path);
+    const note = this.states.get(path);
+    return !!note && !note.deleted && note.threads.some(t => t.id === id && !t.deleted && t.resolvedAt == null);
+  }
   get threads(): CommentThread[] { return this.path ? this.states.get(this.path)?.threads ?? [] : []; }
   // Only the complete Markdown source can establish that a quote disappeared.
   // Keep this reversible so undoing a deletion restores the discussion.
@@ -483,6 +491,7 @@ export class Comments extends Observable {
     if (!note || !thread || note.deleted) return;
     this.discardQueue(id);
     this.stop(id);
+    this.onThreadClosed?.(id);
     note.threads = note.threads.filter(item => item !== thread);
     if (this.selected === id) this.selected = undefined;
     if (note.resolveUndo?.id === id) note.resolveUndo = undefined;
@@ -498,6 +507,7 @@ export class Comments extends Observable {
     if (!note || !thread || !this.live(note, thread)) return;
     if (this.active.has(id) || this.edits.has(id) || this.queues.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
     thread.resolvedAt = resolved ? Date.now() : undefined;
+    if (resolved) this.onThreadClosed?.(id);
     thread.deleted = resolved && deleted || undefined;
     if (resolved && note.rebindId === id) note.rebindId = undefined;
     if (resolved) note.resolveUndo = { id, quote: anchorHeading(thread.anchor) };
@@ -717,7 +727,7 @@ export class Comments extends Observable {
   read(path: string): Promise<string> { return this.notes.read(path); }
   /** Tool-written comments never start another agent turn. */
   async leaveAgentComment(path: string, agent: AgentKind, action: CommentAction, currentThreadId?: string,
-    valid: () => boolean = () => true) {
+    valid: () => boolean = () => true, background = false) {
     if (!valid()) throw new Error("笔记已移动或任务已结束。");
     if (this.closed) throw new Error("插件已关闭。");
     const text = typeof action.text === "string" ? action.text.trim() : "";
@@ -737,9 +747,11 @@ export class Comments extends Observable {
       const thread = note.threads.find(item => item.id === threadId);
       if (!thread || thread.deleted) throw new Error("找不到这条评论。");
       if (thread.resolvedAt != null) throw new Error("请先重新打开这条评论。");
-      const reply = { ...message("assistant", text), agent, status: "done" as const };
+      const reply = { ...message("assistant", text), agent, status: "done" as const, background: background ? true as const : undefined };
       const last = thread.messages.at(-1);
-      if (last?.role === "assistant" && !last.status) thread.messages.splice(thread.messages.length - 1, 0, reply);
+      if (last?.role === "assistant" && !last.status) {
+        thread.messages.splice(thread.messages.length - 1, 0, background ? { ...reply, backgroundDuring: last.id } : reply);
+      }
       else thread.messages.push(reply);
       thread.personal = false;
       thread.runtimeAgent ??= agent;
@@ -785,6 +797,7 @@ export class Comments extends Observable {
           onWaiting: waiting.update,
           steering,
           prompt: user.text,
+          followSource: () => active.steering.latestMessageId ?? user.id,
           ...conversationContext(thread, runtime.agent),
           sessionId: resumableNativeSession(thread, runtime.agent),
           signal: abort.signal, runtime,

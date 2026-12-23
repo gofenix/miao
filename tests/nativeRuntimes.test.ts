@@ -22,6 +22,10 @@ describe("native engine routing", () => {
     expect(mentionedAgent("@CC 改写", agents)).toBe("claude");
     expect(mentionedAgent("请 @Claude 修改", agents)).toBe("claude");
     expect(mentionedAgent("@Codex", agents)).toBe("codex");
+    for (const literal of ["`@Claude`", "「@Pi」", "“@Codex”", "'@Claude'", "\\@Pi", "```ts\n@Pi\n```", "~~~md\n@Claude\n~~~", "> @Pi"]) {
+      expect(mentionedAgent(literal, agents)).toBeUndefined();
+      expect(mentionedAgent(literal + "\n@Codex 接着写", agents)).toBe("codex");
+    }
     expect(mentionedAgent("a@codex.org", agents)).toBeUndefined();
     expect(mentionedAgent("@cc", ["pi"])).toBeUndefined();
   });

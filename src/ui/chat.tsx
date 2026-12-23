@@ -1,3 +1,4 @@
+import { FollowMenu } from "./companion";
 import type { MarkdownView } from "obsidian";
 import type { JSX } from "preact";
 import { memo } from "preact/compat";
@@ -16,6 +17,7 @@ export type ChatProps = {
   chat: VaultChat; shape: Shape; setShape: (shape: Shape) => void; currentNote: () => NoteContext | undefined;
   currentNoteView?: () => MarkdownView | undefined;
   openFile: OpenFile; draft: Draft; draftFor?: (id?: string) => Draft; actions: UIActions; runtime: RuntimeSelection;
+  companion?: { board: import("../core/companion").Companion; jump: (item: import("../core/companion").Finding) => void };
   onNewChat?: () => void;
   drag?: (event: JSX.TargetedPointerEvent<HTMLElement>) => void;
 };
@@ -49,8 +51,11 @@ function selectionLines(view?: MarkdownView) {
   return "L" + first + (last > first ? "–" + last : "");
 }
 
-export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, openFile, draft: fallback, draftFor, actions, runtime, onNewChat, drag }: ChatProps) {
+const noCompanion = { subscribe: () => () => {} };
+
+export function ChatView({ chat, companion, shape, setShape, currentNote, currentNoteView, openFile, draft: fallback, draftFor, actions, runtime, onNewChat, drag }: ChatProps) {
   useObservable(chat);
+  useObservable(companion?.board ?? noCompanion);
   useObservable(runtime);
   const draft = draftFor?.(chat.session?.id) ?? fallback;
   const [away, setAway] = useState(false);
@@ -106,9 +111,11 @@ export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, 
       running.current = undefined;
     }
   }, [activeReply?.id, last?.id, session?.id]);
-  const state = activeReply ? "writing" : finished && finished === last?.id ? "done" : "idle";
-  if (shape === "minimized") return <button class="miao-capsule" type="button" aria-label={agent + (busy ? " · 处理中" : "") + " · 展开对话"} onClick={() => setShape("expanded")}>
-    <Miao state={busy ? "writing" : state} /><span>{agent}</span>
+  const state = companion?.board.state ?? (activeReply ? "writing" : finished && finished === last?.id ? "done" : "idle");
+  const signal = state === "attention" ? "需处理" : state === "done" ? "有新动态" : state === "writing" ? "处理中" : "";
+  if (shape === "minimized") return <button class="miao-capsule" type="button" aria-label={agent + (signal ? " · " + signal : "") + " · 展开对话"}
+    onClick={() => setShape("expanded")}>
+    <Miao state={state} /><span>{signal || agent}</span>
   </button>;
 
   function pick(action: () => void) { close(); trigger.current?.focus({ preventScroll: true }); action(); }
@@ -145,12 +152,19 @@ export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, 
 
   return <section class="miao-chat">
     <header class="miao-chat-header" onPointerDown={drag}>
+      {companion && <button type="button" class="miao-icon-button miao-companion-button" aria-label={collapsed ? "展开当前对话" : "回到输入框"}
+        title={[signal, collapsed ? "展开当前对话" : "回到输入框"].filter(Boolean).join(" · ")}
+        onClick={e => {
+          if (collapsed) setShape("expanded");
+          else e.currentTarget.closest(".miao-chat")?.querySelector<HTMLElement>(".miao-chat-footer [contenteditable=true]")?.focus({ preventScroll: true });
+        }}><Miao state={state} /></button>}
       <button class="miao-pill miao-session-trigger" type="button" ref={trigger}
         aria-label={"当前对话 · " + (session?.title ?? "新对话")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-        {(collapsed || !!session?.messages.length) && <Miao state={state} />}
+        {!companion && (collapsed || !!session?.messages.length) && <Miao state={state} />}
         <span>{session?.title ?? "新对话"}</span><Icon name="down" size={13} />
       </button>
       {menu && <Popover anchor={trigger} close={close} width={248} label="对话列表">
+        {companion && <FollowMenu board={companion.board} jump={item => pick(() => companion.jump(item))} />}
         <MenuItem text="新建对话" onClick={() => pick(startNew)} />
         {!!chat.entries.length && <><div class="miao-menu-divider" /><div class="miao-menu-caption">历史对话</div>
           <div class="miao-model-list">{chat.entries.map(entry =>
@@ -162,7 +176,7 @@ export function ChatView({ chat, shape, setShape, currentNote, currentNoteView, 
         })} />
       </Popover>}
       <div class="miao-header-spacer" />
-      {collapsed && busy && <span class="miao-run-status"><i class="miao-pulse" /><Elapsed at={activeReply?.at ?? active.at} /></span>}
+      {collapsed && busy && <span class="miao-run-status"><Elapsed at={activeReply?.at ?? active.at} /></span>}
       <IconButton icon="plus" label="新建对话" onClick={startNew} />
       {collapsed && <IconButton icon="expand" label="展开对话" onClick={() => setShape("expanded")} />}
       {floating && <IconButton icon="minimize" label={collapsed ? "最小化对话" : "收起对话"} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}

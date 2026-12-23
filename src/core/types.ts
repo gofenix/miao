@@ -30,6 +30,9 @@ export type Message = {
   replyId?: string;
   /** sourcePath alone is just the local renderer's link base. */
   sourceAttached?: true;
+  /** Sent by a separate read-only check, outside the interactive CLI session. */
+  background?: true;
+  backgroundDuring?: string;
   id: string; role: "user" | "assistant"; text: string; at: number; editedAt?: number; retrying?: boolean; reactions?: Reaction[];
   attachments?: Attachment[]; segments?: LiveChatSegment[]; changes?: FileChange[];
   agent?: AgentKind; sourcePath?: string; durationMs?: number; editRecord?: CommentEditRecord; fileUndo?: FileUndo[];

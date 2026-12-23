@@ -15,13 +15,16 @@ it("keeps a real host receipt across a long follow-up draft, then drops it on di
   const host = new Plugin() as {
     inline: InlineAgent; applied: AppliedEditBoard; syncInlineReceipts: () => void;
     showInlineEdit(notice: InlineAppliedNotice): void; findEditor: () => undefined;
-    announceOffscreenDone: () => void;
   };
   const board = new PresenceBoard();
   let body = "old";
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   host.findEditor = () => undefined;
-  host.announceOffscreenDone = () => { throw new Error("editor closed during notification"); };
+  const record = host.applied.record.bind(host.applied);
+  vi.spyOn(host.applied, "record").mockImplementationOnce(entry => {
+    record(entry);
+    throw new Error("editor closed during receipt rendering");
+  });
   const inline = host.inline = new InlineAgent({
     read: async () => body, update: async (_, change) => { body = change(body); },
     readTitle: async () => "note", renameTitle: vi.fn()
@@ -70,7 +73,7 @@ it("keeps a real host receipt across a long follow-up draft, then drops it on di
   }
 });
 
-it("shows a live multi-edit jump only while the receipt is available", async () => {
+it("keeps multi-edit silent and jumps from the companion only when requested", async () => {
   const Plugin = await loadPlugin();
   const win = new Window();
   vi.useFakeTimers();
@@ -84,7 +87,7 @@ it("shows a live multi-edit jump only while the receipt is available", async () 
   let body = "";
   const cm = { get state() { return { doc: Text.of(body.split("\n")) }; }, dispatch };
   host.findEditor = () => ({ cm, offsetToPos: vi.fn(), scrollIntoView: vi.fn() });
-  host.announceOffscreenDone = vi.fn();
+  host.openEditLocation = vi.fn();
   let draft = false, queued = false;
   const inline: InlineAgent = host.inline = new InlineAgent({
     read: async () => body, update: async (_, change) => { body = change(body); },
@@ -104,29 +107,23 @@ it("shows a live multi-edit jump only while the receipt is available", async () 
       queued = action === "queue";
       session = inline.openCompose(action + ".md", { from: 0, to: 1 }, "", body);
       await inline.send(session.id, "change two places");
-      expect(win.document.body.lastElementChild).not.toBeNull();
-      const message = win.document.body.lastElementChild!;
-      expect(message.textContent).toContain("Pi 已修改 2 处");
+      expect(win.document.body.lastElementChild).toBeNull();
+      expect(dispatch).not.toHaveBeenCalled();
       const receipt = (host.applied as AppliedEditBoard).get("slash:" + session.id)!;
-      const button = message.querySelector("button");
       if (action === "queue") {
         expect(session.prompt).toBe("next");
-        expect(button).toBeNull();
       } else if (action === "draft") {
         expect(session.inputDraft).toBe("unfinished");
         expect(receipt.hidden).toBe(true);
-        expect(button).toBeNull();
+      } else if (action === "jump") {
+        expect(receipt.ranges.length).toBe(2);
+        await host.jumpToFinding({ kind: "slash", path: session.notePath, target: session.id });
+        expect(dispatch).toHaveBeenCalledOnce();
+        dispatch.mockClear();
       } else {
-        expect(button?.textContent).toBe("查看修改");
-        if (action === "jump") {
-          button!.click();
-          expect(dispatch).toHaveBeenCalledOnce();
-        } else {
-          await receipt.actions[action]!();
-          expect(message.querySelector("button")).toBeNull();
-        }
+        await receipt.actions[action]!();
+        expect(host.applied.get(receipt.id)?.hidden ?? true).toBe(true);
       }
-      message.remove();
     }
   } finally {
     inline.dispose(); board.dispose(); host.applied.dispose();

@@ -48,7 +48,7 @@ it("isolates simultaneous chats, rejects path overrides and removes both files",
   const [list, latest, prior, bad, wrong, forbidden] = ask(args, page({ limit: 1 }), page({ offset: 1 }),
     page({ path: two.env.MIAO_CONVERSATION }), page({ query: "another chat" }), { name: "miao_history_list" });
   expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual([
-    "miao_history_list", "miao_history_show", "miao_history_restore", "miao_history_location", tool, "miao_note_read", "miao_comment"
+    "miao_history_list", "miao_history_show", "miao_history_restore", "miao_history_location", tool, "miao_note_read", "miao_comment", "miao_follow_up"
   ]);
   expect(JSON.parse(latest.result.content[0].text)).toMatchObject({
     messages: [{ text: "second", agent: "pi", status: "done", changes: [{ path: "n.md" }] }], nextOffset: 1
@@ -73,7 +73,7 @@ it("keeps note tools available and pages through long escaped messages without l
   cleanup.push(binding);
   const { args } = await server(binding.mcpConfigFile);
   const [list, location] = ask(args, { name: "miao_history_location" });
-  expect(list.result.tools).toHaveLength(7);
+  expect(list.result.tools).toHaveLength(8);
   expect(JSON.parse(location.result.content[0].text).note).toBe("n.md");
   expect((await server(note.mcpConfigFile)).args).not.toContain("--conversation");
   const found = ask(args, page({ query: "x🌲", limit: 1 }))[1].result.content[0].text;

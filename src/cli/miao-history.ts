@@ -257,6 +257,20 @@ const readTool = {
   inputSchema: { type: "object", properties: { offset: { type: "integer", minimum: 0 } }, additionalProperties: false }
 };
 
+const followTool = {
+  name: "miao_follow_up",
+  description: "Read-only follow-ups for the bound note and conversation (Pi, Claude, Codex). Start schedules one delegated question immediately without confirmation. Separate calls support independent questions. Context holds relevant background or later clarifications. List returns IDs for update or stop. Update changes supplied fields only: days from now, limit remaining checks. Default change: only changed content after 15 quiet minutes, at most once per 24 hours per task, 3 checks in 3 days. Daily is for time-based requests even without edits: starts now and repeats every intervalHours (default 24).",
+  inputSchema: { type: "object", additionalProperties: false, required: ["action"],
+    properties: {
+      action: { type: "string", enum: ["start", "list", "update", "stop"] },
+      question: { type: "string", maxLength: 1200 },
+      trigger: { type: "string", enum: ["once", "daily", "change"] },
+      context: { type: "string", maxLength: 2000 },
+      intervalHours: { type: "integer", minimum: 1 },
+      days: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1 },
+      id: { type: "string" }
+    } }
+};
 const commentTool = {
   name: "miao_comment",
   description: "Leave a signed comment on a paragraph of the bound note, or reply in an existing comment thread. Does not start another agent turn or change the note body.",
@@ -297,7 +311,7 @@ async function runMcp(flags: Args): Promise<void> {
   const history = bound && new NoteHistory(fsStore(bound.root));
   // Plugin sessions keep a constant tool prefix across attachment changes.
   // Standalone invocations still advertise only the tools explicitly bound.
-  const tools = flags.plugin ? [...TOOLS, conversationTool, readTool, commentTool]
+  const tools = flags.plugin ? [...TOOLS, conversationTool, readTool, commentTool, followTool]
     : [...(bound ? TOOLS : []), ...(conversation ? [conversationTool] : [])];
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const send = (message: unknown) => {
@@ -335,6 +349,14 @@ async function runMcp(flags: Args): Promise<void> {
           if (Object.keys(toolArgs).some(k => k !== "offset") || typeof offset !== "number" ||
               !Number.isSafeInteger(offset) || offset < 0) throw new Error("无效的读取范围。");
           text = JSON.stringify({ note: bound.note, ...await readCurrentNote(conversation, offset) });
+        } else if (flags.plugin && name === followTool.name) {
+          if (!conversation || !bound) throw new Error("当前对话未绑定笔记。");
+          const { action, question, ...options } = toolArgs;
+          if ((question !== undefined && typeof question !== "string") || Object.keys(options).some(k => !["trigger","days","limit","id","context","intervalHours"].includes(k)) ||
+              (action !== "start" && action !== "update" && action !== "list" && action !== "stop"))
+            throw new Error("跟进参数无效。");
+          text = JSON.stringify(await callTurnAction(conversation, { ...options, follow: action,
+            text: typeof question === "string" ? question : "" }));
         } else if (flags.plugin && name === commentTool.name) {
           if (!conversation || !bound) throw new Error("当前对话未绑定笔记。");
           text = JSON.stringify(await callTurnAction(conversation, commentArgs(toolArgs)));

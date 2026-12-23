@@ -1,0 +1,378 @@
+import { Observable } from "./observable";
+import { errorText, uid } from "./types";
+import type { RuntimeChoice } from "../runtime/runtimeSelection";
+
+export type Signal = {
+  kind: "chat" | "comment" | "slash" | "watch";
+  target: string; path?: string; message?: string; title: string; attention?: boolean;
+};
+export type Finding = Signal & { id: string; at: number; read: boolean; text?: string };
+export type Origin = { kind: "chat" | "comment"; target: string };
+export type WatchSpec = {
+  origin?: Origin;
+  sourceId?: string;
+  context?: string;
+  intervalHours?: number;
+  paths: string[]; question: string; runtime: RuntimeChoice;
+  trigger: "once" | "change" | "daily"; days: number; limit: number;
+};
+export type Watch = WatchSpec & {
+  memory?: string; lastReply?: string; lastUpdate?: string;
+  id: string; expires: number; used: number; next?: number; paused?: boolean;
+  running?: boolean; reason?: string; stamp: string; digest?: string; last?: number; invalid?: boolean;
+};
+export type CompanionData = { watches: Watch[]; findings: Finding[] };
+export type CatState = "idle" | "curious" | "writing" | "done" | "attention";
+const hour = 3600_000, day = 24 * hour;
+const settle = 15 * 60_000;
+type Snapshot = { digest: string; notes: { path: string; text: string }[] };
+export type Observation = { reply: string | null; memory?: string };
+type Host = {
+  save(data: CompanionData): void;
+  stamp(paths: string[]): string;
+  snapshot?(paths: string[]): Promise<Snapshot>;
+  run(watch: Watch, signal: AbortSignal, notes?: Snapshot["notes"]): Promise<string | Observation>;
+  deliver?(watch: Watch, text: string, valid: () => boolean): Promise<string>;
+  report(error: unknown): void;
+};
+
+export function validScope(paths: string[]) {
+  return paths.length >= 1 && paths.length <= 2 && new Set(paths).size === paths.length &&
+    paths.every(p => typeof p === "string" && /\.md$/i.test(p) && !/[\\:\u0000-\u001f]/.test(p) &&
+      p.split("/").every(part => part && !part.startsWith(".")));
+}
+
+function interval(w: WatchSpec) { return (w.intervalHours ?? 24) * hour; }
+
+export function remainingChecks(w: Watch, now = Date.now()) {
+  if (w.trigger === "once") return Number(w.used < w.limit && now < w.expires);
+  const spacing = w.trigger === "daily" ? interval(w) : day;
+  const earliest = Math.max(now, w.next ?? now, w.last == null ? now : w.last + spacing);
+  const slots = Math.ceil((w.expires - earliest) / spacing);
+  return Math.max(0, Math.min(w.limit - w.used, slots));
+}
+
+function summary(w: Watch) {
+  return { id: w.id, question: w.question, context: w.context, trigger: w.trigger,
+    intervalHours: w.intervalHours, expires: w.expires, remaining: remainingChecks(w),
+    paused: !!w.paused, scheduled: !w.paused && remainingChecks(w) > 0 };
+}
+
+// Only observe vault save events for explicitly enrolled files. No editor listeners,
+// idle polling, or background vault traversal. Persist the charge before launching.
+export class Companion extends Observable {
+  private timer?: ReturnType<typeof setTimeout>;
+  private current?: { watch: Watch; controller: AbortController };
+  private working = false;
+  private closed = false;
+  private started = false;
+  follow(origin: Origin, path: string, runtime: RuntimeChoice, action: import("../runtime/turnActions").CommentAction,
+    sourceId?: string) {
+    const watches = this.data.watches.filter(w => w.origin?.kind === origin.kind &&
+      w.origin.target === origin.target && w.paths[0] === path);
+    if (action.follow === "list") return watches.map(summary);
+    if (action.follow === "start" || action.follow === "update") {
+      if (!sourceId || typeof action.text !== "string" ||
+          (action.limit !== undefined && (!Number.isSafeInteger(action.limit) || action.limit < 1)))
+        throw new Error("跟进参数无效。");
+    }
+    if (action.follow === "stop" || action.follow === "update") {
+      const w = watches.find(w => w.id === action.id);
+      if (!w) throw new Error("这段对话里没有这项跟进。");
+      if (action.follow === "stop") {
+        this.stop(w);
+        return { stopped: true };
+      }
+      if (w.invalid) throw new Error("原笔记已移动，请重新安排跟进。");
+      const key = JSON.stringify([sourceId, action.text, action.context, action.trigger, action.intervalHours, action.days, action.limit]);
+      if (w.lastUpdate === key) return summary(w);
+      const now = Date.now();
+      const trigger = action.trigger ?? (action.intervalHours != null ? "daily" : w.trigger);
+      const next: Watch = { ...w, trigger, lastUpdate: key, running: false,
+        question: action.text.trim() || w.question, context: action.context ?? w.context,
+        intervalHours: trigger === "daily" ? action.intervalHours ?? w.intervalHours : undefined,
+        days: action.days ?? w.days, expires: action.days == null ? w.expires : now + action.days * day,
+        limit: trigger === "once" ? w.used + 1 : action.limit == null ? w.limit : w.used + action.limit };
+      if (trigger !== w.trigger) delete next.digest;
+      this.validate(next);
+      if (trigger !== w.trigger || action.intervalHours != null || trigger === "once") {
+        next.next = trigger === "change" ? undefined : trigger === "daily" && w.last ? w.last + interval(next) : now;
+      }
+      // Replace atomically. A late answer from the old run cannot reach the updated task.
+      const index = this.data.watches.indexOf(w);
+      this.data.watches[index] = next;
+      try { this.host.save(this.data); }
+      catch (e) { this.data.watches[index] = w; throw e; }
+      if (trigger === "change" && !next.digest) this.baseline(next);
+      if (this.current?.watch === w) this.current.controller.abort();
+      this.publish();
+      this.schedule();
+      return summary(next);
+    }
+    if (action.follow !== "start") throw new Error("跟进参数无效。");
+    const trigger = action.trigger ?? (action.intervalHours != null ? "daily" : "change");
+    const spec: WatchSpec = { origin, sourceId, paths: [path], runtime, question: action.text.trim(),
+      context: action.context, trigger, intervalHours: action.intervalHours,
+      days: action.days ?? 3, limit: trigger === "once" ? 1 : action.limit ?? 3 };
+    // Only identical calls from this message are retries. Distinct requests coexist.
+    const existing = watches.find(w => w.sourceId === sourceId && w.question === spec.question &&
+      w.context === spec.context && w.trigger === trigger && w.intervalHours === spec.intervalHours &&
+      w.days === spec.days && w.limit === spec.limit);
+    return summary(existing ?? this.create(spec));
+  }
+  readonly data: CompanionData;
+  constructor(private host: Host, data?: CompanionData) {
+    super();
+    this.data = data ?? { watches: [], findings: [] };
+  }
+  start() {
+    if (this.started || this.closed) return;
+    this.started = true;
+    for (const w of this.data.watches) {
+      if (w.running) {
+        w.running = false;
+        this.block(w, "上次检查被中断，未自动重试。");
+      } else if (!w.paused && w.expires > Date.now() && w.used < w.limit) {
+        try {
+          if (this.host.stamp(w.paths) !== w.stamp && w.trigger === "change") this.modified(w.paths[0]!);
+        } catch { w.invalid = true; this.block(w, "笔记已移动或删除，请重新选择范围。"); }
+      }
+    }
+    this.schedule();
+  }
+  get unread() { return this.data.findings.filter(f => !f.read); }
+  get state(): CatState {
+    if (this.data.findings.some(f => !f.read && f.attention)) return "attention";
+    if (this.data.findings.some(f => !f.read)) return "done";
+    return this.working || this.current ? "writing" : "idle";
+  }
+  busy(value: boolean) {
+    if (value === this.working) return;
+    this.working = value;
+    this.publish();
+  }
+  private persist() {
+    if (this.closed) return;
+    try { this.host.save(this.data); } catch (e) { this.host.report(e); }
+    this.publish();
+  }
+  add(signal: Signal, text?: string) {
+    if (this.closed) return;
+    const findings = this.data.findings;
+    // Each watch keeps its individual runs. Conversation history already lives at the destination.
+    if (signal.kind !== "watch") this.drop(signal.kind, signal.target);
+    // Evict reviewed reports first. Keep just the latest reviewed run per watch.
+    if (signal.kind === "watch") {
+      for (let i = findings.length - 1; i >= 0; i--) {
+        const f = findings[i]!;
+        if (f.read && f.kind === "watch" && f.target === signal.target) findings.splice(i, 1);
+      }
+    }
+    findings.unshift({ ...signal, id: uid(), at: Date.now(), read: false, text });
+    if (findings.length > 80) {
+      let reviewed = findings.length - 1;
+      while (reviewed >= 0 && !findings[reviewed]?.read) reviewed--;
+      findings.splice(reviewed < 0 ? findings.length - 1 : reviewed, 1);
+    }
+    this.persist();
+  }
+  private drop(kind: Signal["kind"], target: string) {
+    const a = this.data.findings;
+    for (let i = a.length - 1; i >= 0; --i) if (a[i]!.kind === kind && a[i]!.target === target) a.splice(i, 1);
+  }
+  forget(kind: Signal["kind"], target: string) {
+    this.drop(kind, target);
+    if (kind === "chat" || kind === "comment") {
+      const matches = (w: WatchSpec) => w.origin?.kind === kind && w.origin.target === target;
+      for (const w of this.data.watches.filter(matches)) this.stop(w);
+    }
+    this.persist();
+  }
+  markRepliesRead() {
+    this.data.findings = this.data.findings.filter(f => f.kind === "watch");
+    this.persist();
+  }
+  seen(item: Finding) {
+    if (item.read) return;
+    item.read = true;
+    if (item.kind !== "watch") this.data.findings = this.data.findings.filter(f => f !== item);
+    this.persist();
+  }
+  private validate(spec: WatchSpec) {
+    if (this.closed) throw new Error("插件已关闭。");
+    if (!validScope(spec.paths)) throw new Error("请选择一到两篇不同的 Markdown 笔记。");
+    if (!spec.question.trim() || spec.question.length > 1200) throw new Error("请写下要跟进的事，最多 1200 字。");
+    if (!["pi","claude","codex"].includes(spec.runtime.agent)) throw new Error("当前工具不支持只读跟进。");
+    if (!["change","daily","once"].includes(spec.trigger)) throw new Error("请指定检查方式。");
+    if (spec.context != null && (typeof spec.context !== "string" || spec.context.length > 2000))
+      throw new Error("跟进背景最多 2000 字。");
+    if (!Number.isSafeInteger(spec.days) || spec.days < 1 || !Number.isSafeInteger(Date.now() + spec.days * day)
+      || !Number.isSafeInteger(spec.limit) || spec.limit < 1) throw new Error("请检查期限和次数。");
+    if (spec.intervalHours != null && (spec.trigger !== "daily" || !Number.isSafeInteger(spec.intervalHours)
+      || spec.intervalHours < 1 || !Number.isSafeInteger(Date.now() + interval(spec)))) throw new Error("请检查跟进间隔。");
+  }
+  create(spec: WatchSpec) {
+    this.validate(spec);
+    if (this.data.watches.length >= 16) throw new Error("请先移除已结束的关注。");
+    const now = Date.now();
+    const w: Watch = { ...spec, paths: [...spec.paths], runtime: { ...spec.runtime },
+      id: uid(), used: 0, expires: now + spec.days * day,
+      stamp: this.host.stamp(spec.paths), next: spec.trigger === "change" ? undefined : now };
+    this.data.watches.unshift(w);
+    try { this.host.save(this.data); }
+    catch (e) { this.data.watches.shift(); throw e; }
+    if (w.trigger === "change") this.baseline(w);
+    this.publish();
+    this.schedule();
+    return w;
+  }
+  // Never adopt a later edit as the initial version while the read is in flight.
+  private baseline(w: Watch) {
+    if (!this.host.snapshot) return;
+    const stamp = w.stamp;
+    void this.host.snapshot(w.paths).then(({digest}) => {
+      if (this.closed || !this.data.watches.includes(w) || w.invalid || w.stamp !== stamp ||
+          w.next != null || this.host.stamp(w.paths) !== stamp) return;
+      w.digest = digest;
+      this.persist();
+    }).catch(() => { /* A failed read is surfaced if a check becomes due. */ });
+  }
+  modified(path: string) {
+    const now = Date.now();
+    let changed = false;
+    for (const w of this.data.watches) {
+      if (w.trigger !== "change" || !w.paths.includes(path) || w.paused || w.expires <= now || w.used >= w.limit) continue;
+      w.next = Math.max(now + settle, w.last == null ? 0 : w.last + day);
+      changed = true;
+    }
+    // On restart the saved file stamps recover any pending change.
+    if (changed) this.schedule();
+  }
+  invalidate(path: string, to?: string) {
+    if (!this.data.watches.length && !this.data.findings.length) return;
+    const match = (p: string) => p === path || p.startsWith(path + "/");
+    let dirty = false;
+    for (const w of this.data.watches) if (w.paths.some(match) && !w.invalid && (w.running || w.used < w.limit) && w.expires > Date.now()) {
+      w.invalid = true;
+      this.block(w, "原笔记已移动或删除，请重新创建关注。");
+    }
+    for (const f of this.data.findings) if (f.path && match(f.path) && f.kind !== "watch") {
+      dirty = true;
+      if (to) f.path = to + f.path.slice(path.length);
+      else f.read = true;
+    }
+    if (dirty) this.persist();
+    this.schedule();
+  }
+  pause(w: Watch) {
+    w.paused = true;
+    if (this.current?.watch === w) this.current.controller.abort();
+    this.persist();
+    this.schedule();
+  }
+  resume(w: Watch) {
+    if (w.used >= w.limit || w.expires <= Date.now() || w.running || !this.data.watches.includes(w)) return;
+    if (w.invalid) throw new Error("请重新创建关注。");
+    const stamp = this.host.stamp(w.paths);
+    w.paused = false;
+    delete w.reason;
+    if (w.trigger === "change") w.next = stamp === w.stamp ? undefined : Math.max(Date.now() + settle, w.last == null ? 0 : w.last + day);
+    else w.next = w.trigger === "daily" && w.last ? w.last + interval(w) : Date.now();
+    this.persist();
+    this.schedule();
+  }
+  stop(w: Watch) {
+    if (!this.data.findings.some(f => f.kind === "watch" && f.target === w.id)) return this.cancel(w);
+    w.expires = Date.now();
+    this.pause(w);
+  }
+  cancel(w: Watch) {
+    if (this.current?.watch === w) this.current.controller.abort();
+    this.data.watches = this.data.watches.filter(x => x !== w);
+    this.forget("watch", w.id);
+    this.schedule();
+  }
+  private block(w: Watch, reason: string) {
+    w.reason = reason;
+    w.paused = true;
+    if (this.current?.watch === w) this.current.controller.abort();
+    this.add({ kind: "watch", target: w.id, path: w.paths[0], title: w.question, attention: true }, reason);
+  }
+  private schedule() {
+    clearTimeout(this.timer);
+    if (!this.started || this.closed) return;
+    const now = Date.now();
+    let wake = Infinity;
+    for (const w of this.data.watches) {
+      if (w.paused || w.expires <= now || w.used >= w.limit) continue;
+      wake = Math.min(wake, w.expires);
+      if (!this.current && w.next != null) wake = Math.min(wake, w.next);
+    }
+    if (Number.isFinite(wake)) this.timer = setTimeout(() => void this.tick(), Math.min(2_147_483_647, Math.max(0, wake - now)));
+  }
+  private async tick() {
+    const now = Date.now();
+    const w = this.data.watches.find(t => !t.paused && t.expires > now && t.used < t.limit && t.next != null && t.next <= now);
+    if (!w || this.current || this.closed) { this.publish(); this.schedule(); return; }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), Math.min(180_000, w.expires - now));
+    this.current = { watch: w, controller };
+    try {
+      const stamp = this.host.stamp(w.paths);
+      if (w.trigger === "change" && stamp === w.stamp) { delete w.next; return; }
+      let snapshot: Snapshot | undefined;
+      if (w.trigger === "change" && this.host.snapshot) {
+        snapshot = await this.host.snapshot(w.paths);
+        if (controller.signal.aborted || this.closed || w.paused || !this.data.watches.includes(w) ||
+            Date.now() >= w.expires || w.next == null || w.next > now) return;
+        if (this.host.stamp(w.paths) !== stamp) { this.modified(w.paths[0]!); return; }
+        if (snapshot.digest === w.digest) {
+          w.stamp = stamp;
+          delete w.next;
+          return;
+        }
+        w.digest = snapshot.digest;
+      }
+      w.last = Date.now();
+      w.next = w.trigger === "daily" ? now + interval(w) : undefined;
+      w.stamp = stamp;
+      w.used++;
+      w.running = true;
+      this.host.save(this.data);
+      this.publish();
+      const result = await this.host.run(w, controller.signal, snapshot?.notes);
+      if (controller.signal.aborted || Date.now() >= w.expires) throw new Error("检查超时或已到期。");
+      const { reply: answer, memory } = typeof result === "string" ? { reply: result } : result;
+      if (memory != null) w.memory = memory.slice(0, 2000);
+      if (!answer?.trim()) return;
+      const stale = this.host.stamp(w.paths) !== stamp;
+      const text = (stale ? "检查期间笔记有更新，以下结果基于旧版本。\n\n" : "") + answer;
+      if (w.origin && this.host.deliver) {
+        const valid = () => !controller.signal.aborted && !this.closed && this.data.watches.includes(w);
+        try {
+          const message = await this.host.deliver(w, text, valid);
+          if (valid()) {
+            w.lastReply = text.slice(0, 2000);
+            this.add({ ...w.origin, message, path: w.paths[0], title: w.question });
+          }
+        } catch {
+          if (valid()) this.block(w, "没能发回原对话，已暂停跟进。\n\n" + text);
+        }
+      } else this.add({ kind: "watch", path: w.paths[0], target: w.id, title: w.question }, text);
+    } catch (e) {
+      if (!this.closed && !w.paused && this.data.watches.includes(w))
+        this.block(w, controller.signal.aborted ? "检查超时或已到期。" : errorText(e));
+    } finally {
+      clearTimeout(timeout);
+      w.running = false;
+      this.current = undefined;
+      this.persist();
+      this.schedule();
+    }
+  }
+  dispose() {
+    this.closed = true;
+    clearTimeout(this.timer);
+    this.current?.controller.abort();
+  }
+}

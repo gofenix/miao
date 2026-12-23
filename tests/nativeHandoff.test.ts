@@ -84,3 +84,22 @@ it("rebuilds same-engine legacy messages after session loss, even after an ID-on
   applyNativeSession(record, "pi", { status: "stopped", sessionId: "new", text: " " }, 4);
   expect(texts(conversationContext(record, "pi").handoff)).toEqual(["first-ask", "first-answer"]);
 });
+
+it("hands the independent follow-up back to the same native engine exactly once", () => {
+  const reply: Message = {...message("assistant","船期改到 19:15"),background:true,agent:"codex",status:"done"};
+  const record = {messages:[...messages.slice(0,-2),reply,...pending],runtimeSessions:{codex:{...codex}}};
+  expect(texts(conversationContext(record,"codex").handoff)).toEqual([reply.text]);
+  record.messages.pop();
+  record.messages.push({...message("assistant","知道了"),agent:"codex",status:"done"});
+  applyNativeSession(record,"codex",{status:"done",sessionId:"x"},record.messages.length);
+  record.messages.push(...pending);
+  expect(conversationContext(record,"codex").handoff).toBeUndefined();
+});
+
+it("also hands off a check arriving during streaming, without replaying the live turn",()=>{
+  const live = {...message("assistant","live"),agent:"codex" as const,status:"done" as const};
+  const check = {...message("assistant","检查结果"),agent:"codex" as const,status:"done" as const,background:true as const,backgroundDuring:live.id};
+  const record = {messages:[{...message("user","问"),replyId:live.id},check,live,...pending],
+    runtimeSessions:{codex:{...codex,count:3}}};
+  expect(texts(conversationContext(record,"codex").handoff)).toEqual(["检查结果"]);
+});

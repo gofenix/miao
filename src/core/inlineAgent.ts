@@ -130,6 +130,8 @@ function editRecord(
 }
 
 export class InlineAgent extends Observable {
+  onFinished?: (session: InlineSession) => void;
+  get busy() { return this.active.size > 0; }
   readonly sessions = new Map<string, InlineSession>();
   readonly queues = new Map<string, InlineFollowUp[]>();
   private readonly active = new Map<string, ActiveRun>();
@@ -682,6 +684,7 @@ export class InlineAgent extends Observable {
       if (session.draft && head && head.id === active.restartKey) delete head.correction;
       this.active.delete(session.id);
       delete session.runningRuntime;
+      if (!this.closed && this.sessions.has(session.id)) this.onFinished?.(session);
       this.publish();
     }
     const last = session.messages.at(-1);

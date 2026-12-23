@@ -2,7 +2,7 @@ import type { ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { uid, type Attachment } from "../core/types";
-import { AGENT_DISPLAY, AGENT_LABELS, mentionedAgent, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_LABELS, mentionText, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { AgentIcon } from "./agentIcon";
 import { MenuItem, Popover } from "./popover";
@@ -84,8 +84,8 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   const [id] = useState(uid);
   const menuId = id + "-mention";
   const inputLabelId = id + "-input-label";
-  const mentioned = mentionedAgent(draft.text, runtime.agents);
   const target = mentionedAnyAgent(draft.text);
+  const mentioned = target && runtime.agents.includes(target) ? target : undefined;
   const recipient = target && <span class="miao-recipient">
     <AgentIcon agent={target} size={14} />{runtime.agents.includes(target) ? "本条发送给 " + AGENT_LABELS[target] : AGENT_LABELS[target] + " 已停用"}
   </span>;
@@ -133,7 +133,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   }, [draft.epoch, draft.text, draft.chips.length, editing?.text, preserveHeightOnSubmit, empty]);
   const canSend = (!stop || (allowQueue && (!comment || comment.toAgent || !!mentioned))) && !disabled && !draft.pending && !sending && (!!draft.chips.length || !!draft.text.trim() || !!draft.attachments.length);
   const steer = requestedSteer && supportsSteer(requestedSteer.runtime.agent) ? requestedSteer : undefined;
-  const canSteer = canSend && steer && !draft.attachments.length && mentionedAnyAgent(draft.text) === mentioned &&
+  const canSteer = canSend && steer && !draft.attachments.length && target === mentioned &&
     choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime);
   function remember() {
     if (editing) return;
@@ -182,7 +182,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   function detect(el: HTMLElement) {
     const start = caretOffset(el);
     // Only user-authored text participates in mention detection.
-    const before = userBefore(el, start);
+    const before = mentionText(userBefore(el, start));
     const match = /(?:^|[^\p{L}\p{N}_@])(@([a-z]*))$/iu.exec(before);
     setMenu(match?.[1] ? { from: start - match[1].length, query: (match[2] ?? "").toLowerCase() } : undefined);
     setHighlighted(0);

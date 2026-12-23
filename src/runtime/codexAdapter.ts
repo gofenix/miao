@@ -11,6 +11,12 @@ async function mcpConfigFromFile(file?: string): Promise<Record<string, unknown>
   if (!file) return undefined;
   try {
     const doc = JSON.parse(await readFile(file, "utf8")) as { mcpServers?: Record<string, unknown> };
+    const server = obj(doc.mcpServers?.["miao-history"]);
+    // Only the turn-local follow-up tool. The host checks the original user
+    // message and binds the note, conversation and runtime independently.
+    if (Array.isArray(server.args) && server.args.includes("--plugin")) {
+      server.tools = { ...obj(server.tools), miao_follow_up: { approval_mode: "approve" } };
+    }
     return doc.mcpServers ? { mcp_servers: doc.mcpServers } : undefined;
   } catch {
     return undefined;

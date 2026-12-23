@@ -46,6 +46,7 @@ function boundPrompt({ location, snapshot }: HistoryBinding, text: string): stri
 
 export class VaultChat extends Observable {
   onEditsChanged?: (chatId: string, reply: Message) => void;
+  onFinished?: (session: ChatSession, reply: Message) => void;
   onDeleted?: (id: string) => void;
   entries: ChatEntry[] = [];
   session?: ChatSession;
@@ -76,13 +77,28 @@ export class VaultChat extends Observable {
     const generation = ++this.generation;
     const session = this.sessions.get(id) ?? await this.store.get(id);
     if (generation !== this.generation || !session || this.closed) return;
-    this.sessions.set(id, session);
-    this.session = session;
+    this.session = this.sessions.get(id) ?? session;
+    this.sessions.set(id, this.session);
     this.publish();
   }
   /** Read a stored session without opening it or changing the current UI selection. */
   async peek(id: string): Promise<ChatSession | undefined> {
     return this.sessions.get(id) ?? this.store.get(id);
+  }
+  async followReply(id: string, agent: RuntimeChoice["agent"], path: string, text: string, valid: () => boolean) {
+    const loaded = await this.peek(id);
+    const session = this.sessions.get(id) ?? loaded;
+    if (!session || this.closed || this.deleting.has(id) || !this.entries.some(e => e.id === id) || !valid())
+      throw new Error("原对话已关闭或删除。");
+    this.sessions.set(id, session);
+    const reply = { ...message("assistant", text), agent, background: true as const, sourcePath: path, status: "done" as const };
+    const last = session.messages.at(-1);
+    if (last?.role === "assistant" && !last.status) session.messages.splice(-1, 0, { ...reply, backgroundDuring: last.id });
+    else session.messages.push(reply);
+    session.updatedAt = reply.at;
+    this.touch(session);
+    await this.store.save(session);
+    return reply.id;
   }
   newChat(runtimeChoice?: RuntimeChoice, runtimeChoices?: RuntimeDefaults): void {
     this.generation++;
@@ -224,7 +240,9 @@ export class VaultChat extends Observable {
     } else {
       if (!active.steering.send) throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
       await active.steering.send(text);
-      session.messages.splice(session.messages.indexOf(reply), 0, { ...message("user", text), replyId: reply.id });
+      const supplement = { ...message("user", text), replyId: reply.id };
+      active.steering.latestMessageId = supplement.id;
+      session.messages.splice(session.messages.indexOf(reply), 0, supplement);
     }
     this.publish();
   }
@@ -355,6 +373,8 @@ export class VaultChat extends Observable {
       });
       const waiting = liveWaiting(reply, () => this.publish());
       const turn: TurnRequest = {
+        chatId: session.id,
+        followSource: () => active.steering.latestMessageId ?? ask.id,
         onWaiting: waiting.update,
         steering: active.steering,
         prompt: binding && item.note ? boundPrompt(binding, item.text) : item.text,
@@ -440,6 +460,7 @@ export class VaultChat extends Observable {
       await this.store.save(session);
     } finally {
       await binding?.dispose().catch(this.report);
+      if (!this.closed && (reply.status === "done" || reply.status === "error")) this.onFinished?.(session, reply);
     }
   }
 }

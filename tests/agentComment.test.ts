@@ -4,10 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { Companion } from "../src/core/companion";
 import { makeAnchor } from "../src/core/anchorEngine";
 import { Comments, type CommentRepository, type DocExecutor } from "../src/core/comments";
 import { noteTitle, titleRenamePath } from "../src/core/noteTitle";
 import { compactCommentSummary } from "../src/ui/comments";
+import { CodexAdapter } from "../src/runtime/codexAdapter";
 import { bindConversation, prepareHistoryBinding } from "../src/runtime/historyBinding";
 import type { CommentThread } from "../src/core/types";
 
@@ -164,6 +166,11 @@ it("binds miao_comment to the current turn, rejects path overrides and dies with
   expect(JSON.parse((await ask({ name: "miao_comment", arguments: { text: "意见", quote: "old paragraph" } })).result.content[0].text))
     .toEqual({ note: "n.md", threadId: "t1", messageId: "m1" });
   expect(seen).toEqual([{ text: "意见", quote: "old paragraph" }]);
+  expect((await ask({ name: "miao_follow_up", arguments: { action: "start", question: "时间", path: "other.md" } })).error).toBeDefined();
+  await ask({ name: "miao_follow_up", arguments: { action: "start", question: "时间", trigger: "daily" } });
+  expect(seen.at(-1)).toEqual({ follow: "start", text: "时间", trigger: "daily" });
+  await ask({name:"miao_follow_up",arguments:{action:"update",id:"w",days:12,intervalHours:6,context:"只看日期"}});
+  expect(seen.at(-1)).toEqual({follow:"update",text:"",id:"w",days:12,intervalHours:6,context:"只看日期"});
   const cliOut = await new Promise<string>((resolve, reject) => {
     const child = spawn(process.execPath, [cli, "comment", "--text", "CLI", "--from", "5", "--to", "18"], {
       stdio: "pipe", env: { ...process.env, ...binding.env }
@@ -197,4 +204,43 @@ it("does not post if the bound note changes while resolving the quote", async ()
   await expect(pending).rejects.toThrow("笔记已移动或任务已结束");
   expect(comments.threads).toHaveLength(0);
   expect(saved()).toHaveLength(0);
+});
+
+it("limits Codex per-tool approval to the follow-up bridge for this turn", async () => {
+  const file = path.join(root, "follow-config.json");
+  const server = { command:"node", args:[cli,"mcp","--plugin","--conversation","temp"] };
+  await writeFile(file,JSON.stringify({mcpServers:{"miao-history":server,other:{command:"other"}}}));
+  const codex = new CodexAdapter(), send = vi.fn();
+  vi.spyOn(codex,"exchange").mockImplementation(async (_, __, ___, handle) => {
+    handle({id:1},{send,done:vi.fn(),started:vi.fn()});
+  });
+  await codex.run({binary:"unused",cwd:root,prompt:"test",mcpConfigFile:file},{session:vi.fn(),event:vi.fn()});
+  expect(send.mock.calls[1]![0].params.config.mcp_servers).toEqual({
+    "miao-history":{...server,tools:{miao_follow_up:{approval_mode:"approve"}}},other:{command:"other"}
+  });
+  expect(await readFile(file,"utf8")).not.toContain("approval_mode");
+});
+
+it("resolving a thread aborts an in-flight check without reopening it",async()=>{
+  const {comments}=mockComments();
+  await comments.open("note.md");
+  const {threadId}=await comments.leaveAgentComment("note.md","pi",{text:"讨论",quote:"old paragraph"});
+  let signal: AbortSignal | undefined;
+  const deliver=vi.fn();
+  const board=new Companion({ save:vi.fn(), stamp:()=>"1",report:vi.fn(),deliver,
+    run:async (_,s)=>{signal=s;return new Promise<string>(resolve=>s.addEventListener("abort",()=>resolve("late")));} });
+  comments.onThreadClosed=id=>board.forget("comment",id);
+  board.start();
+  board.follow({kind:"comment",target:threadId},"note.md",{agent:"pi",model:"",thinking:""},
+    {follow:"start",text:"检查",trigger:"once"},"ask");
+  await vi.waitFor(()=>expect(signal).toBeDefined());
+  await comments.setResolved(threadId,true);
+  expect(signal!.aborted).toBe(true);
+  expect(await comments.isOpen("note.md",threadId)).toBe(false);
+  expect(board.data.watches).toHaveLength(0);
+  expect(deliver).not.toHaveBeenCalled();
+  await comments.undoResolve();
+  expect(board.data.watches).toHaveLength(0);
+  board.dispose();
+  comments.dispose();
 });

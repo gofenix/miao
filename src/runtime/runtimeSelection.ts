@@ -237,8 +237,19 @@ export class RuntimeSelection extends Observable {
   }
 }
 
+// Syntax only. Shared by completion and routing so literal examples never
+// select a recipient. Ordinary drafts without @ avoid scanning Markdown.
+export function mentionText(text: string): string {
+  if (!text.includes("@")) return "";
+  const withoutBlocks = text.replace(/^ {0,3}>.*$/gm, " ")
+    .replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/g, " ");
+  return withoutBlocks
+    .replace(/(`{1,2})[^`\n]*(?:\1|$)|\\@/gm, " ")
+    .replace(/「[^」\n]*(?:」|$)|『[^』\n]*(?:』|$)|“[^”\n]*(?:”|$)|‘[^’\n]*(?:’|$)|"[^"\n]*(?:"|$)|(?:^|\s)'[^'\n]*(?:'|$)/gm, " ");
+}
+
 export function mentionedAgent(text: string, agents: AgentKind[]): AgentKind | undefined {
-  for (const match of text.replace(/^ {0,3}>.*$/gm, "").matchAll(/(?:^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_]+)/giu)) {
+  for (const match of mentionText(text).matchAll(/(?:^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_]+)/giu)) {
     const name = match[1]?.toLowerCase();
     const agent = name === "cc" ? "claude" : name === "antigravity" ? "agy" : name as AgentKind;
     if (agents.includes(agent)) return agent;

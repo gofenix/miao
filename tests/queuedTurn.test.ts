@@ -106,6 +106,7 @@ describe.each(["chat", "comment", "inline"] as const)("%s queue", kind => {
     await result;
     await vi.waitFor(() => expect(q.calls.map(x => x.prompt)).toEqual(["first", "next"]), { interval: 1 });
     expect(q.messages.filter(m => m.role === "user").map(m => m.text)).toEqual(["first", "urgent", "next"]);
+    if (kind !== "inline") expect(q.calls[0]!.followSource?.()).toBe(q.messages.find(m => m.text === "urgent")!.id);
     expect(q.steer).toHaveBeenCalledExactlyOnceWith("urgent");
     expect(q.report).not.toHaveBeenCalled();
   });

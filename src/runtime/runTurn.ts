@@ -10,7 +10,9 @@ export type TurnRequest = {
   prompt: string; handoff?: string; sessionId?: string; scratch?: boolean; signal: AbortSignal; images: string[];
   instructions?: string; runtime?: RuntimeChoice;
   mcpConfigFile?: string; piExtension?: string; env?: NodeJS.ProcessEnv;
-  /** Current comment thread for this turn, if the user started from a comment. */
+  /** Local identity for retries. Never forward message text to the scheduler. */
+  followSource?: () => string;
+  chatId?: string;
   commentThreadId?: string;
 };
 export type TurnExecutor = (request: TurnRequest, observer: RuntimeObserver) => Promise<void>;

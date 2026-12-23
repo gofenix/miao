@@ -20,6 +20,13 @@ function frame(payload: unknown): Buffer {
 }
 
 export type CommentAction = {
+  follow?: "start" | "list" | "update" | "stop";
+  context?: string;
+  intervalHours?: number;
+  trigger?: "once" | "daily" | "change";
+  days?: number;
+  limit?: number;
+  id?: string;
   text: string;
   from?: number;
   to?: number;

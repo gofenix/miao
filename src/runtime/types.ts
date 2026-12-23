@@ -9,7 +9,7 @@ export type RuntimeEvent =
   | { type: "completed" }
   | { type: "error"; message: string };
 export class PiFirstResponseTimeout extends Error {}
-export type Steering = { used?: boolean; send?: (text: string) => Promise<void> };
+export type Steering = { latestMessageId?: string; used?: boolean; send?: (text: string) => Promise<void> };
 export type RuntimeRequest = {
   onWaiting?: (waiting: boolean) => void;
   steering?: Steering;

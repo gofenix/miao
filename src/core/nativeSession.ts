@@ -29,7 +29,7 @@ function delivered(result: { status?: Message["status"]; text?: string }): boole
 function lastDelivered(messages: Message[], agent: AgentKind): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i]!;
-    if (item.role === "assistant" && item.agent === agent && delivered(item)) return i + 1;
+    if (item.role === "assistant" && item.agent === agent && !item.background && delivered(item)) return i + 1;
   }
   return 0;
 }
@@ -40,7 +40,7 @@ function deliveryCursor(record: NativeSessionRecord, history: Message[], agent: 
   // Older migrations could point at another engine's reply.
   const end = count ? history[count - 1] : undefined;
   return count === 0 || (count !== undefined && Number.isInteger(count) && end?.role === "assistant"
-    && end.agent === agent && delivered(end)) ? count : lastDelivered(history, agent);
+    && end.agent === agent && !end.background && delivered(end)) ? count : lastDelivered(history, agent);
 }
 
 function invalidate(record: NativeSessionRecord, agent: AgentKind) {
@@ -67,9 +67,20 @@ export function conversationContext(record: NativeSessionRecord & { messages: Me
   Pick<TurnRequest, "history" | "handoff"> {
   const history = record.messages.slice(0, -2);
   const start = resumableNativeSession(record, agent) ? deliveryCursor(record, history, agent) : 0;
-  if (start === history.length) return { history };
+  // A read-only check can finish while a native reply is streaming. It is
+  // inserted before that reply in the UI, but was never sent to the CLI.
+  let cursor = start;
+  const last = history[start - 1];
+  if (last?.role === "assistant" && !last.background) {
+    for (let i = start - 2; i >= 0; i--) {
+      const item = history[i]!;
+      if (item.backgroundDuring === last.id) cursor = i;
+      else if (item.replyId !== last.id) break;
+    }
+  }
+  if (cursor === history.length) return { history };
   // No confirmed delivery (including a new ID with no output): rebuild once from visible history.
-  const handoff = buildHandoff(history, agent, start || undefined, !start);
+  const handoff = buildHandoff(history, agent, cursor || undefined, !start);
   return handoff ? { history, handoff } : { history };
 }
 
