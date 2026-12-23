@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-46 -108 436 440" width="436" height="440">
+<title>Miao</title>
+<style>
+.head {fill:#111212} .eyes {stroke:#fff}
+@media (prefers-color-scheme:dark) { .head {fill:#f4f4f4} .eyes {stroke:#171819} }
+</style>
+<g>
+  <path class="head" d="M2 159C8 128 38 49 54 23Q65 4 84 17L153 69Q163 77 174 68L242 7Q267 -13 279 18C290 50 319 125 324 156C337 226 285 287 205 292Q164 295 121 292C43 287 -10 231 2 159Z"/>
+  <path class="eyes" d="M137 129v49M238 115v52" stroke-width="20" stroke-linecap="round" fill="none"/>
+</g>
+<path class="star" d="M309 -70Q316 -40 346 -33Q316 -26 309 4Q302 -26 272 -33Q302 -40 309 -70Z" fill="#00a497"/>
+</svg>

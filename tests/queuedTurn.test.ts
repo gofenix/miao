@@ -286,3 +286,32 @@ it("clears a stopped chat's pause when its last queued item is acknowledged", as
   await q.enqueue("after stop");
   await vi.waitFor(() => expect(q.calls.map(item => item.prompt)).toEqual(["first", "after stop"]), { interval: 1 });
 });
+
+it("sends a fresh message independently while an older chat queue is paused", async () => {
+  const q = await running("chat");
+  if (!("chat" in q)) throw new Error("missing chat");
+  await q.enqueue("later");
+  q.stop();
+  await q.enqueue("new");
+  q.turn.resolve();
+  await vi.waitFor(() => expect(q.chat.active).toBeUndefined(), { interval: 1 });
+  expect(q.calls.map(c => c.prompt)).toEqual(["first", "new"]);
+  expect(q.queue().map(c => c.text)).toEqual(["later"]);
+  q.chat.resumeQueue(q.chat.session!.id);
+  await vi.waitFor(() => expect(q.calls[2]?.prompt).toBe("later"), { interval: 1 });
+});
+
+it("leaves older paused comments alone when a new reply is sent", async () => {
+  const q = await running("comment");
+  if (!("comments" in q)) throw new Error("missing comments");
+  await q.enqueue("later");
+  q.stop();
+  q.turn.resolve();
+  await vi.waitFor(() => expect(q.comments.canResumeQueue(q.id)).toBe(true), { interval: 1 });
+  await q.enqueue("fresh");
+  await vi.waitFor(() => expect(q.comments.canResumeQueue(q.id)).toBe(true), { interval: 1 });
+  expect(q.calls.map(c => c.prompt)).toEqual(["first", "fresh"]);
+  expect(q.queue().map(c => c.text)).toEqual(["later"]);
+  q.comments.resumeQueue(q.id);
+  await vi.waitFor(() => expect(q.calls[2]?.prompt).toBe("later"), { interval: 1 });
+});

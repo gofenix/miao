@@ -53,21 +53,21 @@ it("keeps streamed work in the header and avoids re-rendering history, without m
     const header = last.querySelector(".miao-message-label")!;
     expect(header.getAttribute("data-status")).toBe("running");
     expect(header.querySelector("time")).toBeTruthy();
-    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("处理中");
+    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("生成中");
     expect(last.querySelector(".miao-work-content")).toBeNull();
     act(() => button(".miao-work-toggle", header).click());
     expect(header.querySelector(".miao-work-content .miao-trace-summary")).toBeTruthy();
-    expect(header.querySelector(".miao-message-actions .miao-copy-message")).toBeTruthy();
-    expect(last.querySelector(".miao-prose")?.textContent).toBe("frame 35");
+    expect(header.querySelector(".miao-message-actions .miao-copy-message")).toBeNull();
+    expect(last.querySelector(".miao-markdown")?.textContent).toBe("frame 35");
     live.status = "stopped";
     act(() => paint());
     expect(header.getAttribute("data-status")).toBe("stopped");
-    expect(header.querySelector(".miao-work-toggle")?.textContent).toBe("已停止");
+    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("已停止");
     live.status = "error";
     live.error = "read failed";
     history[0]!.reactions = [{ emoji: "❤️", at: 1 }];
     act(() => paint());
-    expect(header.querySelector(".miao-work-toggle")?.textContent).toBe("运行失败");
+    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("运行失败");
     expect(last.querySelector(".miao-error")?.textContent).toBe("read failed");
     expect(host.querySelector(".miao-reactions")?.textContent).toBe("❤️");
   } finally { options.diffed = previous; comments.active.clear(); dispose(); }
@@ -106,11 +106,37 @@ it("skips compact controls during scroll and uses current callbacks, edited text
     first.text = "edited"; last.status = "error";
     act(() => paint());
     expect(host.querySelector(".miao-comment-excerpt")?.textContent).toBe("edited");
-    expect(host.querySelector(".miao-comment-replies")?.textContent).toBe("运行失败");
+    expect(host.querySelector(".miao-comment-replies")?.textContent).toContain("运行失败");
     const activate = vi.fn();
     act(() => paint(activate));
     act(() => button(".miao-comment-summary").click());
     expect(activate).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(host.querySelector(".miao-composer textarea"));
+    expect(document.activeElement).toBe(host.querySelector(".miao-composer-input"));
   } finally { options.diffed = previous; dispose(); }
+});
+
+it("keeps progress visible until completion and only quotes the answer in this thread", async () => {
+  const live = message("assistant", "准备中回答");
+  live.segments = [{ type: "text", text: "准备中" }, { type: "tools", steps: [{ id: "a", name: "Read", input: "a.md" }] },
+    { type: "text", text: "**回答**" }];
+  const { comments, draft, paint, thread, dispose } = await fixture([message("user", "原问题"), live]);
+  try {
+    comments.active.set(thread.id, {} as never);
+    act(() => paint());
+    expect(host.textContent).toContain("准备中");
+    expect(host.querySelector(".miao-markdown strong")?.textContent).toBe("回答");
+    live.status = "done";
+    comments.active.clear();
+    act(() => paint());
+    expect(host.textContent).not.toContain("准备中");
+    const area = host.querySelector(".miao-composer-input")!;
+    const up = () => act(() => { area.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" })); });
+    up();
+    expect(draft.text).toBe("原问题");
+    act(() => draft.clear());
+    act(() => button('[aria-label="引用回答"]').click());
+    up();
+    expect(draft.text).toBe("");
+    expect(draft.quotes).toEqual(["**回答**"]);
+  } finally { comments.active.clear(); dispose(); }
 });

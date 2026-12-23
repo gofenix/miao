@@ -85,6 +85,13 @@ it("keeps accepted steering in the same millisecond separate from earlier privat
   expect(JSON.parse(buildHandoff(history, "codex")!).messages.map((m: Message) => m.text)).toEqual(["ask", "steer", "R"]);
 });
 
+it("includes agent-started comments when another engine continues the same discussion", () => {
+  const started = { ...message("assistant", "这段和开头矛盾"), agent: "claude" as const, status: "done" as const };
+  const history = [started, ...pair("你怎么看", "我同意矛盾")];
+  expect(JSON.parse(buildHandoff(history, "pi")!).messages.map((row: Message) => row.text))
+    .toEqual(["这段和开头矛盾", "你怎么看", "我同意矛盾"]);
+});
+
 it("retains actual changed paths without a legacy local link base", () => {
   const history = pair("ask", "answer");
   history[1]!.sourcePath = "hidden.md";

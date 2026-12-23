@@ -1,3 +1,4 @@
+import { relocateRange } from "./relocateRange";
 import { mapBlock } from "./inlineBlock";
 import { editsWithOffsets } from "./lineDiff";
 import { Observable } from "./observable";
@@ -5,7 +6,7 @@ import { mapRangeThrough, type TextChange } from "./positionMap";
 import type { Range } from "./types";
 import type { AgentKind } from "../runtime/runtimeSelection";
 
-export type AppliedEditSource = "slash" | "comment";
+export type AppliedEditSource = "slash" | "comment" | "chat";
 
 export type AppliedEditPhase = "flash" | "ready";
 
@@ -23,6 +24,7 @@ export type AppliedEdit = {
   source: AppliedEditSource;
   /** Doc ranges in the note after apply; empty when only a title/delete-without-anchor. */
   ranges: Range[];
+  origin?: { text: string; ranges: Range[] };
   /** True when there is no precise body span — tip still available via offscreen/status. */
   approximate: boolean;
   hidden?: boolean;
@@ -82,8 +84,9 @@ export class AppliedEditBoard extends Observable {
   private closed = false;
 
   list(notePath?: string): AppliedEdit[] {
-    const all = [...this.entries.values()].sort((a, b) => a.createdAt - b.createdAt);
-    return notePath ? all.filter(item => item.notePath === notePath) : all;
+    const all: AppliedEdit[] = [];
+    for (const item of this.entries.values()) if (!notePath || item.notePath === notePath) all.push(item);
+    return all.sort((a, b) => a.createdAt - b.createdAt);
   }
 
   get(id: string): AppliedEdit | undefined {
@@ -97,6 +100,7 @@ export class AppliedEditBoard extends Observable {
     source: AppliedEditSource;
     hidden?: boolean;
     ranges: Range[];
+    written?: string;
     author: string;
     actions: AppliedEditActions;
   }): AppliedEdit {
@@ -109,11 +113,13 @@ export class AppliedEditBoard extends Observable {
         flashUntil: Date.now()
       };
     }
+    const { written, ...fields } = input;
     this.clearTimers(input.id);
     const now = Date.now();
     const flashMs = reducedMotion() ? 0 : FLASH_MS;
     const entry: AppliedEdit = {
-      ...input,
+      ...fields,
+      origin: written === undefined ? undefined : { text: written, ranges: input.ranges },
       approximate: !input.ranges.some(r => r.to > r.from),
       phase: flashMs > 0 ? "flash" : "ready",
       createdAt: now,
@@ -121,6 +127,10 @@ export class AppliedEditBoard extends Observable {
       ranges: input.ranges.map(r => ({ ...r }))
     };
     this.entries.set(entry.id, entry);
+    if (this.entries.size > 64) {
+      const oldest = this.list().find(e => e.id !== entry.id);
+      if (oldest) this.remove(oldest.id);
+    }
     if (flashMs > 0) {
       this.flashTimers.set(entry.id, setTimeout(() => {
         this.flashTimers.delete(entry.id);
@@ -175,6 +185,24 @@ export class AppliedEditBoard extends Observable {
         this.entries.set(id, { ...entry, ranges: next, approximate: !next.some(r => r.to > r.from) });
         changed = true;
       }
+    }
+    if (changed) this.publish();
+  }
+
+  // Only on editor attachment or file switches. Normal typing uses CM changes.
+  reattach(notePath: string, current: string): void {
+    let changed = false;
+    for (const entry of this.list(notePath)) {
+      const origin = entry.origin;
+      if (!origin) continue;
+      const ranges = origin.text === current ? origin.ranges : origin.ranges.flatMap(range => {
+        const match = relocateRange(origin.text, current, range);
+        return match ? [match] : [];
+      });
+      if (ranges.length === entry.ranges.length && ranges.every((r, i) =>
+        r.from === entry.ranges[i]?.from && r.to === entry.ranges[i]?.to)) continue;
+      this.entries.set(entry.id, { ...entry, ranges, approximate: !ranges.some(r => r.to > r.from) });
+      changed = true;
     }
     if (changed) this.publish();
   }

@@ -1,3 +1,4 @@
+import { Miao } from "../src/ui/miao";
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { EditorState } from "@codemirror/state";
@@ -249,7 +250,7 @@ function Preview() {
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
   return <main class="preview">
     <header class="preview-bar">
-      <div class="preview-brand"><Icon name="spark" size={19} /><strong>MiaoObsidian</strong><small>交互验收 · MOCK PI</small></div>
+      <div class="preview-brand"><Miao state="idle" /><strong>Miao</strong><small>交互验收 · MOCK PI</small></div>
       <button class="preview-control" type="button" onClick={() => {
         switchShape("expanded");
         chat.send("把验收行动项补到行动项笔记。", [], chatProps.currentNote(), runtime.value);

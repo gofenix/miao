@@ -1,4 +1,4 @@
-import { anchorAfterAgentEdit, resolveAnchor } from "./anchorEngine";
+import { anchorAfterAgentEdit, makeAnchor, resolveAnchor } from "./anchorEngine";
 import { firstAsk } from "./handoff";
 import { lineDiff } from "./lineDiff";
 import { applyNativeSession, changeHistory, conversationContext, resumableNativeSession } from "./nativeSession";
@@ -10,7 +10,8 @@ import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Range, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
-import { mentionedAgent, syncScopeChoice, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
+import { mentionedAgent, syncScopeChoice, type AgentKind, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
+import type { CommentAction } from "../runtime/turnActions";
 export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
   /** Exact focus in the inline note snapshot, independent of the places edited. */
@@ -43,6 +44,22 @@ type ActiveComment = QueueTurn & { runtime: RuntimeChoice; note: NoteState; writ
 type SelectionDraft = { anchor: TextAnchor; key: string };
 type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean; railOverride?: boolean; draft?: SelectionDraft; savedDrafts?: SelectionDraft[]; resolveUndo?: { id: string; quote: string }; rebindId?: string };
 export const mentionsPi = (text: string): boolean => mentionedAgent(text, ["pi"]) === "pi";
+function locateCommentRange(body: string, action: CommentAction): { from: number; to: number } {
+  const { from, to, quote } = action;
+  if (from != null || to != null) {
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from! < 0 || to! > body.length || from! >= to!)
+      throw new Error("段落范围无效。");
+    if (/[\uDC00-\uDFFF]/.test(body.charAt(from!)) || /[\uDC00-\uDFFF]/.test(body.charAt(to!)))
+      throw new Error("段落范围无效。");
+    if (quote != null && body.slice(from, to) !== quote) throw new Error("指定范围与原文不一致。");
+    return { from: from!, to: to! };
+  }
+  if (typeof quote !== "string" || !quote) throw new Error("请指定段落范围、原文或要回复的评论。");
+  const first = body.indexOf(quote);
+  if (first < 0) throw new Error("原文已变化或删除。");
+  if (body.indexOf(quote, first + 1) >= 0) throw new Error("原文有多处匹配，请提供 from/to。");
+  return { from: first, to: first + quote.length };
+}
 export function anchorHeading(anchor: TextAnchor): string {
   if (anchor.target === "document") return "全文";
   if (anchor.target === "title") return anchor.updatedQuote || anchor.quote || "标题";
@@ -221,7 +238,7 @@ export class Comments extends Observable {
       const { id, anchor } = thread;
       const missing = anchor.target !== "document" && anchor.target !== "title" &&
         !this.active.has(id) && !this.queues.has(id) && !this.edits.has(id) &&
-        this.resolveBody(anchor, source).status === "orphaned";
+        this.resolveBody(anchor, source).status === "orphaned" && !hasCommentConflict(thread);
       if (missing === this.missing.has(thread)) continue;
       if (missing) {
         this.missing.add(thread);
@@ -359,7 +376,7 @@ export class Comments extends Observable {
     if (id && this.edits.has(id)) throw new Error("正在应用正文修改，请稍后再试。");
     let thread = id ? note.threads.find(item => item.id === id) : undefined;
     if (thread?.resolvedAt != null) throw new Error("请先重新打开这条评论。");
-    if (thread && (this.active.has(thread.id) || (this.queues.has(thread.id) && !hasCommentConflict(thread)))) {
+    if (thread && this.active.has(thread.id)) {
       if (!queue || !runtime) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
       this.queues.set(thread.id, [...this.queues.get(thread.id) ?? [], {
         id: uid(), text, attachments, runtime: { ...runtime }
@@ -394,7 +411,7 @@ export class Comments extends Observable {
     } else {
       thread.personal = true;
     }
-    const work = this.dispatch(note, thread, { ...runtime });
+    const work = this.dispatch(note, thread, { ...runtime }, false, this.queues.has(thread.id));
     if (queue) void work.catch(this.report);
     else await work;
   }
@@ -402,7 +419,8 @@ export class Comments extends Observable {
     note: NoteState,
     thread: CommentThread,
     runtime: RuntimeChoice,
-    correction = false
+    correction = false,
+    keepPaused = false
   ): Promise<void> {
     const canSteer = supportsSteer(runtime.agent, resumableNativeSession(thread, runtime.agent));
     const active: ActiveComment = { note, runtime, canSteer, abort: new AbortController(), steering: {}, writing: false };
@@ -421,7 +439,7 @@ export class Comments extends Observable {
     const head = this.queues.get(thread.id)?.[0];
     const failed = this.queues.get(thread.id)?.some(item => active.failedKeys?.has(item.id));
     // A successful one-off reply must not implicitly resume a queue paused by an older conflict.
-    const advance = !failed && !active.abort.signal.aborted && last?.status === "done";
+    const advance = !keepPaused && !failed && !active.abort.signal.aborted && last?.status === "done";
     if (head && this.live(note, thread) && (head.correction || (advance && !hasCommentConflict(thread)))) {
       await this.next(note, thread);
     }
@@ -697,6 +715,52 @@ export class Comments extends Observable {
     return { ...record(base, proposed, "applied", current, next, title), proposed: undefined, beforeApply: current === base ? undefined : current, appliedText: next, autoMerged: merged, anchorBefore };
   }
   read(path: string): Promise<string> { return this.notes.read(path); }
+  /** Tool-written comments never start another agent turn. */
+  async leaveAgentComment(path: string, agent: AgentKind, action: CommentAction, currentThreadId?: string,
+    valid: () => boolean = () => true) {
+    if (!valid()) throw new Error("笔记已移动或任务已结束。");
+    if (this.closed) throw new Error("插件已关闭。");
+    const text = typeof action.text === "string" ? action.text.trim() : "";
+    if (!text) throw new Error("评论不能为空。");
+    if (text.length > 4000) throw new Error("评论过长。");
+    const extra = Object.keys(action).filter(key => !["text", "from", "to", "quote", "threadId"].includes(key));
+    if (extra.length) throw new Error("评论参数无效。");
+    await this.load(path);
+    if (this.closed || !valid()) throw new Error("笔记已移动或任务已结束。");
+    const note = this.states.get(path);
+    if (!note || note.deleted) throw new Error("找不到该笔记的评论。");
+    const targeting = action.from != null || action.to != null || action.quote != null;
+    const threadId = action.threadId ?? (!targeting ? currentThreadId : undefined);
+    if (action.threadId && targeting) throw new Error("回复已有评论时不要再指定段落。");
+    if (threadId) {
+      if (typeof threadId !== "string" || !threadId) throw new Error("评论编号无效。");
+      const thread = note.threads.find(item => item.id === threadId);
+      if (!thread || thread.deleted) throw new Error("找不到这条评论。");
+      if (thread.resolvedAt != null) throw new Error("请先重新打开这条评论。");
+      const reply = { ...message("assistant", text), agent, status: "done" as const };
+      const last = thread.messages.at(-1);
+      if (last?.role === "assistant" && !last.status) thread.messages.splice(thread.messages.length - 1, 0, reply);
+      else thread.messages.push(reply);
+      thread.personal = false;
+      thread.runtimeAgent ??= agent;
+      if (this.path === path) this.publish();
+      await this.saveThread(note);
+      return { note: path, threadId: thread.id, messageId: reply.id };
+    }
+    const body = await this.notes.read(path);
+    if (this.closed || note.deleted || note.path !== path || !valid()) throw new Error("笔记已移动或任务已结束。");
+    const range = locateCommentRange(body, action);
+    const anchor = makeAnchor(body, range);
+    if (!anchor) throw new Error("无法定位这段原文。");
+    const reply = { ...message("assistant", text), agent, status: "done" as const };
+    const thread: CommentThread = {
+      id: uid(), anchor, messages: [reply], runtimeAgent: agent, personal: false
+    };
+    note.threads.push(thread);
+    if (this.path === path) this.publish();
+    await this.saveThread(note);
+    return { note: path, threadId: thread.id, messageId: reply.id };
+  }
   private async run(note: NoteState, thread: CommentThread, active: ActiveComment, runtime: RuntimeChoice, correction: boolean): Promise<void> {
     const { abort, steering } = active;
     const user = thread.messages.at(-1)!;

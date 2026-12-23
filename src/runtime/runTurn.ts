@@ -10,6 +10,8 @@ export type TurnRequest = {
   prompt: string; handoff?: string; sessionId?: string; scratch?: boolean; signal: AbortSignal; images: string[];
   instructions?: string; runtime?: RuntimeChoice;
   mcpConfigFile?: string; piExtension?: string; env?: NodeJS.ProcessEnv;
+  /** Current comment thread for this turn, if the user started from a comment. */
+  commentThreadId?: string;
 };
 export type TurnExecutor = (request: TurnRequest, observer: RuntimeObserver) => Promise<void>;
 export type TurnResult = {

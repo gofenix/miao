@@ -119,7 +119,7 @@ function RailScroll({ focus, reveal, height, packed, hidden, children }: RailScr
 export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: string, options: {
   visible: readonly VisibleComment[]; order: readonly string[]; resolvedCount: number;
   anchors: readonly CommentAnchorBox[]; viewport: { top: number; bottom: number };
-  expanded: boolean; hasDraft: boolean; min: number; max: number;
+  expanded: boolean; hasDraft: boolean; min: number; max: number; documentScrollTop?: number;
   select: (id: string) => void; jump: (id: string) => void;
   onHover?: (id?: string) => void; restoreDraft?: (key: string) => void;
 }): JSX.Element[] {
@@ -163,7 +163,15 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
     const packed = railUsesPackedList(cards.length, height);
     if (!packed) {
       const recorded = new Map([...layer.querySelectorAll<HTMLElement>("[data-miao-placement]")].map(el => [el.dataset.miaoPlacement, el.offsetHeight]));
-      const measured = cards.map(item => ({ ...item, height: recorded.get(item.id) || 104 }));
+      // Reserve the header at the start of the document, not at the viewport edge.
+      // This lower bound moves with the note so a title can scroll out normally.
+      const pageStart = cardsMin - Math.max(0, options.documentScrollTop ?? 0);
+      const measured = cards.map(item => ({
+        ...item,
+        anchor: byId.has(item.id) || (item.thread?.anchor.target === "title" && firstAnchor.has(item.id))
+          ? Math.max(item.anchor, pageStart) : item.anchor,
+        height: recorded.get(item.id) || 104
+      }));
       for (const pos of layoutCards(measured, cardsMin, cardsMax)) placed.set(pos.id, pos.top);
     }
     // Only selection/draft focus the rail. Visible anchors get a light hint instead.
@@ -190,7 +198,7 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
         // Keep deferred sparse cards mounted so reply/draft state survives placement churn.
         return <div class={"miao-floating-comment" + (hinted ? " is-in-view" : "")} data-miao-placement={item.id} key={item.id}
           aria-hidden={!packed && top == null} inert={!packed && top == null}
-          style={{ top: packed ? undefined : top == null ? -500 : top - cardsMin, maxHeight,
+          style={{ top: packed ? undefined : top == null ? -500 : top - cardsMin, maxHeight, "--miao-card-limit": maxHeight + "px",
             visibility: !packed && top == null ? "hidden" : undefined }}
           onMouseEnter={() => onHover?.(item.id)} onMouseLeave={() => onHover?.()}>
           {item.thread ? <CommentCard ui={ui} thread={item.thread} source={source} compact onActivate={() => { bridge.avoidChat(); jump(item.id); }}

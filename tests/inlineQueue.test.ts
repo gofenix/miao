@@ -5,6 +5,7 @@ import { InlineAgent } from "../src/core/inlineAgent";
 import { PresenceBoard } from "../src/core/presence";
 import type { DocJob, DocResult } from "../src/core/comments";
 import { focusInlineCompose, inlineAiEditorExtension } from "../src/editor/inlineAiExtension";
+import { RuntimeSelection } from "../src/runtime/runtimeSelection";
 
 const key = (input: HTMLElement, key: string, options: KeyboardEventInit = {}) =>
   input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
@@ -41,7 +42,10 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     key(follow, "Enter");
     await vi.waitFor(() => expect(button(".miao-inline-stop")).toBeTruthy());
     expect(button(".miao-inline-cancel")).toBeNull();
-    expect(button(".miao-inline-stop").closest(".miao-slash-toolbar")?.textContent).toContain("生成中 · ");
+    expect(button(".miao-slash-toolbar")?.textContent).toContain("生成中 · ");
+    expect(button(".miao-inline-stop").closest(".miao-composer")).toBeTruthy();
+    expect(view.dom.querySelector(".miao-follow-actions")).toBeNull();
+    expect(view.dom.querySelector(".miao-composer .miao-composer-tools")).toBeTruthy();
     const onWaiting = execute.mock.calls[0]![0].request.onWaiting!;
     const clock = button(".miao-inline-clock .miao-elapsed");
     expect(clock).toBeTruthy();
@@ -75,6 +79,10 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     for (const text of ["queued-a", "queued-b", "two"]) {
       type(follow, text);
       key(follow, "Enter", { metaKey: true });
+      expect(follow.value).toBe(text);
+      expect(report).toHaveBeenCalled();
+      report.mockClear();
+      key(follow, "Enter");
     }
     expect(texts()).toEqual(["front", "queued-a", "queued-b", "two"]);
     await vi.waitFor(() => expect(view.dom.querySelectorAll(".miao-queue-item")).toHaveLength(2));
@@ -148,8 +156,10 @@ function mountInline() {
     read: async () => note, update: async (_, change) => { note = change(note); },
     readTitle: async () => "n", renameTitle: vi.fn()
   }, execute, board, report, () => ({ agent: "pi", model: "", thinking: "" }), undefined, () => ["pi"]);
+  const runtime = new RuntimeSelection({ pi: async () => ({ models: [], defaultEfforts: [] }) },
+    { agent: "pi", model: "", thinking: "" }, vi.fn());
   const mount = () => new EditorView({ doc: note, parent: document.body,
-    extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report })] });
+    extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report, runtime })] });
   let view = mount();
   const session = inline.openCompose("n.md", { from: 0, to: note.length });
   const find = <T extends HTMLElement = HTMLButtonElement>(selector: string) => view.dom.querySelector<T>(selector)!;
@@ -160,6 +170,26 @@ function mountInline() {
     dispose: () => { view.destroy(); view.dom.remove(); inline.dispose(); board.dispose(); }
   };
 }
+
+it("aligns the inline composer with chat and recalls the last prompt from an empty box", async () => {
+  const app = mountInline();
+  const { input, find, execute, finish } = app;
+  try {
+    await vi.waitFor(() => expect(input()).toBeTruthy());
+    expect(find(".miao-composer .miao-composer-tools .miao-runtime-selector")).toBeTruthy();
+    expect(find(".miao-add-image")).toBeNull();
+    expect(input().placeholder).toBe("询问 Pi…");
+    type(input(), "first");
+    key(input(), "Enter");
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    finish({ status: "done", text: "ok", segments: [] });
+    await vi.waitFor(() => expect(input().placeholder).toBe("继续回复…"));
+    expect(input().value).toBe("");
+    key(input(), "ArrowUp");
+    expect(input().value).toBe("first");
+    expect(app.report).not.toHaveBeenCalled();
+  } finally { app.dispose(); }
+});
 
 it("retains unsent text and a stale queue edit across remounts and automatic dispatch, and lazily shows previous answers", async () => {
   const app = mountInline();

@@ -75,6 +75,7 @@ it.each([
   chat.send("start", [], original, choice);
   await vi.waitFor(() => expect(chat.session?.messages.at(-1)?.role).toBe("assistant"), { interval: 1 });
   const draft = new Draft("follow-up"), host = document.createElement("div");
+  document.body.append(host);
   let path = original.path, to = 3;
   const getValue = vi.fn(() => "original");
   const currentNoteView = () => ({
@@ -91,9 +92,11 @@ it.each([
     if (change === "detached") act(() => chat.toggleAttachNote());
     expect(getValue).not.toHaveBeenCalled();
     await act(async () => {
-      host.querySelector<HTMLButtonElement>(".miao-follow-actions button")!.click();
+      host.querySelector(".miao-composer-input")!.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", metaKey: true, bubbles: true
+      }));
       getValue.mockReturnValue("later");
-      await vi.waitFor(() => expect(draft.text).toBe(""), { interval: 1 });
+      await vi.waitFor(() => expect(draft.text).toBe(change === "same" ? "" : "follow-up"), { interval: 1 });
     });
     expect(getValue).toHaveBeenCalledTimes(change === "detached" ? 0 : 1);
     expect(chat.active?.abort.signal.aborted).toBe(false);
@@ -102,6 +105,9 @@ it.each([
       expect(chat.queue).toEqual([]);
     } else {
       expect(steer).not.toHaveBeenCalled();
+      expect(chat.queue).toHaveLength(0);
+      getValue.mockReturnValue(change === "snapshot" ? "unsaved" : "original");
+      await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="排队发送"]')!.click(); });
       expect(chat.queue).toHaveLength(1);
       expect(chat.queue[0]).toMatchObject({ text: "follow-up", runtime: choice, note: change === "detached" ? undefined : {
         path, editor: { anchor: { from: 1, to }, snapshot: change === "snapshot" ? "unsaved" : "original" }
@@ -110,6 +116,7 @@ it.each([
     }
   } finally {
     act(() => render(null, host));
+    host.remove();
     chat.dispose();
   }
 });

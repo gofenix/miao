@@ -9,8 +9,9 @@ import { Icon, useObservable } from "./shared";
 const WIDE_MIN = 568;
 const PANEL_WIDE = 552;
 
-export function RuntimeSelector({ runtime, comment = false, compact = false }: {
-  runtime: RuntimeSelection; comment?: boolean; compact?: boolean;
+export function RuntimeSelector({ runtime, compact = false, settings = false, personal = false, onPersonal }: {
+  runtime: RuntimeSelection; compact?: boolean; settings?: boolean;
+  personal?: boolean; onPersonal?: (personal: boolean) => void;
 }) {
   useObservable(runtime);
   const [open, setOpen] = useState(false);
@@ -53,22 +54,31 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
     return () => win.removeEventListener("resize", measure);
   }, [open]);
 
+  const pick = (change: Parameters<RuntimeSelection["pick"]>[0]) =>
+    settings ? runtime.select(change) : runtime.pick(change);
   const pickAgent = (kind: AgentKind) => {
+    if (personal) onPersonal?.(false);
     if (kind === agent) return;
-    runtime.pick({ agent: kind });
+    pick({ agent: kind });
     setQuery("");
   };
   const pickModel = (id: string) => {
-    runtime.pick({ model: id });
+    if (personal) onPersonal?.(false);
+    pick({ model: id });
   };
   const pickThinking = (level: string) => {
-    runtime.pick({ thinking: level });
+    if (personal) onPersonal?.(false);
+    pick({ thinking: level });
   };
+  const triggerLabel = personal ? "仅保存评论" : settings
+    ? [AGENT_DISPLAY[agent], modelShort, thinking && effortLabel(thinking)].filter(Boolean).join(" · ")
+    : subtitle;
+  const triggerDetails = personal ? "仅保存评论" : details;
 
-  return <div class={"miao-runtime-selector" + (compact ? " is-compact" : "")}>
+  return <div class={"miao-runtime-selector" + (compact ? " is-compact" : "") + (personal ? " is-personal" : "")}>
     <button type="button" class={compact ? "miao-text-button miao-inline-runtime" : "miao-pill"} ref={trigger}
-      aria-label={(comment ? "发送给 " : compact ? "当前写作 · " : "Agent 与模型 · ") + details}
-      title={(comment ? "发送给 " : "") + details}
+      aria-label={(compact && !personal ? "当前写作 · " : "Agent 与模型 · ") + triggerDetails}
+      title={triggerDetails}
       aria-haspopup="dialog" aria-expanded={open}
       onClick={event => {
         event.preventDefault();
@@ -77,16 +87,16 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
         setQuery("");
         setOpen(value => !value);
       }}>
-      {!comment && <AgentIcon agent={agent} size={16} />}
-      <span>{comment ? "发送给 " + AGENT_LABELS[agent] : subtitle}</span><Icon name="down" size={12} />
+      {personal ? <Icon name="messageSquare" size={16} /> : <AgentIcon agent={agent} size={16} />}
+      <span>{triggerLabel}</span><Icon name="down" size={12} />
     </button>
     {open && <Popover anchor={trigger} close={close} label="Agent 与模型" width={PANEL_WIDE}
-      className={"miao-runtime-panel" + (narrow ? " is-narrow" : "")} maxHeight={346}>
+      className={"miao-runtime-panel" + (narrow ? " is-narrow" : "") + (onPersonal ? " has-personal" : "")} maxHeight={onPersonal ? 386 : 346}>
       <div class="miao-runtime-header">
         <div class="miao-runtime-agents" role="listbox" aria-orientation="vertical" aria-label="引擎">
           {runtime.agents.map(kind => {
             const label = AGENT_DISPLAY[kind];
-            const active = kind === agent;
+            const active = !personal && kind === agent;
             return <button key={kind} type="button" role="option" class={"miao-runtime-agent" + (active ? " is-active" : "")}
               aria-selected={active} aria-label={label} title={label}
               onClick={() => pickAgent(kind)}>
@@ -136,6 +146,9 @@ export function RuntimeSelector({ runtime, comment = false, compact = false }: {
           </div>
         </div>
       </div>
+      {onPersonal && <div class="miao-runtime-personal">
+        <MenuItem text="仅保存评论" checked={personal} onClick={() => { onPersonal(true); close(); }} />
+      </div>}
     </Popover>}
   </div>;
 }

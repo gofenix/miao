@@ -27,12 +27,14 @@ function fixture(comment = false) {
       comment={comment ? { toAgent: true, set: vi.fn() } : undefined} />, host));
   }
   draw();
-  const input = host.querySelector("textarea")!;
+  const input = host.querySelector<HTMLElement>(".miao-composer-input")!;
   const key = (key: string, init: KeyboardEventInit = {}) => act(() => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
   });
   const type = (value: string) => act(() => {
-    input.value = value;
+    input.replaceChildren();
+    if (value) input.append(document.createTextNode(value));
+    else input.append(document.createElement("br"));
     input.dispatchEvent(new InputEvent("input"));
   });
   const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
@@ -52,7 +54,7 @@ it.each([false, true])("promotes only the selected message and keeps drafts (com
   key("Enter", { metaKey: true, shiftKey: true, isComposing: true });
   key("Enter", { shiftKey: true });
   expect(promote).toHaveBeenCalledTimes(2);
-  expect(input.value).toBe(draft.text);
+  expect(input.textContent).toBe(draft.text);
   expect(draft.text).toBe("原草稿");
   type("");
   key("Enter", { metaKey: true });
@@ -68,22 +70,22 @@ it("edits text without modifying queued images, engine, or current draft and can
   queue.items[0]!.attachments = [{ path: "queued.png", name: "队列图" }];
   draw();
   click('[aria-label="编辑待发送消息"]');
-  expect(input.value).toBe("first");
+  expect(input.textContent).toBe("first");
   expect(host.querySelector(".miao-thumbnails button")).toBeNull();
   expect(host.querySelector('[aria-label="停止生成"]')).not.toBeNull();
   type("updated");
   key("Enter");
   expect(edit).toHaveBeenCalledWith("first", "updated");
   expect(queue.items[0]?.attachments?.[0]?.path).toBe("queued.png");
-  expect(input.value).toBe("原草稿");
+  expect(input.textContent).toContain("原草稿");
   expect(draft.attachments[0]?.path).toBe("draft.png");
   expect(draft.quotes).toEqual(["草稿引用"]);
-  input.setSelectionRange(0, 0);
+  draft.caret = 0;
   key("ArrowUp", { altKey: true });
-  expect(input.value).toBe("last");
+  expect(input.textContent).toBe("last");
   type("discard");
   key("Escape");
-  expect(input.value).toBe("原草稿");
+  expect(input.textContent).toContain("原草稿");
   expect(edit).toHaveBeenCalledOnce();
   expect(submit).not.toHaveBeenCalled();
 });
@@ -96,16 +98,16 @@ it("never sends stale edits when the queue drains and never leaks edits into ano
   queue.items = [];
   draw();
   key("Enter");
-  expect(input.value).toBe("draft edit");
+  expect(input.textContent).toBe("draft edit");
   expect(edit).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
   key("Escape");
-  expect(input.value).toBe("原草稿");
+  expect(input.textContent).toContain("原草稿");
   queue.items = items;
   draw();
   click('[aria-label="编辑待发送消息"]');
   draw("b");
-  expect(input.value).toBe("原草稿");
+  expect(input.textContent).toContain("原草稿");
 });
 
 it("does not promote busy or hidden items and keeps immediate steering for typed text", async () => {

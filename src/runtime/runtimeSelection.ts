@@ -178,11 +178,11 @@ export class RuntimeSelection extends Observable {
     if (switching && !this.catalogs.has(this.choice.agent)) void this.load();
   }
   /** Apply a stored/session choice without writing the current scope or persisting. */
-  restore(choice: RuntimeChoice): void {
+  restore(choice: RuntimeChoice, loadCatalog = true): void {
     if (!this.agents.includes(choice.agent)) return;
     this.choice = { agent: choice.agent, model: choice.model, thinking: choice.thinking };
     this.publish();
-    if (!this.catalogs.has(this.choice.agent)) void this.load();
+    if (loadCatalog && !this.catalogs.has(this.choice.agent)) void this.load();
   }
   /** Keep root memory aligned with saved harness defaults without treating it as a user pick. */
   adopt(choice: RuntimeChoice): void {

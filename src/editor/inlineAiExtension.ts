@@ -3,6 +3,7 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } fr
 import { Fragment, h, render } from "preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Queued, type ComposerQueue } from "../ui/queued";
+import { MenuItem, Popover } from "../ui/popover";
 import type { InlineAgent, InlineFollowUp, InlinePhase, InlineSession } from "../core/inlineAgent";
 import type { QueuedAction } from "../core/queuedTurn";
 import { conflictRegions } from "../core/threeWayMerge";
@@ -172,28 +173,54 @@ function Conflict({ paint, actions }: PanelProps) {
     h("button", { type: "button", class: "miao-text-button miao-inline-take", onClick: () => resolve("overwrite") }, "采用 AI 版本"));
 }
 
+function growInlineInput(input: HTMLTextAreaElement) {
+  if (!input.value) {
+    if (input.style.height) input.style.height = "";
+    return;
+  }
+  if (input.closest(".miao-inline-block") && globalThis.CSS?.supports?.("field-sizing", "content")) {
+    if (input.style.height) input.style.height = "";
+    return;
+  }
+  const previous = input.style.height;
+  input.style.height = "0px";
+  const next = Math.min(144, input.scrollHeight) + "px";
+  input.style.height = previous === next ? previous : next;
+}
+
 function InlineComposer({ paint, actions, selector }: PanelProps & { selector?: ReturnType<typeof RuntimeSelector> | null }) {
   const { id, phase } = paint;
   const running = phase === "running" || phase === "writing";
   const blocked = phase === "conflict" || paint.current !== undefined;
   const queue = actions.queue(id, paint.queue);
   const area = useRef<HTMLTextAreaElement>(null);
+  const follow = useRef<HTMLButtonElement>(null);
+  const composing = useRef(false);
   const session = actions.session(id);
   const editing = session?.editingDraft;
   const [steering, setSteering] = useState(false);
+  const [followOpen, setFollowOpen] = useState(false);
   const [, refresh] = useState(0);
   // The session owns unsent text. A pending queue edit must never replace that draft.
   const value = editing?.text ?? (session?.phase === "compose" ? session.prompt : session?.inputDraft ?? "");
+  const [draft, setDraft] = useState(value);
   const present = editing && queue.items.some(item => item.id === editing.id);
-  const text = value.trim();
-  const canSteer = phase === "running" && !!text && paint.supportsSteer && actions.canSteerLive(id, text);
-  const steerLabel = paint.agent === "claude" ? "停止并发送" : "立即补充";
-  const sendLabel = queue.items.length ? "加入队列" : "发送";
+  const text = draft.trim();
+  const filled = !!text;
+  const canSend = !blocked && !steering && filled && (!editing || !!present);
+  const canSteer = running && canSend && paint.supportsSteer && actions.canSteerLive(id, text);
+  const steerLabel = paint.agent === "claude" ? "停止并发送" : "补充";
+  const sendLabel = running || queue.items.length ? "排队发送" : "发送";
+  const placeholder = blocked ? "请先确认正文修改" : running || queue.items.length ? "继续回复…"
+    : phase === "compose" ? "询问 " + AGENT_LABELS[paint.selectedAgent] + "…" : "继续回复…";
   useLayoutEffect(() => {
-    const input = area.current!;
-    input.style.height = value ? "0px" : "";
-    if (value) input.style.height = Math.min(144, input.scrollHeight) + "px";
-  }, [value]);
+    const input = area.current;
+    if (!input || composing.current) return;
+    if (draft !== value) setDraft(value);
+    if (input.value !== value) input.value = value;
+    growInlineInput(input);
+  }, [value, editing?.id, phase]);
+  useLayoutEffect(() => { if (!filled) setFollowOpen(false); }, [filled]);
   const setEditing = (next?: InlineSession["editingDraft"]) => {
     if (!session) return;
     if (next?.id !== session.editingDraft?.id) area.current?.focus();
@@ -209,12 +236,22 @@ function InlineComposer({ paint, actions, selector }: PanelProps & { selector?: 
         queue.edit(editing.id, content);
         setEditing();
       } else if (!blocked && !steering) {
-        if (immediate && phase === "running" && actions.canSteerLive(id, content)) {
+        if (immediate) {
+          if (!(phase === "running" && actions.canSteerLive(id, content))) {
+            actions.report(new Error("当前无法补充，请按回车加入队列。"));
+            return;
+          }
           setSteering(true);
           try { await actions.steer(id, content); }
           finally { setSteering(false); }
         } else await actions.send(id, content);
-        refresh(n => n + 1);
+        if (area.current) {
+          const sessionNow = actions.session(id);
+          const next = sessionNow?.phase === "compose" ? sessionNow.prompt : sessionNow?.inputDraft ?? "";
+          area.current.value = next;
+          setDraft(next);
+          growInlineInput(area.current);
+        }
       }
     } catch (error) { actions.report(error); }
   };
@@ -223,8 +260,18 @@ function InlineComposer({ paint, actions, selector }: PanelProps & { selector?: 
     if (!blocked && !editing && !steering && action && action !== "busy")
       void queue.promote(key).catch(actions.report);
   };
+  const recall = () => {
+    const last = actions.session(id)?.messages.slice().reverse().find(item => item.role === "user")?.text;
+    const input = area.current;
+    if (!last || !input || input.value || editing) return;
+    input.value = last;
+    setDraft(last);
+    actions.updatePrompt(id, last);
+    growInlineInput(input);
+    input.setSelectionRange(last.length, last.length);
+  };
   const keydown = (event: KeyboardEvent) => {
-    if (isIme(event)) return;
+    if (isIme(event) || composing.current) return;
     const input = area.current!;
     const modifier = event.metaKey || event.ctrlKey;
     if (editing && event.key === "Escape") setEditing();
@@ -232,17 +279,21 @@ function InlineComposer({ paint, actions, selector }: PanelProps & { selector?: 
       const view = EditorView.findFromDOM(input);
       actions.cancelCompose(id);
       if (view) restoreEditorFocus(view);
-    }
-    else if (!editing && event.key === "ArrowUp" && event.altKey && !input.selectionStart && !input.selectionEnd) {
+    } else if (!editing && event.key === "ArrowUp" && !event.altKey && !event.shiftKey && !modifier &&
+        !input.value && !input.selectionStart && !input.selectionEnd) {
+      recall();
+    } else if (!editing && event.key === "ArrowUp" && event.altKey && !input.selectionStart && !input.selectionEnd) {
       const last = queue.items.at(-1);
       if (!last || last.correction || queue.action(last.id) === "busy") return;
       setEditing({ id: last.id, text: last.text });
     } else if (event.key === "Enter") {
       const first = queue.items[0];
-      if (!editing && first && modifier && (event.shiftKey || (event.ctrlKey && /Mac/.test(navigator.platform)) || !input.value.trim()))
+      if (!editing && first && modifier && (event.shiftKey || !input.value.trim()))
         promote(first.id);
       else if (event.shiftKey) return;
-      else void submit(modifier);
+      else if (editing) void submit();
+      else if (modifier && running) void submit(true);
+      else void submit();
     } else return;
     event.preventDefault();
     event.stopPropagation();
@@ -252,32 +303,58 @@ function InlineComposer({ paint, actions, selector }: PanelProps & { selector?: 
       queue, editing: !!editing || steering, onPromote: row => promote(row.id),
       onEdit: row => setEditing({ id: row.id, text: row.text })
     })),
-    h("div", { class: "miao-inline-body" },
+    h("div", { class: "miao-composer miao-inline-body" },
       h("textarea", {
-        ref: area, class: "miao-inline-input", rows: 1, value, readOnly: blocked,
-        placeholder: blocked ? "请先确认正文修改" : running || queue.items.length ? "输入说明，按 Enter 排队…"
-          : phase === "compose" ? "询问 " + AGENT_LABELS[paint.selectedAgent] + "…" : "继续追问…",
-        "aria-label": editing ? "编辑待发送消息，回车更新，Esc 取消" : "行内 AI 输入",
+        ref: area, class: "miao-inline-input miao-composer-input", rows: 1, value: draft, readOnly: blocked,
+        placeholder, "aria-label": editing ? "编辑待发送消息，回车更新，Esc 取消" : "行内 AI 输入",
         onKeyDown: keydown,
-        onInput: () => {
+        onCompositionStart: () => { composing.current = true; },
+        onCompositionEnd: () => {
+          composing.current = false;
           const next = area.current!.value;
+          setDraft(next);
           if (editing) setEditing({ ...editing, text: next });
-          else { actions.updatePrompt(id, next); refresh(n => n + 1); }
+          else actions.updatePrompt(id, next);
+          growInlineInput(area.current!);
+        },
+        onInput: () => {
+          if (composing.current) return;
+          const next = area.current!.value;
+          setDraft(next);
+          if (editing) {
+            if (session) session.editingDraft = { ...editing, text: next };
+          } else actions.updatePrompt(id, next);
+          growInlineInput(area.current!);
         }
       }),
-      h("div", { class: "miao-inline-actions" },
-        running && h("div", { class: "miao-inline-runtime-host", hidden: !!editing || !text }, selector),
-        editing && h("span", { class: "miao-inline-edit-label" }, present ? "编辑待发送消息" : "消息已离开队列"),
-        editing && h("button", { type: "button", class: "miao-text-button miao-inline-edit-cancel", onClick: () => setEditing() }, "取消"),
-        editing && h("button", { type: "button", class: "miao-text-button miao-inline-edit-save",
-          disabled: !present || !text, onClick: () => void submit() }, "更新"),
-        !editing && canSteer && h("button", { type: "button", class: "miao-text-button miao-inline-steer",
-          disabled: steering, title: steerLabel, onClick: () => void submit(true) }, steerLabel),
-        !editing && running && !!text && h("button", { type: "button", class: "miao-text-button miao-inline-queue-btn",
-          disabled: steering, onClick: () => void submit() }, "排队"),
-        !running && !editing && h("button", { type: "button", class: "miao-inline-send miao-send",
-          title: sendLabel, "aria-label": sendLabel, disabled: blocked || !text || steering,
-          onClick: () => void submit() }, h(Icon, { name: "send", size: 18 })))));
+      editing ? h("div", { class: "miao-composer-tools miao-inline-actions" },
+        h("div", { class: "miao-composer-leading" },
+          h("small", null, present ? "编辑待发送消息" : "消息已离开队列")),
+        h("button", { type: "button", class: "miao-text-button miao-inline-edit-cancel", onClick: () => setEditing() }, "取消"),
+        h("button", { type: "button", class: "miao-text-button miao-inline-edit-save",
+          disabled: !present || !text, onClick: () => void submit() }, "更新 ↵"),
+        running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: "停止", "aria-label": "停止",
+          onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })))
+      : h("div", { class: "miao-composer-tools miao-inline-actions" },
+        h("div", { class: "miao-composer-leading" }),
+        selector && h("div", { class: "miao-inline-runtime-host" }, selector),
+        running && filled && h("button", { type: "button", class: "miao-inline-send miao-send",
+          title: "排队发送", "aria-label": "排队发送", disabled: !canSend,
+          onClick: () => void submit() }, h(Icon, { name: "send", size: 15 })),
+        running && filled && h("button", { ref: follow, type: "button", class: "miao-icon-button miao-follow-toggle",
+          "aria-label": "发送方式", title: "发送方式", "aria-haspopup": "menu", "aria-expanded": followOpen,
+          onClick: () => setFollowOpen(open => !open) }, h(Icon, { name: "down", size: 14 })),
+        followOpen && h(Popover, { anchor: follow, close: () => setFollowOpen(false), label: "发送方式", width: 168,
+          children: [
+            h(MenuItem, { text: "排队发送", hint: "↵", title: "排队发送", onClick: () => { setFollowOpen(false); void submit(); } }),
+            paint.supportsSteer && h(MenuItem, { text: steerLabel, hint: "⌘↵", title: steerLabel, disabled: !canSteer,
+              onClick: () => { setFollowOpen(false); void submit(true); } })
+          ] }),
+        running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: "停止", "aria-label": "停止",
+          onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })),
+        !running && h("button", { type: "button", class: "miao-inline-send miao-send",
+          title: sendLabel, "aria-label": sendLabel, disabled: blocked || !filled || steering,
+          onClick: () => void submit() }, h(Icon, { name: "send", size: 15 })))));
 }
 
 function InlinePanel({ paint, actions }: PanelProps) {
@@ -290,7 +367,7 @@ function InlinePanel({ paint, actions }: PanelProps) {
   const history = useMemo(() => paint.historyEnd > 0 && h(History, { paint, actions }), [id, paint.historyEnd]);
   const selector = useMemo(() => {
     const runtime = actions.runtimeFork(id);
-    return runtime && h(RuntimeSelector, { runtime, compact: true });
+    return runtime && h(RuntimeSelector, { runtime });
   }, [id, paint.selectedAgent, paint.model, paint.thinking]);
   const progress = useRef<HTMLDivElement>(null);
   const elapsed = useRef<HTMLSpanElement>(null);
@@ -311,12 +388,9 @@ function InlinePanel({ paint, actions }: PanelProps) {
         h("span", { class: "miao-inline-clock" },
           phase === "writing" ? "写入中" : paint.waiting ? "仍在等待响应" : paint.retrying ? "重试中" : "生成中", " · ", h("span", { ref: elapsed, class: "miao-elapsed" })),
         h("button", { type: "button", class: "miao-inline-progress-toggle", "aria-expanded": paint.expanded,
-          onClick: () => actions.setExpanded(id, !paint.expanded) }, paint.expanded ? "收起过程" : "查看过程"),
-        h("button", { type: "button", class: "miao-inline-stop", title: "停止", "aria-label": "停止",
-          onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 12 }), "停止"))
+          onClick: () => actions.setExpanded(id, !paint.expanded) }, paint.expanded ? "收起过程" : "查看过程"))
       : h(Fragment, null,
-        conflict ? h("span", { class: "miao-inline-agent" }, AGENT_LABELS[paint.agent]) :
-          h("div", { class: "miao-inline-runtime-host" }, selector),
+        conflict && h("span", { class: "miao-inline-agent" }, AGENT_LABELS[paint.agent]),
         h("button", { type: "button", class: "miao-inline-cancel", title: closeTitle,
           "aria-label": closeTitle, disabled: conflict, onClick: () => phase === "compose" ? actions.cancelCompose(id) : actions.dismiss(id) },
         h(Icon, { name: "close", size: 16 })))),

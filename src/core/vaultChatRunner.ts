@@ -8,7 +8,7 @@ import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 import { noteTitle } from "./noteTitle";
 import { threeWayMerge } from "./threeWayMerge";
-import { errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
+import { errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type Message, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
 import { runTurn, type TurnExecutor, type TurnRequest } from "../runtime/runTurn";
 import type { HistoryBinding } from "../runtime/historyBinding";
 export interface ChatRepository {
@@ -17,7 +17,7 @@ export interface ChatRepository {
   save(session: ChatSession): Promise<void>;
   delete(id: string): Promise<string[]>;
 }
-type QueueItem = QueuedFollowUp & { chatId: string; correction?: boolean };
+type QueueItem = QueuedFollowUp & { chatId: string; correction?: boolean; sendOnce?: boolean };
 type ActiveChat = QueueTurn & { item: QueueItem; chatId: string; at: number; changes: Map<string, FileChange> };
 export type NoteEditInfo = {
   notePath: string;
@@ -45,6 +45,8 @@ function boundPrompt({ location, snapshot }: HistoryBinding, text: string): stri
 }
 
 export class VaultChat extends Observable {
+  onEditsChanged?: (chatId: string, reply: Message) => void;
+  onDeleted?: (id: string) => void;
   entries: ChatEntry[] = [];
   session?: ChatSession;
   queue: QueueItem[] = [];
@@ -113,6 +115,7 @@ export class VaultChat extends Observable {
     finally { this.deleting.delete(id); }
     this.paused.delete(id);
     this.sessions.delete(id);
+    this.onDeleted?.(id);
     this.entries = this.entries.filter(entry => entry.id !== id);
     if (this.session?.id === id) {
       this.session = undefined;
@@ -126,7 +129,7 @@ export class VaultChat extends Observable {
     if (!this.session) this.newChat(selector, choices);
     else if (!this.session.runtimeChoice && selector) this.rememberRuntime(selector);
     if (this.deleting.has(this.session!.id)) throw new Error("正在删除当前对话，请切换到其他对话。");
-    this.queue = [...this.queue, { id: uid(), chatId: this.session!.id, text: text.trim(), attachments,
+    this.queue = [...this.queue, { id: uid(), chatId: this.session!.id, sendOnce: this.paused.has(this.session!.id), text: text.trim(), attachments,
       note: this.attachNote && note ? { ...note } : undefined, sourcePath: note?.path, runtime: runtime && { ...runtime } }];
     this.publish();
     this.drain();
@@ -165,6 +168,7 @@ export class VaultChat extends Observable {
     this.queue = [item, ...this.queue.filter(entry => entry !== item)];
     if (action === "send") return this.resumeQueue(item.chatId);
     item.correction = true;
+    item.sendOnce = true;
     active!.restartKey = key;
     active!.abort.abort();
     this.publish();
@@ -178,8 +182,8 @@ export class VaultChat extends Observable {
     void Promise.all(item.attachments.map(file => this.cleanup(file.path))).catch(this.report);
     this.publish();
   }
-  async undoFiles(messageId: string): Promise<void> {
-    const session = this.session, files = this.files;
+  async undoFiles(messageId: string, chatId?: string): Promise<void> {
+    const session = chatId ? this.sessions.get(chatId) : this.session, files = this.files;
     const reply = session?.messages.find(item => item.id === messageId);
     const pending = reply?.fileUndo?.filter(item => verifiedEdit(item) && !item.reverted);
     if (!session || !files || !pending?.length || this.active || this.undoing || this.closed || this.deleting.has(session.id)) return;
@@ -203,6 +207,7 @@ export class VaultChat extends Observable {
       await this.store.save(session);
     } finally {
       this.undoing = undefined;
+      if (reply) this.onEditsChanged?.(session.id, reply);
       this.publish();
       this.drain();
     }
@@ -214,7 +219,7 @@ export class VaultChat extends Observable {
       throw new Error("当前回复已结束，请作为新消息发送。");
     if (active.item.runtime?.agent === "claude") {
       const item = active.item;
-      this.queue = [{ ...item, id: uid(), text, attachments: [], correction: true }, ...this.queue];
+      this.queue = [{ ...item, id: uid(), text, attachments: [], correction: true, sendOnce: true }, ...this.queue];
       active.abort.abort();
     } else {
       if (!active.steering.send) throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
@@ -234,7 +239,10 @@ export class VaultChat extends Observable {
     const correction = this.queue.find(item => item.chatId === active.chatId && item.correction);
     if (correction && correction.id === active.restartKey) delete correction.correction;
     else if (correction) this.cancelQueued(correction.id);
-    if (this.queue.some(item => item.chatId === active.chatId)) this.paused.add(active.chatId);
+    for (const item of this.queue) if (item.chatId === active.chatId) {
+      this.paused.add(active.chatId);
+      delete item.sendOnce;
+    }
     active.abort.abort();
     this.publish();
   }
@@ -274,9 +282,10 @@ export class VaultChat extends Observable {
   }
   private drain(): void {
     if (this.active || this.undoing || this.closed) return;
-    const item = this.queue.find(entry => !this.paused.has(entry.chatId));
+    const item = this.queue.find(entry => entry.sendOnce || !this.paused.has(entry.chatId));
     if (!item) return;
     this.queue = this.queue.filter(entry => entry !== item);
+    if (!this.queue.some(entry => entry.chatId === item.chatId)) this.paused.delete(item.chatId);
     const session = this.sessions.get(item.chatId);
     if (!session) { void Promise.all(item.attachments.map(file => this.cleanup(file.path))).catch(this.report); this.drain(); return; }
     const active: ActiveChat = { canSteer: false, steering: {}, item, chatId: item.chatId, at: Date.now(), abort: new AbortController(), changes: new Map<string, FileChange>() };
@@ -363,7 +372,10 @@ export class VaultChat extends Observable {
       // Persist a trusted native ID even when this turn was stopped or errored after attach.
       applyNativeSession(session, reply.agent,
         active.abort.signal.aborted ? { ...result, status: "stopped" } : result, session.messages.length);
-      if (result.sessionLost && this.queue.some(next => next.chatId === session.id)) this.paused.add(session.id);
+      if (result.sessionLost) for (const next of this.queue) if (next.chatId === session.id) {
+        this.paused.add(session.id);
+        delete next.sendOnce;
+      }
       // Apply history-tool restore only on a completed turn — never on error/stopped/abort.
       let restoreApplied: { before: string; after: string } | undefined;
       if (result.status === "done" && !active.abort.signal.aborted && binding?.liveBody && item.note && this.files) {
@@ -410,6 +422,7 @@ export class VaultChat extends Observable {
       for (const item of fileUndo ?? []) changes.set(item.path, { path: item.path, kind: item.before === null ? "create" : "modify" });
       Object.assign(reply, { text: result.text, segments: result.segments, status: active.abort.signal.aborted ? "stopped" : result.status, error: result.error,
         durationMs: Date.now() - reply.at, changes: [...changes.values()], fileUndo });
+      if (fileUndo?.length) this.onEditsChanged?.(session.id, reply);
       if (this.onNoteEdit) {
         for (const edit of fileUndo ?? []) {
           if (!/\.md$/i.test(edit.path)) continue;

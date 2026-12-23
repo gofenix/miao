@@ -1,37 +1,122 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Observable } from "../core/observable";
-import type { Attachment } from "../core/types";
+import { uid, type Attachment } from "../core/types";
+import { compact, insertAt, partsLength, serializeDraft, splitSent, userText, type DraftPart, type QuoteChip, type QuoteSource } from "./quoteDraft";
 export type UIActions = {
   attach: (file: File) => Promise<Attachment>;
   remove: (path: string) => Promise<void>;
   preview?: (path: string) => string | undefined;
-  markdown?: (text: string, el: HTMLElement, sourcePath: string) => () => void;
+  markdown?: (text: string, el: HTMLElement, sourcePath: string, ready?: () => void) => () => void;
   openLink?: (link: string, sourcePath: string) => void;
   report: (error: unknown) => void;
 };
 export class Draft extends Observable {
   text: string;
   attachments: Attachment[] = [];
-  quotes: string[] = [];
+  parts: DraftPart[] = [];
+  chips: QuoteChip[] = [];
+  caret = 0;
+  epoch = 0;
   focusQuote = false;
-  quote(text: string): void {
+  commentChip?: string;
+  beforeQuote?: () => void;
+  get quotes(): string[] { return this.chips.map(chip => chip.text); }
+  set quotes(values: string[]) {
+    this.chips = values.filter(text => text.trim()).map(text => ({ id: uid(), text, comment: "" }));
+    const kept = this.parts.filter(part => part.type === "text");
+    this.parts = compact([...this.chips.map(chip => ({ type: "quote" as const, id: chip.id })), ...kept]);
+    this.syncText();
+    this.caret = partsLength(this.parts);
+    this.bump();
+  }
+  quote(text: string, source?: QuoteSource, comment = false): string | undefined {
     if (!text.trim()) return;
-    this.quotes = [...this.quotes, text];
+    this.beforeQuote?.();
+    const chip: QuoteChip = { id: uid(), text, comment: "", source };
+    const next = insertAt(this.parts, this.caret, [{ type: "quote", id: chip.id }]);
+    this.chips = [...this.chips, chip];
+    this.parts = next.parts;
+    this.caret = next.caret;
+    this.commentChip = comment ? chip.id : undefined;
     this.focusQuote = true;
+    this.syncText();
+    this.bump();
     this.publish();
+    return chip.id;
   }
   removeQuote(index: number): void {
-    this.quotes = this.quotes.filter((_, i) => i !== index);
+    const chip = this.chips[index];
+    if (!chip) return;
+    this.chips = this.chips.filter((_, i) => i !== index);
+    this.parts = this.parts.filter(part => part.type !== "quote" || part.id !== chip.id);
+    this.syncText();
+    this.caret = Math.min(this.caret, partsLength(this.parts));
+    this.bump();
+    this.publish();
+  }
+  setComment(id: string, comment: string): void {
+    const chip = this.chips.find(item => item.id === id);
+    if (!chip || chip.comment === comment) return;
+    chip.comment = comment;
+    this.bump();
+    this.publish();
+  }
+  applyEditor(parts: DraftPart[], chips: QuoteChip[], caret: number): void {
+    this.parts = compact(parts);
+    const known = new Map(this.chips.map(chip => [chip.id, chip]));
+    this.chips = chips.map(chip => {
+      const previous = known.get(chip.id);
+      return previous ? { ...previous, text: chip.text || previous.text, comment: previous.comment } : chip;
+    }).filter(chip => this.parts.some(part => part.type === "quote" && part.id === chip.id));
+    this.caret = Math.max(0, Math.min(caret, partsLength(this.parts)));
+    this.syncText();
+    this.publish();
+  }
+  snapshot(): { parts: DraftPart[]; chips: QuoteChip[]; attachments: Attachment[]; caret: number } {
+    return { parts: this.parts.map(part => ({ ...part })), chips: this.chips.map(chip => ({ ...chip, source: chip.source && { ...chip.source } })), attachments: this.attachments, caret: this.caret };
+  }
+  restore(saved: ReturnType<Draft["snapshot"]>): void {
+    this.parts = saved.parts;
+    this.chips = saved.chips;
+    this.attachments = saved.attachments;
+    this.caret = saved.caret;
+    this.syncText();
+    this.bump();
     this.publish();
   }
   messageText(): string {
-    return [...this.quotes.map(text => text.replace(/\r\n?/g, "\n").replace(/^/gm, "> ")), this.text].filter(Boolean).join("\n\n");
+    return serializeDraft(this.parts, new Map(this.chips.map(chip => [chip.id, chip])));
   }
   pending = 0;
   private closed = false;
-  constructor(text = "") { super(); this.text = text; }
-  set(text: string): void { this.text = text; this.publish(); }
+  constructor(text = "") { super(); this.text = text; if (text) this.parts = [{ type: "text", value: text }]; this.caret = text.length; }
+  set(text: string): void { this.load(text, true); }
+  load(text: string, bump = true): void {
+    const blocks = splitSent(text);
+    if (blocks.some(block => block.type === "quote")) {
+      this.chips = [];
+      this.parts = [];
+      for (const block of blocks) {
+        if (block.type === "text") this.parts.push({ type: "text", value: block.text });
+        else {
+          const chip = { id: uid(), text: block.text, comment: "" };
+          this.chips.push(chip);
+          this.parts.push({ type: "quote", id: chip.id });
+        }
+      }
+      this.parts = compact(this.parts);
+    } else {
+      this.chips = [];
+      this.parts = text ? [{ type: "text", value: text }] : [];
+    }
+    this.syncText();
+    this.caret = partsLength(this.parts);
+    if (bump) this.bump();
+    this.publish();
+  }
+  private syncText(): void { this.text = userText(this.parts); }
+  private bump(): void { this.epoch++; }
   async attach(files: File[], actions: UIActions): Promise<void> {
     this.pending++;
     this.publish();
@@ -50,13 +135,24 @@ export class Draft extends Observable {
     void actions.remove(file.path).catch(actions.report);
     this.publish();
   }
-  clear(): void { this.quotes = []; this.focusQuote = false; this.text = ""; this.attachments = []; this.publish(); }
+  clear(): void {
+    this.chips = []; this.parts = []; this.caret = 0; this.focusQuote = false; this.commentChip = undefined;
+    this.text = ""; this.attachments = []; this.bump(); this.publish();
+  }
   dispose(actions: UIActions): void {
     this.closed = true;
     for (const file of this.attachments) void actions.remove(file.path).catch(actions.report);
     this.clear();
   }
 }
+export function refill(draft: Draft, text: string | undefined, actions: UIActions) {
+  if (!text) return actions.report(new Error("没有可编辑的文字。"));
+  if (draft.text || draft.pending || draft.attachments.length || draft.quotes.length)
+    return actions.report(new Error("请先处理输入框中的草稿。"));
+  draft.focusQuote = true;
+  draft.load(text);
+}
+
 export function useObservable(value: Pick<Observable, "subscribe">): void {
   const [, tick] = useState(0);
   useEffect(() => {
@@ -73,6 +169,7 @@ const paths = {
   up: "m18 15-6-6-6 6",
   down: "m6 9 6 6 6-6",
   back: "m14 6-6 6 6 6",
+  pencil: "M4 16L16 4l4 4L8 20H4zM14 6l4 4",
   quote: "M3 5h7v8l-4 6H3l3-6H3zM14 5h7v8l-4 6h-3l3-6h-3z",
   copy: "M9 9h12v12H9zM15 6V3H3v12h3",
   check: "m5 12 4 4L19 6",

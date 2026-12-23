@@ -206,7 +206,11 @@ export class InlineAgent extends Observable {
       session.range = composeRange(range);
       delete session.anchor;
       session.approximate = false;
+      this.publish();
+      return;
     }
+    // Compose keystrokes stay in the session; the textarea already owns the text.
+    if (session.phase === "compose") return;
     this.publish();
   }
 

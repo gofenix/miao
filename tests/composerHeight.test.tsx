@@ -15,11 +15,11 @@ it.each([true, false])("skips placeholder measurements and honors preserveHeight
   const host = document.createElement("div");
   const submit = vi.fn();
   const actions = { attach: vi.fn(), remove: vi.fn(), preview: vi.fn(), report: vi.fn() };
-  const measure = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockReturnValue(111);
+  const measure = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(111);
   try {
     act(() => render(<Composer draft={draft} runtime={runtime} submit={submit} actions={actions}
       preserveHeightOnSubmit={preserve} placeholder="回复评论…" />, host));
-    const area = host.querySelector("textarea")!;
+    const area = host.querySelector<HTMLElement>(".miao-composer-input")!;
     const imageButton = host.querySelector(".miao-add-image[aria-label='添加图片']");
     expect(imageButton?.getAttribute("title")).toBe("添加图片");
     expect(imageButton?.textContent).toBe("");
@@ -27,7 +27,9 @@ it.each([true, false])("skips placeholder measurements and honors preserveHeight
     expect(area.style.height).toBe("0px");
     expect(measure).not.toHaveBeenCalled();
     const input = (text: string) => act(() => {
-      area.value = text;
+      area.replaceChildren();
+      if (text) area.append(document.createTextNode(text));
+      else area.append(document.createElement("br"));
       area.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste" }));
     });
     measure.mockReturnValue(69);
@@ -50,7 +52,7 @@ it.each([true, false])("skips placeholder measurements and honors preserveHeight
 
 it.each([
   ["agy", true], ["agy", false], ["opencode", true], ["opencode", false]
-] as const)("queues instead of steering %s in comment=%s", async (agent, comment) => {
+] as const)("handles unsupported steering for %s in comment=%s", async (agent, comment) => {
   const draft = new Draft("继续");
   const runtime = new RuntimeSelection({ [agent]: async () => ({ models: [], defaultEfforts: [] }) },
     { agent, model: "", thinking: "" }, vi.fn());
@@ -61,14 +63,16 @@ it.each([
     comment={comment ? { toAgent: true, set: vi.fn() } : undefined}
     placeholder="继续" allowQueue stop={vi.fn()} steer={{ runtime: runtime.value, send: steer }} />, host));
   try {
-    const controls = host.querySelectorAll(".miao-follow-actions button");
-    expect(controls).toHaveLength(1);
-    expect(controls[0]?.textContent).toContain("排队");
+    expect(host.querySelector(".miao-follow-actions")).toBeNull();
+    expect(host.querySelector('[aria-label="排队发送"]')).toBeTruthy();
+    expect(host.querySelector('[aria-label="停止生成"]')).toBeTruthy();
     await act(async () => {
-      host.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      host.querySelector(".miao-composer-input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
     });
     expect(steer).not.toHaveBeenCalled();
-    expect(submit).toHaveBeenCalledWith("继续", []);
+    expect(submit).not.toHaveBeenCalled();
+    expect(draft.text).toBe("继续");
+    expect(actions.report).toHaveBeenCalledOnce();
   } finally { act(() => render(null, host)); }
 });
 
@@ -80,19 +84,22 @@ it.each([
   const active = { agent: "pi" as const, model: "a", thinking: "low" };
   const runtime = new RuntimeSelection({ pi: async () => ({ models: [], defaultEfforts: [] }) }, active, vi.fn());
   const host = document.createElement("div");
+  document.body.append(host);
   const submit = vi.fn(), send = vi.fn();
   const actions = { attach: vi.fn(), remove: vi.fn(), report: vi.fn() };
   act(() => render(<Composer draft={new Draft("@Pi 再看一眼")} runtime={runtime} submit={submit} actions={actions}
     placeholder="继续" allowQueue stop={vi.fn()} steer={{ runtime: active, send }} />, host));
   try {
     act(() => runtime.select({ model, thinking }));
-    expect(host.querySelector<HTMLButtonElement>(".miao-follow-actions button")?.disabled).toBe(!immediate);
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="发送方式"]')!.click());
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="补充"]')?.disabled).toBe(!immediate);
     await act(async () => {
-      host.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+      host.querySelector(".miao-composer-input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
     });
     expect(send).toHaveBeenCalledTimes(immediate ? 1 : 0);
-    expect(submit).toHaveBeenCalledTimes(immediate ? 0 : 1);
-  } finally { act(() => render(null, host)); }
+    expect(submit).not.toHaveBeenCalled();
+    expect(actions.report).toHaveBeenCalledTimes(immediate ? 0 : 1);
+  } finally { act(() => render(null, host)); host.remove(); }
 });
 
 it.each([true, false])("re-enables comment delivery with the thread selector, ignoring a one-shot agent (personal=%s)", async personal => {
@@ -104,7 +111,8 @@ it.each([true, false])("re-enables comment delivery with the thread selector, ig
     get: async () => ({ id: "n", threads: [thread] }), save: vi.fn(), rename: vi.fn(), delete: vi.fn()
   }, { read: vi.fn(), update: vi.fn(), readTitle: vi.fn(), renameTitle: vi.fn() }, vi.fn(), vi.fn(), vi.fn());
   await comments.open("n.md");
-  const runtime = new RuntimeSelection({ pi: vi.fn(), claude: vi.fn(), codex: vi.fn(), opencode: vi.fn() },
+  const catalog = async () => ({ models: [], defaultEfforts: [] });
+  const runtime = new RuntimeSelection({ pi: catalog, claude: catalog, codex: catalog, opencode: catalog },
     { agent: "pi", model: "", thinking: "" }, vi.fn());
   const draft = new Draft();
   const host = document.createElement("div");
@@ -113,20 +121,22 @@ it.each([true, false])("re-enables comment delivery with the thread selector, ig
     draftFor: () => draft, actions: { attach: vi.fn(), remove: vi.fn(), report: vi.fn() } };
   act(() => render(<CommentCard ui={ui} thread={thread} source="" />, host));
   try {
-    const toggle = host.querySelector<HTMLInputElement>(".miao-comment-target input")!;
-    if (!personal) act(() => toggle.click());
-    expect(toggle.checked).toBe(false);
-    expect(toggle.closest("label")?.textContent).toContain("仅保存评论");
+    const trigger = () => host.querySelector<HTMLButtonElement>(".miao-runtime-selector button")!;
+    expect(host.querySelector(".miao-comment-target")).toBeNull();
+    if (!personal) {
+      act(() => trigger().click());
+      act(() => document.querySelector<HTMLButtonElement>('[aria-label="仅保存评论"]')!.click());
+    }
+    expect(trigger().textContent).toContain("仅保存评论");
     act(() => draft.set("@Claude 你好"));
     expect(host.querySelector(".miao-recipient")?.textContent).toBe("本条发送给 Claude");
     act(() => draft.set("@opencode 你好"));
     expect(host.querySelector(".miao-recipient")?.textContent).toBe("本条发送给 OpenCode");
-    expect(host.querySelector(".miao-comment-target")).toBeNull();
     act(() => draft.set(""));
-    const restored = host.querySelector<HTMLInputElement>(".miao-comment-target input")!;
-    expect(restored.checked).toBe(false);
-    act(() => restored.click());
-    expect(host.querySelector(".miao-runtime-selector button")?.getAttribute("title"))
-      .toBe(personal ? "发送给 Pi · CLI 默认" : "发送给 Codex · custom · High");
+    expect(trigger().textContent).toContain("仅保存评论");
+    act(() => trigger().click());
+    act(() => document.querySelector<HTMLButtonElement>(personal ? '[aria-label="Pi"]' : '[aria-label="Codex"]')!.click());
+    expect(trigger().getAttribute("title"))
+      .toBe(personal ? "Pi · CLI 默认" : "Codex · custom · High");
   } finally { act(() => render(null, host)); host.remove(); comments.dispose(); }
 });

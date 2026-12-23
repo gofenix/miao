@@ -178,14 +178,18 @@ it("remembers local model choices across widget redraws without sharing them acr
   expect(root.value).toEqual(redraw.value);
 });
 
-it.each(["", "relay/long-model"])("keeps comment recipients short and full model details accessible (%s)", model => {
+it.each(["", "relay/long-model"])("keeps comment selectors aligned with chat and full model details accessible (%s)", model => {
   const runtime = new RuntimeSelection({ pi: async () => bigCatalog }, { agent: "pi", model, thinking: "high" }, vi.fn());
   const host = document.createElement("div");
-  act(() => render(<RuntimeSelector runtime={runtime} comment />, host));
+  document.body.append(host);
+  act(() => render(<RuntimeSelector runtime={runtime} onPersonal={() => {}} />, host));
   const button = host.querySelector("button")!;
-  expect(button.textContent).toBe("发送给 Pi");
-  expect(button.title).toBe("发送给 Pi · " + (model || "CLI 默认") + " · High");
-  expect(button.getAttribute("aria-label")).toBe(button.title);
+  expect(button.querySelector(".miao-agent-icon, svg")).toBeTruthy();
+  expect(button.textContent).toMatch(model ? /Kuka-T|long-model|relay/ : /Pi/);
+  expect(button.title).toBe("Pi · " + (model || "CLI 默认") + " · High");
+  expect(button.getAttribute("aria-label")).toBe("Agent 与模型 · " + button.title);
+  act(() => button.click());
+  expect(document.querySelector('[aria-label="仅保存评论"]')).toBeTruthy();
   act(() => render(null, host));
 });
 

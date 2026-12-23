@@ -7,6 +7,7 @@ import type { FileChange, FileUndo, LiveChatSegment, Message, ToolStep } from ".
 import { AGENT_LABELS } from "../runtime/runtimeSelection";
 import { AgentIcon } from "./agentIcon";
 import { Icon, type UIActions } from "./shared";
+import { revealQuoteSource, splitSent } from "./quoteDraft";
 import { verifiedEdit } from "../core/vaultUndo";
 import { editLocations } from "../core/editLocations";
 
@@ -66,18 +67,32 @@ function PreviewMarkdown({ text, source, open }: { text: string; source: string;
     });
   })}</div>;
 }
-const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source }: { text: string; actions: UIActions; source: string }) {
+// Reconcile completed paragraphs independently. Leave large or fenced tails literal
+// until Obsidian can render the complete Markdown once.
+const LiveParagraph = memo(PreviewMarkdown);
+const LiveText = memo(function LiveText({ text, source, actions }: { text: string; source: string; actions: UIActions }) {
+  if (text.length > 16384 || text.includes("```")) return <div class="miao-prose">{text}</div>;
+  return <>{text.split(/\n\n+/).map((part, i) => part &&
+    <LiveParagraph key={i} text={part} source={source} open={actions.openLink} />)}</>;
+});
+const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source, live = false }: { text: string; actions: UIActions; source: string; live?: boolean }) {
+  const [preview, setPreview] = useState(live);
   const ref = useRef<HTMLDivElement>(null);
   const markdown = actions.markdown;
   useEffect(() => {
     const host = ref.current;
-    if (!host || !markdown) return;
+    if (!host || !markdown || live) return;
     const segment = host.ownerDocument.createElement("div");
     host.appendChild(segment);
-    const dispose = markdown(text, segment, source);
+    const dispose = markdown(text, segment, source, () => setPreview(false));
     return () => { dispose(); segment.remove(); };
-  }, [markdown, text, source]);
-  return markdown ? <div class="miao-markdown markdown-rendered" ref={ref} /> : <PreviewMarkdown text={text} source={source} open={actions.openLink} />;
+  }, [markdown, text, source, live]);
+  // Keep the live layout until the asynchronous Obsidian renderer is ready.
+  return <>
+    {(live || (preview && markdown)) && <LiveText text={text} source={source} actions={actions} />}
+    {!live && (markdown ? <div hidden={preview} class="miao-markdown markdown-rendered" ref={ref} />
+      : <PreviewMarkdown text={text} source={source} open={actions.openLink} />)}
+  </>;
 });
 function shortDuration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -138,7 +153,7 @@ function ToolRow({ step, finished }: { step: ToolStep; finished: boolean }) {
         {pending && !finished ? <i class="miao-pulse" /> : <Icon name={step.failed || pending ? "close" : "check"} size={13} />}
       </span>
       <span class="miao-step-name">{step.name}</span>
-      <span class="miao-step-input">{step.input.length > 180 ? step.input.slice(0, 180) + "…" : step.input}</span>
+      <span class="miao-step-input">{step.target || (step.input.length > 180 ? step.input.slice(0, 180) + "…" : step.input)}</span>
       {step.durationMs != null && <small>{(step.durationMs / 1000).toFixed(1)}s</small>}
       <Icon name="chevron" size={12} />
     </summary>
@@ -163,14 +178,22 @@ const TraceGroup = memo(function TraceGroup({ segment, finished }: { segment: Ex
     </div>}
   </details>;
 });
-function UserText({ text }: { text: string }) {
-  // Only display leading Markdown quotes. Keep the rest of the user's input literal.
-  const prefix = /^(?:> [^\n]*(?:\n> [^\n]*)*(?:\n\n|$))+/.exec(text)?.[0];
-  if (!prefix) return <div class="miao-prose">{text}</div>;
+function UserText({ text, actions }: { text: string; actions: UIActions }) {
+  const jump = (el: HTMLElement, excerpt: string) => {
+    if (!el.ownerDocument.getSelection()?.isCollapsed) return;
+    if (!revealQuoteSource(el.ownerDocument, undefined, excerpt, el))
+      actions.report(new Error("无法唯一确定原文，已保留引用内容。"));
+  };
+  const blocks = splitSent(text);
+  if (!blocks.some(block => block.type === "quote")) return <div class="miao-prose">{text}</div>;
   return <div class="miao-prose">
-    {prefix.replace(/\n\n$/, "").split("\n\n").map((part, i) =>
-      <blockquote class="miao-sent-quote" key={i}>{part.replace(/^> /gm, "")}</blockquote>)}
-    {text.slice(prefix.length)}
+    {blocks.map((block, i) => block.type === "quote"
+      ? <blockquote class="miao-sent-quote" key={i} tabIndex={0} role="button" title="定位原文"
+          onClick={e => jump(e.currentTarget, block.text)}
+          onKeyDown={e => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); jump(e.currentTarget, block.text); }
+          }}>{block.text}</blockquote>
+      : block.text)}
   </div>;
 }
 // Manual disclosure changes the transcript height. Let layout settle before resuming auto-follow.
@@ -209,8 +232,8 @@ export function processLength(segments: LiveChatSegment[]): number {
   return 0;
 }
 
-export const WorkProcess = memo(function WorkProcess({ segments, count, finished, actions, source, children }: {
-  segments: LiveChatSegment[]; count: number; finished: boolean; actions: UIActions; source: string; children: ComponentChildren;
+export const WorkProcess = memo(function WorkProcess({ segments, count, finished, actions, source, children, showLiveText }: {
+  showLiveText?: boolean; segments: LiveChatSegment[]; count: number; finished: boolean; actions: UIActions; source: string; children: ComponentChildren;
 }) {
   const [expanded, setExpanded] = useState(false);
   return <div class="miao-work">
@@ -219,6 +242,7 @@ export const WorkProcess = memo(function WorkProcess({ segments, count, finished
       {children}<Icon name="chevron" size={14} />
     </button>
     {expanded && <div class="miao-work-content">{segments.slice(0, count).map((segment, index) => {
+      if (!finished && showLiveText && segment.type === "text") return null;
       if (segment.type === "tools") return <TraceGroup key={index} segment={segment} finished={finished} />;
       if (segment.type === "text") return <div key={index} class="miao-reply-segment">
         <MarkdownBlock text={segment.text} actions={actions} source={source} />
@@ -298,7 +322,14 @@ const ChangeList = memo(function ChangeList({ changes, reversible, openFile, und
   </div>;
 });
 
-export function ReplyBody({ message, source, actions, streaming = false, openFile, undo, undoDisabled, header, tools }: {
+export function answerText(message: Message): string {
+  const segments = message.segments;
+  if (message.role !== "assistant" || !segments?.length) return message.text;
+  return segments.slice(processLength(segments)).map(s => s.type === "text" ? s.text : "").join("");
+}
+
+export function ReplyBody({ chatRow, chatActions, message, source, actions, streaming = false, openFile, undo, undoDisabled, header, tools }: {
+  chatRow?: boolean; chatActions?: { quote: (text: string) => void; retry: () => void };
   header?: boolean; tools?: ComponentChildren;
   message: Message; source: string; actions: UIActions; streaming?: boolean; openFile?: OpenFile; undo?: () => void; undoDisabled?: boolean;
 }) {
@@ -306,18 +337,25 @@ export function ReplyBody({ message, source, actions, streaming = false, openFil
   const reversible = message.fileUndo?.filter(verifiedEdit) ?? [];
   // A missing status also occurs on legacy transcripts. Only the active tail is mutable.
   const live = streaming && message.role === "assistant" && !message.status;
-  const body = (text: string, tail = true) => {
-    if (message.role === "user") return <UserText text={text} />;
-    if (live && tail) return <div class="miao-prose">{text}</div>;
-    return <MarkdownBlock text={text} source={message.sourcePath ?? source} actions={actions} />;
+  const body = (text: string) => {
+    if (message.role === "user") return <UserText text={text} actions={actions} />;
+    if (live && !chatRow) return <div class="miao-prose">{text}</div>;
+    return <MarkdownBlock live={live} text={text} source={message.sourcePath ?? source} actions={actions} />;
   };
   const count = message.role === "assistant" ? processLength(segments) : 0;
-  const status = live ? <><i class="miao-pulse" />{message[waitingForResponse] ? "仍在等待响应" : message.retrying ? "重试中" : segments.length || message.text ? "处理中" : "等待"}<Elapsed at={message.at} compact={header} /></> :
+  const answer = !chatRow ? message.text : live ? "" : answerText(message);
+  const latest = segments.at(-1);
+  const step = latest?.type === "tools" ? latest.steps.at(-1) : undefined;
+  const progress = step && step.output === undefined && !step.failed
+    ? step.name + (step.target ? " · " + step.target.split("/").pop() : "")
+    : latest?.type === "thinking" ? "思考中" : latest?.type === "text" ? "生成中" : "处理中";
+  const calls = chatRow && !live ? segments.reduce((n, segment) => n + (segment.type === "tools" ? segment.steps.length : 0), 0) : 0;
+  const status = live ? <><i class="miao-pulse" />{message[waitingForResponse] ? "仍在等待响应" : message.retrying ? "重试中" : segments.length || message.text ? !chatRow ? "处理中" : <span class="miao-progress-name" title={progress}>{progress}</span> : "等待"}<Elapsed at={message.at} compact={header} /></> :
     message.status === "stopped" ? "已停止" : message.status === "error" ? "运行失败" :
     message.durationMs != null ? (header && message.durationMs >= 3600000 ? shortDuration(message.durationMs)
       : "用时 " + (header ? shortDuration : elapsedText)(message.durationMs)) : count ? "工作过程" : null;
-  const activity = count ? <WorkProcess segments={segments} count={count} actions={actions} source={message.sourcePath ?? source}
-      finished={!live}>{status}</WorkProcess> :
+  const activity = count ? <WorkProcess showLiveText={chatRow} segments={segments} count={count} actions={actions} source={message.sourcePath ?? source}
+      finished={!live}>{status}{calls > 0 && <span class="miao-progress-name"> · {calls} 次工具调用</span>}</WorkProcess> :
       message.role === "assistant" && status && <div class="miao-run-status" title={!live ? "本次未记录可展开的工作过程" : undefined}>{status}</div>;
   return <>
     {header ? <div class="miao-message-label" data-status={live ? "running" : message.status}>
@@ -325,12 +363,18 @@ export function ReplyBody({ message, source, actions, streaming = false, openFil
       <MessageTime at={message.at} />
       {message.editedAt != null && <time class="miao-comment-edited" title={new Date(message.editedAt).toLocaleString()}>已编辑</time>}
       {activity}
-      <span class="miao-message-actions"><CopyMessage text={message.text} actions={actions} />{tools}</span>
+      <span class="miao-message-actions">{!chatActions && <CopyMessage text={answer} actions={actions} />}{tools}</span>
     </div> : activity}
-    {segments.length ? segments.slice(count).map((segment, index) => segment.type === "text" &&
-      <div class="miao-reply-segment" key={index + count}>{body(segment.text, index + count === segments.length - 1)}</div>
+    {segments.length ? segments.slice(live && chatRow ? 0 : count).map((segment, index) => segment.type === "text" &&
+      <div class="miao-reply-segment" key={index + (live && chatRow ? 0 : count)}>{body(segment.text)}</div>
     ) : message.text ? body(message.text) : null}
     {!!message.attachments?.length && <div class="miao-files">{message.attachments.map(file => <span key={file.path}><Icon name="clip" size={13} />{file.name}</span>)}</div>}
+    {chatActions && <div class="miao-answer-tools">
+      {answer && <><CopyMessage text={answer} actions={actions} />
+        <button type="button" class="miao-icon-button" title="引用回答" aria-label="引用回答" onClick={() => chatActions.quote(answer)}><Icon name="quote" size={14} /></button></>}
+      {(message.status === "error" || message.status === "stopped") &&
+        <button type="button" class="miao-text-button" onClick={chatActions.retry}>重新编辑问题</button>}
+    </div>}
     {message.error && <div class="miao-error" role="status">{message.error}</div>}
     {!!message.changes?.length && <ChangeList changes={message.changes} reversible={reversible}
       openFile={openFile} undo={undo} undoDisabled={undoDisabled} />}

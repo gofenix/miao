@@ -10,8 +10,8 @@ import { AgentIcon } from "./agentIcon";
 import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
-import { commentWhen, ReplyBody, followBottom, trackScroll, preserveReadingPosition } from "./reply";
-import { Draft, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
+import { answerText, commentWhen, ReplyBody, followBottom, trackScroll, preserveReadingPosition } from "./reply";
+import { Draft, refill, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
 
 export type CommentUI = { comments: Comments; actions: UIActions; runtime: RuntimeSelection;
   sendToAgent: boolean; remove: (id: string) => Promise<void>;
@@ -122,9 +122,11 @@ function QuoteThread({ ui, id, draft }: { ui: CommentUI; id?: string; draft: Dra
       {!threads.length && <div class="miao-menu-empty">此笔记暂无其他评论</div>}
       {threads.map(t => <MenuItem key={t.id} text={anchorHeading(t.anchor).slice(0, 40)}
         hint={t.messages[0]?.text.slice(0, 40)} onClick={() => {
-          const text = t.messages.filter(m => m.text).map(m =>
-            (m.role === "user" ? "我" : AGENT_LABELS[m.agent ?? "pi"]) + "：" + m.text).join("\n");
-          draft.quote(anchorHeading(t.anchor) + "\n" + text);
+          const text = t.messages.map(m => {
+            const body = answerText(m);
+            return body && (m.role === "user" ? "我" : AGENT_LABELS[m.agent ?? "pi"]) + "：" + body;
+          }).filter(Boolean).join("\n");
+          draft.quote(anchorHeading(t.anchor) + "\n" + text, { messageId: t.messages[0]?.id ?? t.id, threadId: t.id, excerpt: anchorHeading(t.anchor) });
           setOpen(false);
         }} />)}
     </Popover>}
@@ -167,11 +169,18 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       <div style={{ color: "var(--text-muted)", fontSize: "12px", lineHeight: 1.5, marginBottom: "4px" }}>
         正文有冲突，队列已暂停。点 ↑ 单独发送。
       </div>}
-    <Composer draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
+    <Composer recall={thread ? () => {
+      for (let i = thread.messages.length - 1; i >= 0; i--) {
+        const last = thread.messages[i]!;
+        if (last.role !== "user") continue;
+        if (last.text) refill(draft, last.text, ui.actions);
+        break;
+      }
+    } : undefined} draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
       target.enabled = value;
       refresh(n => n + 1);
     } }} leading={<QuoteThread ui={ui} id={id} draft={draft} />}
-      placeholder={busy ? "补充说明，或按回车加入队列…" : id ? "回复评论…" : "写下评论…"} autofocus={autofocus} disabled={!comments.ready}
+      placeholder={busy ? "继续回复…" : id ? "回复评论…" : "写下评论…"} autofocus={autofocus} disabled={!comments.ready}
       queue={id && queue?.length ? {
         items: queue, action: key => comments.queuedAction(id, key), promote: key => comments.promoteQueued(id, key),
         edit: (key, text) => comments.editQueued(id, key, text), remove: key => comments.cancelQueued(id, key),
@@ -277,7 +286,11 @@ const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, sourc
         <button type="button" class="miao-text-button" onClick={save}>保存</button>
         <button type="button" class="miao-text-button" onClick={() => { setEditing(false); setText(item.text); }}>取消</button>
       </div>
-    </div> : <ReplyBody header message={item} streaming={streaming} actions={actions} source={path ?? ""}
+    </div> : <ReplyBody header chatRow chatActions={item.role === "assistant" && !streaming && !resolved ? {
+      quote: value => uiRef.current.draftFor(thread.id).quote(value, { messageId: item.id, threadId: thread.id, excerpt: value }),
+      retry: () => refill(uiRef.current.draftFor(thread.id),
+        thread.messages.find(m => m.role === "user" && m.replyId === item.id)?.text, actions)
+    } : undefined} message={item} streaming={streaming} actions={actions} source={path ?? ""}
       tools={!resolved && <MessageTools item={item} busy={busy} toggle={toggle} remove={remove}
         edit={() => { setText(item.text); setEditing(true); }} />} />}
     {item.editRecord && <EditCard edit={item.editRecord} busy={busy} incomplete={item.status === "error" || item.status === "stopped"}
@@ -336,6 +349,7 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
   const messages = useRef<HTMLDivElement>(null);
   const [large, setLarge] = useState(false);
   const nearBottom = useRef(true);
+  const [away, setAway] = useState(false);
   const toggleSize = () => { focusReply.current = true; setLarge(value => !value); };
   useLayoutEffect(() => {
     if (!selected) setLarge(false);
@@ -344,12 +358,16 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
   useLayoutEffect(() => { focusReply.current = false; });
   useLayoutEffect(() => {
     const el = messages.current;
-    if (compact && selected && el) { nearBottom.current = true; followBottom(el, nearBottom); }
+    if (compact && selected && el) { setAway(false); nearBottom.current = true; followBottom(el, nearBottom); }
   }, [compact, selected, large]);
   useLayoutEffect(() => {
     const el = messages.current;
     if (!compact || !el) return;
-    const scrollEnd = () => { followBottom(el, nearBottom); };
+    const scrollEnd = () => {
+      if (!nearBottom.current && el.scrollHeight <= el.clientHeight) nearBottom.current = true;
+      followBottom(el, nearBottom);
+      setAway(!nearBottom.current);
+    };
     scrollEnd();
     const observer = new ResizeObserver(scrollEnd);
     observer.observe(el);
@@ -358,10 +376,14 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
   }, [compact, selected, large, visible.length, visible.at(-1)?.id]);
   const select = () => { if (!selected) onActivate?.(); comments.select(selected ? undefined : thread.id); };
   const open = () => { focusReply.current = true; onActivate?.(); comments.select(thread.id); };
-  const selectionQuote = useQuote(text => {
+  const selectionQuote = useQuote((text, source) => {
     if (resolved) return ui.quoteChat(text);
     if (compact && !selected) open();
-    ui.draftFor(thread.id).quote(text);
+    ui.draftFor(thread.id).quote(text, source);
+  }, (text, source) => {
+    if (resolved) return ui.quoteChat(text);
+    if (compact && !selected) open();
+    ui.draftFor(thread.id).quote(text, source, true);
   });
   const remove = () => {
     if (globalThis.confirm("确定要永久删除这条评论及其记录吗？此操作无法撤销。")) void ui.remove(thread.id).catch(actions.report);
@@ -411,6 +433,11 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
         <button type="button" class="miao-text-button" onClick={remove}>永久删除</button>
       </> : <>
         <button type="button" class="miao-comment-title" onClick={select} title={quote} aria-pressed={selected}>{heading}</button>
+        {compact && away && <button type="button" class="miao-text-button miao-comment-jump" onClick={() => {
+          nearBottom.current = true;
+          setAway(false);
+          if (messages.current) followBottom(messages.current, nearBottom);
+        }}>↓ 回到最新</button>}
         {selected && <IconButton icon={large ? "close" : "expand"} label={large ? "退出放大视图" : "放大查看"} onClick={toggleSize} />}
         {selected && !large && navigation && <>
           <IconButton icon="up" label="上一条评论" disabled={!navigation.previous} onClick={() => navigation.previous && navigation.jump(navigation.previous)} />
@@ -424,6 +451,7 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
       onMouseUp={selectionQuote.onMouseUp} onKeyUp={selectionQuote.onKeyUp} onScroll={compact ? event => {
       const el = event.currentTarget;
       trackScroll(el, nearBottom, 48);
+      setAway(!nearBottom.current);
     } : undefined}>
       {selectionQuote.popup}
       {thread.messages.map(item => {
@@ -451,7 +479,8 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
   a.status === b.status && a.ui.comments === b.ui.comments);
 export function DraftCard({ ui }: { ui: CommentUI }) {
   const draft = ui.comments.draft;
-  const quote = useQuote(text => { if (draft) ui.draftFor(draft.key).quote(text); });
+  const quote = useQuote((text, source) => { if (draft) ui.draftFor(draft.key).quote(text, source); },
+    (text, source) => { if (draft) ui.draftFor(draft.key).quote(text, source, true); });
   if (!draft) return null;
   const label = draft.anchor.target === "document" ? "评论整篇笔记" : draft.anchor.target === "title" ? "标题：" + draft.anchor.quote : draft.anchor.quote;
   return <article class="miao-comment-card is-selected" data-miao-draft onKeyDown={event => {

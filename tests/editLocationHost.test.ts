@@ -89,3 +89,45 @@ it("retains the comment receipt through follow-up and failed undo, then retires 
     expect(receipt()).toBeUndefined();
   } finally { host.applied.dispose(); }
 });
+
+it("keeps background comments attached to the originating discussion and never selects the other note", async () => {
+  const Plugin = await loadPlugin(), host = new Plugin();
+  const reply = { id: "m", editRecord: { status: "applied", base: "old", appliedText: "new" } };
+  const thread = { id: "t", messages: [reply] };
+  host.comments = { path: "b.md", threads: [], selectInRail: vi.fn() };
+  host.announceOffscreenDone = vi.fn();
+  host.report = vi.fn();
+  host.revealComment = vi.fn();
+  host.commentView = vi.fn();
+  try {
+    host.showCommentEdit("t", "m", "a.md", thread, reply);
+    const receipt = host.applied.get("comment:t:m");
+    expect(receipt.notePath).toBe("a.md");
+    expect(host.announceOffscreenDone).not.toHaveBeenCalled();
+    receipt.actions.continueAdjust();
+    expect(host.comments.selectInRail).not.toHaveBeenCalled();
+    Object.assign(host.comments, { path: "a.md", threads: [thread] });
+    receipt.actions.continueAdjust();
+    expect(host.comments.selectInRail).toHaveBeenCalledWith("t");
+  } finally { host.applied.dispose(); }
+});
+
+it("links chat edits to the originating session and never undoes other files via a paragraph", async () => {
+  const Plugin = await loadPlugin(), host = new Plugin();
+  host.chat = { undoFiles: vi.fn(), select: vi.fn() };
+  const reply = { id: "r", agent: "pi", fileUndo: [{ path: "a.md", before: "old", after: "new", reverted: false }] };
+  try {
+    host.showChatEdits("c", reply);
+    const [entry] = host.applied.list("a.md");
+    expect(entry.source).toBe("chat");
+    await entry.actions.undo();
+    expect(host.chat.undoFiles).toHaveBeenCalledWith("r", "c");
+    expect(host.chat.select).not.toHaveBeenCalled();
+    reply.fileUndo[0]!.reverted = true;
+    host.showChatEdits("c", reply);
+    expect(host.applied.list()).toHaveLength(0);
+    const edit = { path: "a.md", before: "old", after: "new" };
+    host.showChatEdits("c", { ...reply, id: "multi", fileUndo: [edit, { ...edit, path: "b.md" }] });
+    expect(host.applied.list().map((item: any) => item.actions.undo)).toEqual([undefined, undefined]);
+  } finally { host.applied.dispose(); }
+});

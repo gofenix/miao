@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { agentLocationJson, type AgentLocation } from "../core/agentLocation";
 import type { Message } from "../core/types";
+import { serveCurrentNote } from "./currentNote";
+import { serveTurnActions, type CommentAction } from "./turnActions";
 import { resolveNodeCommand } from "./nodeBinary";
 
 export type HistoryBinding = {
@@ -157,7 +159,9 @@ function conversationJson(messages: readonly Message[]): string {
 /** Snapshot only this conversation's earlier dialogue for one CLI invocation. */
 export async function bindConversation(
   request: { mcpConfigFile?: string; env?: NodeJS.ProcessEnv; piExtension?: string },
-  messages: readonly Message[], historyTool: string, piExtension: string
+  messages: readonly Message[], historyTool: string, piExtension: string,
+  readLatest?: () => Promise<string>,
+  act?: (action: CommentAction) => Promise<unknown>
 ) {
   const config = request.mcpConfigFile
     ? JSON.parse(await readFile(request.mcpConfigFile, "utf8"))
@@ -166,10 +170,30 @@ export async function bindConversation(
     command: await resolveNodeCommand({ ...process.env, ...request.env }), args: [historyTool, "mcp"]
   };
   const root = await mkdtemp(path.join(os.tmpdir(), "miao-conversation-"));
-  const dispose = () => rm(root, { recursive: true, force: true });
+  let stopReader: (() => void) | undefined;
+  let stopActions: (() => void) | undefined;
+  const dispose = () => {
+    stopReader?.();
+    stopReader = undefined;
+    stopActions?.();
+    stopActions = undefined;
+    return rm(root, { recursive: true, force: true });
+  };
   try {
     const conversation = path.join(root, "conversation.json");
     const mcpConfigFile = path.join(root, "mcp.json");
+    if (readLatest && request.mcpConfigFile) {
+      stopReader = await serveCurrentNote(conversation, readLatest).catch(error => {
+        console.warn("MiaoObsidian: live note reader unavailable", error);
+        return undefined;
+      });
+      if (stopReader && act) {
+        stopActions = await serveTurnActions(conversation, act).catch(error => {
+          console.warn("MiaoObsidian: comment action unavailable", error);
+          return undefined;
+        });
+      }
+    }
     server.args.push("--plugin", "--conversation", conversation);
     await writeFile(conversation, conversationJson(messages));
     await writeFile(mcpConfigFile, JSON.stringify(config));

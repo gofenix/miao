@@ -1,3 +1,4 @@
+import { MIAO_ICON } from "./ui/miao";
 import { ItemView, type WorkspaceLeaf } from "obsidian";
 import { render } from "preact";
 import { CommentsPanel, type CommentUI } from "./ui/comments";
@@ -12,8 +13,8 @@ export function unmount(host: HTMLElement): void { render(null, host); }
 export class VaultChatView extends ItemView {
   constructor(leaf: WorkspaceLeaf, private readonly props: () => ChatProps, private readonly closed: () => void) { super(leaf); }
   override getViewType(): string { return CHAT_VIEW; }
-  override getDisplayText(): string { return "Vault Agent"; }
-  override getIcon(): string { return "messages-square"; }
+  override getDisplayText(): string { return "Miao · Vault Agent"; }
+  override getIcon(): string { return MIAO_ICON; }
   override async onOpen(): Promise<void> { this.contentEl.classList.add("miao-docked-view"); this.refresh(); }
   override async onClose(): Promise<void> { unmount(this.contentEl); this.closed(); }
   refresh(): void { render(<ChatView {...this.props()} shape="docked" />, this.contentEl); }

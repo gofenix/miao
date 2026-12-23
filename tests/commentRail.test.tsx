@@ -132,6 +132,22 @@ describe("document comment rail", () => {
     expect(releaseDraft).toHaveBeenCalledExactlyOnceWith(draft.key);
   });
 
+  it("keeps a conflict in the rail when the original sentence was replaced", async () => {
+    const reply = message({ role: "assistant", text: "改稿", status: "done", editRecord: {
+      status: "conflict", base: "原文", proposed: "另一版", autoMerged: false, reverted: false,
+      addedLines: 1, removedLines: 1, diffLines: []
+    } });
+    const { comments } = historyFixture([thread("原文", undefined, { messages: [reply] })]);
+    await comments.open("note.md");
+    comments.select("原文");
+    comments.updateSource("我写的结尾");
+    expect(comments.selected).toBe("原文");
+    expect(comments.isHistorical(comments.threads[0]!)).toBe(false);
+    await comments.resolveEdit("原文", reply.id, "keep");
+    comments.updateSource("我写的结尾");
+    expect(comments.isHistorical(comments.threads[0]!)).toBe(true);
+  });
+
   it("archives missing text reversibly and keeps ambiguous, title and document anchors", async () => {
     const { comments, save } = historyFixture([thread("gone"), thread("open"), thread("done", 0),
       thread("doc", undefined, { anchor: documentAnchor() }),
@@ -257,6 +273,31 @@ describe("document comment rail", () => {
     expect(sparseScrolled!.props.scroll.packed).toBe(false);
   });
 
+  it("clears the header at document start without pinning the title on scroll", async () => {
+    const title = thread("title", undefined, { anchor: { ...thread("title").anchor, target: "title" } });
+    const { comments } = historyFixture([title]);
+    await comments.open("note.md");
+    const bridge: CommentBridge = {
+      ui: () => ({ comments } as CommentUI), wideThreshold: () => 860,
+      avoidChat: vi.fn(), bottomReserve: () => 0
+    };
+    const layer = { querySelectorAll: () => [] } as unknown as HTMLElement;
+    const topAt = (scroll: number, start = 32) => {
+      const anchor = start - scroll;
+      const [rail] = commentRail(layer, bridge, "", {
+        visible: anchor + 30 > 0 ? [{ id: title.id, selected: true, thread: title, anchor }] : [],
+        anchors: [{ id: title.id, top: anchor, bottom: anchor + 30 }], order: [title.id],
+        viewport: { top: 0, bottom: 600 }, documentScrollTop: scroll, expanded: true, hasDraft: false,
+        resolvedCount: 0, min: 4, max: 520, select: vi.fn(), jump: vi.fn()
+      });
+      return rail!.props.children[0].props.style.top;
+    };
+    expect(topAt(0)).toBe(0);
+    expect(topAt(12)).toBe(-12);
+    expect(topAt(80)).toBe(-80);
+    expect(topAt(100, 180)).toBe(34);
+  });
+
   it("lets a selected offscreen card leave with its anchor instead of sticking to the rail top", async () => {
     const { comments } = historyFixture([thread("william")]);
     await comments.open("note.md");
@@ -341,8 +382,8 @@ describe("document comment rail", () => {
       const scroll = find(".miao-rail-scroll");
       scroll.scrollTop = 52;
       click('[aria-label="编辑待发送消息"]');
-      const area = layer.querySelector("textarea")!;
-      act(() => { area.value = "unsaved edit"; area.dispatchEvent(new InputEvent("input")); });
+      const area = layer.querySelector<HTMLElement>(".miao-composer-input")!;
+      act(() => { area.replaceChildren(document.createTextNode("unsaved edit")); area.dispatchEvent(new InputEvent("input")); });
       click(current);
       expect(find(".miao-rail-index")).toBeTruthy();
       click(history);
@@ -364,8 +405,8 @@ describe("document comment rail", () => {
       expect(find(".miao-rail-scroll")).toBe(scroll);
       expect(scroll.scrollTop).toBe(52);
       expect(scroll.inert).toBe(false);
-      expect(layer.querySelector("textarea")).toBe(area);
-      expect(area.value).toBe("unsaved edit");
+      expect(layer.querySelector(".miao-composer-input")).toBe(area);
+      expect(area.textContent).toBe("unsaved edit");
       expect(draft.text).toBe("draft");
       expect(jump).not.toHaveBeenCalled();
       expect(bridge.avoidChat).not.toHaveBeenCalled();

@@ -8,6 +8,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs as parseOptions } from "node:util";
+import { readCurrentNote } from "../runtime/currentNote";
+import { callTurnAction, type CommentAction } from "../runtime/turnActions";
 import { createInterface } from "node:readline";
 import {
   NoteHistory, historyKey, showEntry, type HistoryFile
@@ -124,7 +126,7 @@ async function runCli(command: string, flags: Args): Promise<unknown> {
     const id = requireFlag(flags, "id");
     return stageRestore(new NoteHistory(fsStore(bound.root)), bound, id);
   }
-  throw new Error("未知命令：" + command + "（list|show|restore|conversation|mcp）");
+  throw new Error("未知命令：" + command + "（list|show|restore|conversation|comment|mcp）");
 }
 
 const TOOLS = [
@@ -249,13 +251,53 @@ async function conversationPage(file: string, args: Record<string, unknown>): Pr
   return JSON.stringify({ messages, nextOffset: null });
 }
 
+const readTool = {
+  name: "miao_note_read",
+  description: "Read the latest bound note, including unsaved editor changes. Read-only, separate from the staged draft. Offset in UTF-16 units.",
+  inputSchema: { type: "object", properties: { offset: { type: "integer", minimum: 0 } }, additionalProperties: false }
+};
+
+const commentTool = {
+  name: "miao_comment",
+  description: "Leave a signed comment on a paragraph of the bound note, or reply in an existing comment thread. Does not start another agent turn or change the note body.",
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: {
+      text: { type: "string" },
+      from: { type: "integer", minimum: 0 },
+      to: { type: "integer", minimum: 0 },
+      quote: { type: "string" },
+      threadId: { type: "string" }
+    },
+    required: ["text"]
+  }
+};
+
+function commentArgs(args: Record<string, unknown>): CommentAction {
+  const { text, from, to, quote, threadId } = args;
+  if (Object.keys(args).some(key => !["text", "from", "to", "quote", "threadId"].includes(key)) ||
+      typeof text !== "string" || !text.trim() || text.length > 4000 ||
+      (from !== undefined && (typeof from !== "number" || !Number.isSafeInteger(from) || from < 0)) ||
+      (to !== undefined && (typeof to !== "number" || !Number.isSafeInteger(to) || to < 0)) ||
+      (quote !== undefined && typeof quote !== "string") ||
+      (threadId !== undefined && (typeof threadId !== "string" || !threadId)))
+    throw new Error("评论参数无效。");
+  return {
+    text,
+    ...(from !== undefined ? { from } : {}),
+    ...(to !== undefined ? { to } : {}),
+    ...(quote !== undefined ? { quote } : {}),
+    ...(threadId !== undefined ? { threadId } : {})
+  };
+}
+
 async function runMcp(flags: Args): Promise<void> {
   const conversation = flags.conversation;
   const bound = flags.root || (!flags.plugin && !conversation) ? await resolveBound(flags) : undefined;
   const history = bound && new NoteHistory(fsStore(bound.root));
   // Plugin sessions keep a constant tool prefix across attachment changes.
   // Standalone invocations still advertise only the tools explicitly bound.
-  const tools = flags.plugin ? [...TOOLS, conversationTool]
+  const tools = flags.plugin ? [...TOOLS, conversationTool, readTool, commentTool]
     : [...(bound ? TOOLS : []), ...(conversation ? [conversationTool] : [])];
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const send = (message: unknown) => {
@@ -287,7 +329,16 @@ async function runMcp(flags: Args): Promise<void> {
         const name = String(params.name ?? "");
         const toolArgs = (params.arguments ?? {}) as Record<string, unknown>;
         let text: string;
-        if (name === conversationTool.name && conversation) text = await conversationPage(conversation, toolArgs);
+        if (flags.plugin && name === readTool.name) {
+          if (!conversation || !bound) throw new Error("当前对话未绑定笔记。");
+          const offset = toolArgs.offset ?? 0;
+          if (Object.keys(toolArgs).some(k => k !== "offset") || typeof offset !== "number" ||
+              !Number.isSafeInteger(offset) || offset < 0) throw new Error("无效的读取范围。");
+          text = JSON.stringify({ note: bound.note, ...await readCurrentNote(conversation, offset) });
+        } else if (flags.plugin && name === commentTool.name) {
+          if (!conversation || !bound) throw new Error("当前对话未绑定笔记。");
+          text = JSON.stringify(await callTurnAction(conversation, commentArgs(toolArgs)));
+        } else if (name === conversationTool.name && conversation) text = await conversationPage(conversation, toolArgs);
         else if (flags.plugin && name === conversationTool.name) text = JSON.stringify({ messages: [], nextOffset: null });
         else if (flags.plugin && !bound && TOOLS.some(tool => tool.name === name)) throw new Error("当前对话未绑定笔记。");
         else if (bound && history) text = JSON.stringify(await callTool(history, bound, name, toolArgs), null, 2);
@@ -321,6 +372,23 @@ async function main(): Promise<void> {
     process.stdout.write(await conversationPage(file, {
       query, offset: offset === undefined ? undefined : Number(offset), limit: limit === undefined ? undefined : Number(limit)
     }) + "\n");
+    return;
+  }
+  if (process.argv[2] === "comment") {
+    const file = process.env.MIAO_CONVERSATION;
+    if (!file) throw new Error("未绑定当前对话历史。");
+    const { values } = parseOptions({
+      args: process.argv.slice(3),
+      options: {
+        text: { type: "string" }, from: { type: "string" }, to: { type: "string" },
+        quote: { type: "string" }, threadId: { type: "string" }
+      }
+    });
+    process.stdout.write(JSON.stringify(await callTurnAction(file, commentArgs({
+      text: values.text, quote: values.quote, threadId: values.threadId,
+      from: values.from === undefined ? undefined : Number(values.from),
+      to: values.to === undefined ? undefined : Number(values.to)
+    }))) + "\n");
     return;
   }
   const { command, flags } = parseArgs(process.argv.slice(2));

@@ -149,3 +149,32 @@ describe("streaming replies", () => {
     act(() => render(null, host));
   });
 });
+
+it("retains streaming prose across tools and only quotes the final answer after rendering", () => {
+  const host = document.createElement("div");
+  let ready: (() => void) | undefined;
+  const markdown = vi.fn((text: string, el: HTMLElement, _: string, done?: () => void) => {
+    ready = done;
+    el.textContent = text;
+    return () => {};
+  });
+  const actions = { markdown, attach: vi.fn(), remove: vi.fn(), report: vi.fn() };
+  const quote = vi.fn();
+  const message: Message = { id: "reply", role: "assistant", at: 1, text: "先核对最终回答",
+    segments: [{ type: "text", text: "先核对" }, { type: "tools", steps: [{ name: "Read", id: "1", input: "a" }] },
+      { type: "text", text: "最终回答" }] };
+  const draw = () => act(() => render(<ReplyBody chatRow header message={message} actions={actions} source=""
+    streaming={!message.status} chatActions={message.status ? { quote, retry: vi.fn() } : undefined} />, host));
+  draw();
+  expect(host.textContent).toContain("先核对");
+  expect(markdown).not.toHaveBeenCalled();
+  message.status = "done";
+  draw();
+  expect(host.textContent).not.toContain("先核对");
+  expect(host.querySelector(".miao-reply-segment > .miao-markdown:not([hidden])")?.textContent).toBe("最终回答");
+  act(() => ready?.());
+  expect(host.querySelectorAll(".miao-reply-segment > .miao-markdown")).toHaveLength(1);
+  host.querySelector<HTMLButtonElement>('[aria-label="引用回答"]')!.click();
+  expect(quote).toHaveBeenCalledWith("最终回答");
+  act(() => render(null, host));
+});

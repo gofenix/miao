@@ -40,13 +40,13 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   close: () => void, menu?: SlashMenu, jump?: Action): Box {
   const doc = view.dom.ownerDocument;
   const scroll = view.scrollDOM.getBoundingClientRect();
-  const actions: Action[] = [{ label: entry.source === "comment" ? "查看修改" : "查看过程", run: entry.actions.viewProcess }];
+  const actions: Action[] = [{ label: entry.source === "chat" ? "查看对话" : entry.source === "comment" ? "查看修改" : "查看过程", run: entry.actions.viewProcess }];
   if (jump) actions.unshift(jump);
   if (entry.actions.undo) actions.push({ label: jump ? "撤销本轮" : "撤销", run: entry.actions.undo });
   actions.push({ label: "继续调整", run: entry.actions.continueAdjust });
   const bar = doc.createElement("div");
   bar.className = "miao-slash-toolbar miao-slash-applied-toolbar";
-  if (entry.source === "comment") bar.classList.add("miao-applied-tip");
+  if (entry.source !== "slash") bar.classList.add("miao-applied-tip");
   bar.setAttribute("role", "toolbar");
   bar.setAttribute("aria-label", entry.author + " 的修改");
   const author = doc.createElement("span");
@@ -135,7 +135,7 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
 
 export function slashReceipt(view: EditorView, entry: AppliedEdit, anchor?: HTMLElement,
   close?: () => void, menu?: SlashMenu, jump?: Action): { el: HTMLElement; safe?: Box } | undefined {
-  const boxes = entry.source === "comment" && anchor
+  const boxes = entry.source !== "slash" && anchor
     ? new Map([["comment", anchor.getBoundingClientRect()]]) : bounds(view, entry.id);
   if (!boxes.size) return;
   const doc = view.dom.ownerDocument;
@@ -156,7 +156,7 @@ export function slashReceipt(view: EditorView, entry: AppliedEdit, anchor?: HTML
     layer.append(frame);
   }
   view.dom.append(layer);
-  const box = anchor && boxes.get(entry.source === "comment" ? "comment" : anchor.dataset.miaoHunk!);
+  const box = anchor && boxes.get(entry.source !== "slash" ? "comment" : anchor.dataset.miaoHunk!);
   if (!anchor || !box || !close) return { el: layer };
   const bar = controls(view, host, layer, box, anchor, entry, close, menu, jump);
   return { el: layer, safe: {

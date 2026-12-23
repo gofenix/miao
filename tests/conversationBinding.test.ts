@@ -48,7 +48,7 @@ it("isolates simultaneous chats, rejects path overrides and removes both files",
   const [list, latest, prior, bad, wrong, forbidden] = ask(args, page({ limit: 1 }), page({ offset: 1 }),
     page({ path: two.env.MIAO_CONVERSATION }), page({ query: "another chat" }), { name: "miao_history_list" });
   expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual([
-    "miao_history_list", "miao_history_show", "miao_history_restore", "miao_history_location", tool
+    "miao_history_list", "miao_history_show", "miao_history_restore", "miao_history_location", tool, "miao_note_read", "miao_comment"
   ]);
   expect(JSON.parse(latest.result.content[0].text)).toMatchObject({
     messages: [{ text: "second", agent: "pi", status: "done", changes: [{ path: "n.md" }] }], nextOffset: 1
@@ -73,7 +73,7 @@ it("keeps note tools available and pages through long escaped messages without l
   cleanup.push(binding);
   const { args } = await server(binding.mcpConfigFile);
   const [list, location] = ask(args, { name: "miao_history_location" });
-  expect(list.result.tools).toHaveLength(5);
+  expect(list.result.tools).toHaveLength(7);
   expect(JSON.parse(location.result.content[0].text).note).toBe("n.md");
   expect((await server(note.mcpConfigFile)).args).not.toContain("--conversation");
   const found = ask(args, page({ query: "x🌲", limit: 1 }))[1].result.content[0].text;
@@ -198,7 +198,7 @@ it("keeps tool schemas stable across turns and passes Pi location explicitly wit
       else expect(location.error.message).toContain("未绑定笔记");
     }
   }
-  expect(ask([cli, "mcp", "--conversation", first.env.MIAO_CONVERSATION])[0].result.tools).toEqual([list.result.tools.at(-1)]);
+  expect(ask([cli, "mcp", "--conversation", first.env.MIAO_CONVERSATION])[0].result.tools).toEqual([list.result.tools.find((t: { name: string }) => t.name === tool)]);
 });
 
 it("refreshes mutable metadata, text and privacy even when message objects are reused", async () => {
@@ -218,4 +218,37 @@ it("refreshes mutable metadata, text and privacy even when message objects are r
   expect((await snapshot())[0].text).toBe(row.text);
   row.personal = true;
   expect(await snapshot()).toEqual([]);
+});
+
+it("reads only the current bound editor on demand, leaving the staged draft intact", async () => {
+  const { spawn } = await import("node:child_process");
+  const body = path.join(root, "draft.md");
+  await writeFile(body, "agent draft");
+  const note = await prepareHistoryBinding({ note: "a.md", files: { body }, tools: { history: cli }, historyRoot: root }, extension);
+  cleanup.push(note);
+  let live = "old";
+  const read = vi.fn(async () => live);
+  const binding = await bindConversation(note, [], cli, extension, read);
+  cleanup.push(binding);
+  const { args } = await server(binding.mcpConfigFile);
+  const call = (params = {}) => new Promise<any>((resolve, reject) => {
+    const child = spawn(process.execPath, args, { stdio: "pipe" });
+    let data = "";
+    child.stdout.on("data", chunk => data += chunk);
+    child.on("error", reject);
+    child.on("close", () => {
+      try { resolve(JSON.parse(data)); } catch (err) { reject(err); }
+    });
+    child.stdin.end(JSON.stringify({ id: 1, method: "tools/call", params: { name: "miao_note_read", arguments: params } }) + "\n");
+  });
+  expect(read).not.toHaveBeenCalled();
+  expect((await call({ path: "b.md" })).error).toBeDefined();
+  live = "我刚刚写的开头";
+  expect(JSON.parse((await call()).result.content[0].text)).toEqual({ note: "a.md", text: live, nextOffset: null });
+  live = "更新了";
+  expect(JSON.parse((await call({ offset: 1 })).result.content[0].text).text).toBe("新了");
+  expect(await readFile(body, "utf8")).toBe("agent draft");
+  await binding.dispose();
+  expect((await call()).error).toBeDefined();
+  expect(read).toHaveBeenCalledTimes(2);
 });

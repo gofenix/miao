@@ -35,7 +35,7 @@ export function slashGroups(doc: Text, entries: AppliedEdit[]) {
 }
 
 export function receiptGroups(doc: Text, entry: AppliedEdit, entries: AppliedEdit[]) {
-  if (entry.source === "comment") return slashGroups(doc, [{ ...entry, source: "slash" }]).get(entry.id);
+  if (entry.source !== "slash") return slashGroups(doc, [{ ...entry, source: "slash" }]).get(entry.id);
   return slashGroups(doc, entries).get(entry.id);
 }
 
@@ -135,6 +135,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
     ViewPlugin.define(view => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let lastSig: string | undefined = "";
+      let attachedPath: string | undefined;
       let mapping = false;
       let tip: TipState | undefined;
       let jumping: ReturnType<typeof setTimeout> | undefined;
@@ -198,6 +199,10 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
 
       const refresh = () => {
         const path = bridge.path(view);
+        if (attachedPath !== path) {
+          attachedPath = path;
+          if (path && bridge.applied.list(path).length) bridge.applied.reattach(path, view.state.doc.toString());
+        }
         const visible = path ? bridge.applied.list(path).filter(entry => !entry.hidden) : [];
         const sig = visible.map(item =>
           item.id + "/" + item.createdAt + "/" + item.phase + "/" + item.ranges.map(r => r.from + "-" + r.to).join(",")
@@ -307,6 +312,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         update(update) {
           const path = bridge.path(update.view);
           if (update.docChanged) cancelTap();
+          if (path !== attachedPath) { schedule(); return; }
           if (update.docChanged || update.selectionSet) clearTimeout(jumping);
           for (const tr of update.transactions) for (const effect of tr.effects) if (effect.is(reveal)) {
             const { id, first, focus } = effect.value;
@@ -335,7 +341,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
             // CM maps existing decorations on ordinary typing. Rebuild for line
             // regrouping or a comment boundary removed by a replacement.
             const regroup = changes.some(c => c.insert.includes("\n") || c.to > update.startState.doc.lineAt(c.from).to ||
-              entries.some(entry => entry.source === "comment" && entry.ranges.some(r =>
+              entries.some(entry => entry.source !== "slash" && entry.ranges.some(r =>
                 (c.from <= r.from && c.to >= r.from) || (c.from <= r.to && c.to >= r.to))));
             mapping = !regroup;
             try { bridge.applied.mapNote(path, changes.reverse()); }

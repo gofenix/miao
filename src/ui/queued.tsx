@@ -29,11 +29,11 @@ export function Queued({ queue, editing, editor, onEdit, onPromote }: {
   const { items } = queue;
   const foldable = !editor && items.length > 3;
   return <div class="miao-queue">
-    {queue.resume && <button type="button" class="miao-text-button" disabled={editing} onClick={queue.resume}>继续发送 ({items.length})</button>}
+    {queue.resume && <button type="button" class="miao-text-button" disabled={editing} onClick={queue.resume}>队列已暂停 · 继续发送 {items.length} 条</button>}
     {(foldable && !expanded ? items.slice(0, 2) : items).map(item => {
       const action = queue.action(item.id);
       const disabled = editing || action === "busy";
-      const hint = editing ? "请先结束编辑" : action ? hints[action] : item.attachments?.length
+      const hint = editing ? "请先结束编辑" : action === "send" && queue.resume ? "优先发送这条并继续队列" : action ? hints[action] : item.attachments?.length
         ? "含图片的消息需等待当前轮结束" : "当前轮不支持立即补充，或引擎、模型、思考强度、附带笔记或选区不同";
       const label = AGENT_LABELS[item.runtime?.agent ?? "pi"] + " · " + (item.text || item.attachments?.[0]?.name || "");
       return <div key={item.id} class="miao-queue-item">

@@ -6,7 +6,7 @@ import { act } from "preact/test-utils";
 import { expect, it, vi } from "vitest";
 import { Comments } from "../src/core/comments";
 import { documentAnchor } from "../src/core/anchorEngine";
-import { editLocations } from "../src/core/editLocations";
+import { editLocations, locateEdit } from "../src/core/editLocations";
 import { lineDiff } from "../src/core/lineDiff";
 import { message, type CommentEditRecord } from "../src/core/types";
 import { RuntimeSelection } from "../src/runtime/runtimeSelection";
@@ -21,6 +21,15 @@ it("groups changes by contiguous logical lines using written UTF-16 offsets", ()
   expect(editLocations(null, "甲\n乙")).toEqual([{ from: 0, to: 3 }]);
   expect(editLocations(null, "")).toEqual([{ from: 0, to: 0 }]);
   expect(editLocations("甲", "甲")).toEqual([]);
+});
+
+it("locates an intact paragraph after concurrent edits but never guesses among duplicates", () => {
+  const before = "开头\r\n旧结尾", after = "开头\r\n新结尾";
+  const current = "题目\n改写开头\n新结尾";
+  expect(locateEdit(before, after, current, 0)?.from).toBe(current.indexOf("新"));
+  expect(locateEdit(before, after, current + "\n新结尾", 0)).toBeUndefined();
+  expect(locateEdit(before, after, current + "已改", 0)).toBeUndefined();
+  expect(locateEdit("甲\n删\n乙", "甲\n乙", "序\n甲\n乙", 0)).toEqual({ from: 4, to: 4 });
 });
 
 it("cycles a saved comment's actual merged edits and retires the receipt only on successful undo", async () => {

@@ -3,6 +3,7 @@ import {
   AGENT_DISPLAY, AGENT_ORDER, effortLabel, type AgentKind, type RuntimeSelection
 } from "../runtime/runtimeSelection";
 import { agentConfigSummary, type Settings } from "../settingsModel";
+import { RuntimeSelector } from "./runtimeSelector";
 import { AgentIcon } from "./agentIcon";
 import { buildModelLabels, modelMatchesQuery, modelPathParts } from "./modelLabels";
 import { MenuItem } from "./popover";
@@ -20,10 +21,10 @@ export type SettingsAgentsHost = {
   runtime: RuntimeSelection;
   availability: Record<AgentKind, AgentAvailability>;
   enabledCount: number;
-  expanded: Partial<Record<AgentKind, boolean>>;
+  expanded?: AgentKind;
   setExpanded: (agent: AgentKind, open: boolean) => void;
   change: () => void;
-  redrawEntries: () => void;
+  setShowAuthors: (value: boolean) => void;
   setEnabled: (agent: AgentKind, on: boolean) => void;
   setPath: (agent: AgentKind, path: string) => void;
   detect: (agent: AgentKind) => Promise<void>;
@@ -34,8 +35,11 @@ function statusText(state: AgentAvailability): string {
   switch (state.status) {
     case "unknown": return "未检测";
     case "checking": return "正在检测…";
-    case "ready": return "v" + state.version;
-    case "unavailable": return "不可用";
+    case "ready": {
+      const version = state.version.match(/\b[vV]?(\d+\.\d+(?:\.\d+)?(?:-[\w.-]+)?)/);
+      return version ? "v" + version[1] : state.version;
+    }
+    case "unavailable": return "检测失败";
     case "disabled": return "已停用";
   }
 }
@@ -66,8 +70,9 @@ function ModelPicker({ agent, host, efforts }: {
       event.preventDefault();
       close();
     };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
+    const doc = panel.current?.ownerDocument ?? document;
+    doc.addEventListener("keydown", onKey, true);
+    return () => doc.removeEventListener("keydown", onKey, true);
   }, [open, close]);
   return <div class="miao-settings-model">
     <div class="miao-settings-model-controls">
@@ -113,6 +118,7 @@ function AgentRow({ agent, host, expanded, toggle }: {
   const enabled = host.preferences.enabled[agent] !== false;
   const pathKey = `${agent}Path` as const;
   const path = host.preferences[pathKey];
+  const pathInput = useRef<HTMLInputElement>(null);
   const state = !enabled ? { status: "disabled" as const } : host.availability[agent];
   const def = host.preferences.defaults[agent] ?? { model: "", thinking: "" };
   const efforts = (() => {
@@ -121,45 +127,140 @@ function AgentRow({ agent, host, expanded, toggle }: {
     return (def.model ? catalog.models.find(item => item.id === def.model)?.efforts : undefined) ?? catalog.defaultEfforts;
   })();
   const alone = enabled && host.enabledCount <= 1;
-  const meta = [statusText(state), agentConfigSummary(host.preferences, agent)].filter(Boolean).join(" · ");
+  const meta = agentConfigSummary(host.preferences, agent);
   return <div class={"miao-agent-row" + (enabled ? "" : " is-disabled") + (expanded ? " is-open" : "")}>
     <div class="miao-agent-row-head">
       <button type="button" class="miao-agent-toggle" aria-expanded={expanded} onClick={toggle}>
         <Icon name="chevron" size={12} />
         <span class="miao-agent-copy">
           <strong><AgentIcon agent={agent} size={16} />{AGENT_DISPLAY[agent]}</strong>
-          <small title={state.status === "unavailable" ? state.detail : state.status === "ready" ? state.binary : undefined}>{meta}</small>
+          <small title={def.model || meta}>{meta}</small>
+          <small class="miao-check-state" title={state.status === "unavailable" ? state.detail : state.status === "ready" ? state.binary : undefined}>{statusText(state)}</small>
         </span>
       </button>
-      <div class="setting-item-control miao-agent-switch" title={alone ? "需至少启用一个 Agent" : (enabled ? "停用此 Agent" : "启用此 Agent")}>
-        <input type="checkbox" class="checkbox-style" role="switch" checked={enabled} disabled={alone}
-          onChange={event => host.setEnabled(agent, event.currentTarget.checked)}
-          onClick={event => event.stopPropagation()} />
-      </div>
+      <Switch label={"启用 " + AGENT_DISPLAY[agent]} checked={enabled} disabled={alone}
+        change={on => host.setEnabled(agent, on)} />
     </div>
     {expanded && <div class="miao-agent-row-body">
       <div class="miao-settings-field">
+        <span>模型与思考强度</span>
+        <ModelPicker agent={agent} host={host} efforts={efforts} />
+      </div>
+      <div class="miao-settings-field">
+        <span>CLI 路径</span>
         <div class="miao-settings-path">
           <input type="text" spellcheck={false} placeholder="留空则自动查找，或输入绝对路径"
-            value={path} onChange={event => host.setPath(agent, event.currentTarget.value)} />
-          <button type="button" class="mod-cta miao-settings-btn" disabled={state.status === "checking" || !enabled}
-            onClick={() => void host.detect(agent)}>{state.status === "checking" ? "检测中…" : "检测"}</button>
+            aria-label={AGENT_DISPLAY[agent] + " CLI 路径"} ref={pathInput} defaultValue={path}
+            onBlur={event => host.setPath(agent, event.currentTarget.value)}
+            onKeyDown={event => { if (event.key === "Enter" && !event.isComposing) event.currentTarget.blur(); }} />
+          <button type="button" class="miao-settings-btn" disabled={state.status === "checking" || !enabled}
+            onClick={() => {
+              if (pathInput.current) host.setPath(agent, pathInput.current.value);
+              void host.detect(agent);
+            }}>{state.status === "checking" ? "检测中…" : "检测"}</button>
         </div>
         <small>{state.status === "ready" ? state.binary + " · " + state.version
           : state.status === "unavailable" ? state.detail
             : "仅检测可执行文件与版本，不会验证登录状态。"}</small>
       </div>
-      <div class="miao-settings-field">
-        <ModelPicker agent={agent} host={host} efforts={efforts} />
-      </div>
+      <small>{permission(agent)}</small>
     </div>}
   </div>;
 }
 
-export function SettingsAgentsPanel({ host }: { host: SettingsAgentsHost }) {
-  return <div class="miao-agent-list">
-    {AGENT_ORDER.map(agent => <AgentRow key={agent} agent={agent} host={host}
-      expanded={!!host.expanded[agent]}
-      toggle={() => host.setExpanded(agent, !host.expanded[agent])} />)}
+function permission(agent: AgentKind) {
+  if (agent === "pi") return "Pi 沿用本机配置的工具和权限。";
+  if (agent === "agy" || agent === "opencode") return "工具请求授权时，可允许本次操作。";
+  return "可直接执行命令和修改文件，无需逐次确认。";
+}
+
+function Switch({ label, checked, disabled, change }: {
+  label: string; checked: boolean; disabled?: boolean; change: (on: boolean) => void;
+}) {
+  return <div tabIndex={disabled ? -1 : 0} role="switch" aria-checked={checked} aria-label={label}
+    class={"checkbox-container" + (checked ? " is-enabled" : "")} aria-disabled={!!disabled}
+    onKeyDown={event => {
+      if (!disabled && !event.repeat && (event.key === " " || event.key === "Enter")) {
+        event.preventDefault();
+        change(!checked);
+      }
+    }}
+    title={disabled ? "需至少启用一个 Agent" : label} onClick={() => !disabled && change(!checked)} />;
+}
+
+function Row({ name, hint, children }: { name: string; hint?: string; children: preact.ComponentChildren }) {
+  return <div class="setting-item">
+    <div class="setting-item-info"><div class="setting-item-name">{name}</div>
+      {hint && <div class="setting-item-description">{hint}</div>}</div>
+    <div class="setting-item-control">{children}</div>
   </div>;
+}
+
+export function SettingsPage({ host }: { host: SettingsAgentsHost }) {
+  const prefs = host.preferences;
+  useObservable(host.runtime);
+  const entries = prefs.entryAgents;
+  const summary = (["chat", "slash"] as const).flatMap(key => {
+    const agent = entries[key];
+    return agent === "inherit" ? [] : [(key === "chat" ? "对话" : "AI 写作") + " · " + AGENT_DISPLAY[agent]];
+  });
+  const entry = (key: keyof typeof entries, label: string) =>
+    <select class="dropdown" aria-label={label} value={entries[key]} onChange={event => {
+      const value = event.currentTarget.value;
+      if (key === "comment" && value === "personal") entries.comment = "personal";
+      else if (value === "inherit") entries[key] = value;
+      else {
+        const agent = host.runtime.agents.find(a => a === value);
+        if (!agent) return;
+        entries[key] = agent;
+      }
+      host.change();
+    }}>
+      {key === "comment" && <option value="personal">仅保存评论</option>}
+      <option value="inherit">跟随默认（{AGENT_DISPLAY[prefs.agent]}）</option>
+      {host.runtime.agents.map(agent => <option key={agent} value={agent}>{AGENT_DISPLAY[agent]}</option>)}
+    </select>;
+  const [width, setWidth] = useState(prefs.floatingThreshold);
+  const checking = host.runtime.agents.some(a => host.availability[a].status === "checking");
+  return <>
+    <h3>通用</h3>
+    <Row name="默认 Agent" hint="新建时沿用你最近选择的 Agent 和模型。">
+      <RuntimeSelector runtime={host.runtime} settings />
+    </Row>
+    <Row name="新建评论" hint={entries.comment === "personal" ? "仅保存在笔记库中。@Agent 可单独发送这条评论。" : "评论将发送给所选 Agent。"}>
+      {entry("comment", "新建评论")}
+    </Row>
+    <details class="miao-entry-settings">
+      <summary>分场景设置<small>{summary.join("、") || "对话和 AI 写作跟随默认"}</small></summary>
+      <Row name="对话">{entry("chat", "对话")}</Row>
+      <Row name="AI 写作">{entry("slash", "AI 写作")}</Row>
+    </details>
+    <Row name="默认对话窗口" hint="下次启动 Obsidian 时生效。">
+      <select class="dropdown" aria-label="默认对话窗口" value={prefs.defaultShape} onChange={event => {
+        prefs.defaultShape = event.currentTarget.value === "docked" ? "docked" : "expanded";
+        host.change();
+      }}><option value="expanded">悬浮窗</option><option value="docked">右侧停靠栏</option></select>
+    </Row>
+    <Row name="在段落前显示作者"><Switch checked={prefs.showAuthors} label="在段落前显示作者" change={host.setShowAuthors} /></Row>
+    <Row name="评论栏自动收起宽度">
+      <output>{width} px</output>
+      <input type="range" class="slider" aria-label="评论栏自动收起宽度" min="640" max="1600" step="20"
+        value={width} onInput={event => setWidth(event.currentTarget.valueAsNumber)}
+        onChange={event => { prefs.floatingThreshold = event.currentTarget.valueAsNumber; host.change(); }} />
+    </Row>
+    <div class="miao-agent-heading"><h3>Agent</h3>
+      <button type="button" disabled={checking} onClick={() => {
+        for (const agent of host.runtime.agents) void host.detect(agent);
+      }}>{checking ? "正在检测…" : "检测已启用的 Agent"}</button>
+    </div>
+    <div class="miao-agent-list">
+      {AGENT_ORDER.map(agent => <AgentRow key={agent} agent={agent} host={host}
+        expanded={host.expanded === agent} toggle={() => host.setExpanded(agent, host.expanded !== agent)} />)}
+    </div>
+    <details class="miao-permissions"><summary>权限与数据</summary>
+      <p>Agent 可访问笔记库外的文件和已授权服务。Pi 沿用本机配置，Claude Code 和 Codex 可直接执行命令。Antigravity 和 OpenCode 请求授权时可单次确认。</p>
+      <p>插件将对话、评论、附件和编辑历史保存在当前笔记库的插件目录。评论和 AI 写作使用临时笔记副本，任务结束后清理。</p>
+      <p>切换 Agent 时，会向新 Agent 发送部分问答和修改记录。仅保存的个人评论不参与交接。</p>
+    </details>
+  </>;
 }

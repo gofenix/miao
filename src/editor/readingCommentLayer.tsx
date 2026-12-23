@@ -500,7 +500,7 @@ export class ReadingCommentLayer {
     }
     const nodes = commentRail(layer, bridge, source, {
       visible: orderVisibleComments(visible, order), order: order.filter(id => id !== "draft"),
-      anchors, viewport: bounds, resolvedCount: comments.threads.length - threads.length,
+      anchors, viewport: bounds, documentScrollTop: preview.scrollTop, resolvedCount: comments.threads.length - threads.length,
       expanded, hasDraft: !!comments.draft, min, max, select: this.select, jump: this.jump,
       onHover: this.paintHover,
       restoreDraft: key => { comments.restoreParked(key); this.focusDraft(); }

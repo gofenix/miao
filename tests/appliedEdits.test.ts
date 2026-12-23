@@ -84,3 +84,19 @@ it("does not force a flash when reduced motion is preferred", () => {
   board.dispose();
   window.matchMedia = original;
 });
+
+it("reattaches a unique edited line after unrelated changes and refuses ambiguous or overwritten lines", () => {
+  const board = new AppliedEditBoard();
+  try {
+    const written = "开头\n结尾新版";
+    board.record({ id: "t", agent: "pi", author: "Pi", notePath: "a.md", source: "chat", written,
+      ranges: changedRanges("开头\n结尾旧版", written), actions: { viewProcess: vi.fn(), continueAdjust: vi.fn() } });
+    const live = "完全改写开头\n结尾新版";
+    board.reattach("a.md", live);
+    expect(board.get("t")?.ranges[0]?.from).toBe(live.indexOf("新"));
+    for (const ambiguous of [live+"\n结尾新版", "开头\n另一版"]) {
+      board.reattach("a.md", ambiguous);
+      expect(board.get("t")?.ranges).toEqual([]);
+    }
+  } finally { board.dispose(); }
+});

@@ -552,7 +552,7 @@ class FloatingCommentLayer {
     const nodes = commentRail(this.el, this.bridge, text, {
       visible: orderVisibleComments(visible, ordered), order: ordered.filter(id => id !== "draft"),
       resolvedCount: (allThreads?.length ?? 0) - threads.length, anchors,
-      viewport: scroller, expanded, hasDraft: active && !!comments.draft, min, max, select: this.select, jump: this.jump,
+      viewport: scroller, documentScrollTop: view.scrollDOM.scrollTop, expanded, hasDraft: active && !!comments.draft, min, max, select: this.select, jump: this.jump,
       onHover: this.paintHover,
       restoreDraft: active ? key => { comments.restoreParked(key); this.focusDraft(); } : undefined
     });

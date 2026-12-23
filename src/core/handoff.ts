@@ -37,7 +37,16 @@ export function buildHandoff(history: Message[], agent: AgentKind, cursor?: numb
     }
     if (reply.status === "error" && !reply.text.trim() && !reply.changes?.length && !reply.editRecord) continue;
     const ask = history[i - 1];
-    if (i === (cursor ?? 0) || ask?.role !== "user" || ask.personal || (ask.replyId && ask.replyId !== reply.id)) continue;
+    // Agent-started comments have no preceding user ask. Keep them in the
+    // visible handoff so another engine can continue the same discussion.
+    if (!ask || ask.role !== "user" || (ask.replyId && ask.replyId !== reply.id)) {
+      if (reply.personal) continue;
+      if (reply.agent === agent && cursor !== undefined) continue;
+      if (reply.agent && reply.agent !== agent) foreign = true;
+      indices.push(i);
+      continue;
+    }
+    if (i === (cursor ?? 0) || ask.personal) continue;
     if (reply.agent === agent && cursor !== undefined) continue;
     if (reply.agent && reply.agent !== agent) foreign = true;
     const first = firstAsk(history, i, cursor);

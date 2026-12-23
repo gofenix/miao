@@ -109,7 +109,8 @@ export function docAgentRunner(
             instructions: undefined,
             mcpConfigFile: binding?.mcpConfigFile,
             piExtension: binding?.piExtension,
-            env: binding?.env ?? request.env
+            env: binding?.env ?? request.env,
+            commentThreadId: block ? undefined : thread.id
           },
           (segments, text, retrying) => onLive({ segments, text, retrying }));
         if (fellBack && result.sessionId) result.sessionId = undefined;
