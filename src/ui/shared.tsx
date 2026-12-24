@@ -229,6 +229,7 @@ const paths = {
   file: "M13 3H5v18h14V9zm0 0v6h6M8 13h8m-8 4h6",
   clip: "m9 13 5-5a2 2 0 0 1 3 3l-7 7a4 4 0 0 1-6-6l8-8",
   chevron: "m9 6 6 6-6 6",
+  refresh: "M20 10a8 8 0 0 0-14-3l-2 3m0-6v6h6m-6 4a8 8 0 0 0 14 3l2-3m0 6v-6h-6",
   messageSquare: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z",
   smile: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 14q4 5 8 0M9 9h.01M15 9h.01",
   more: "M5 12h.01m7 0h.01m7 0h.01",

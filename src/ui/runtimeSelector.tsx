@@ -73,7 +73,7 @@ export function RuntimeSelector({ runtime, compact = false, settings = false, pe
     pick({ thinking: level });
   };
   const triggerLabel = personal ? "仅保存评论" : settings
-    ? [AGENT_DISPLAY[agent], modelShort, thinking && effortLabel(thinking)].filter(Boolean).join(" · ")
+    ? [AGENT_DISPLAY[agent], (model || thinking) && modelShort, thinking && effortLabel(thinking)].filter(Boolean).join(" · ")
     : subtitle;
   const triggerDetails = personal ? "仅保存评论" : details;
 
