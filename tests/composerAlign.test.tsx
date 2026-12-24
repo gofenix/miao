@@ -67,7 +67,7 @@ it("aligns comment selectors with chat and keeps personal comments in the picker
   try {
     expect(host.querySelector(".miao-comment-target")).toBeNull();
     expect(host.querySelector(".miao-composer-leading .miao-add-image")).toBeTruthy();
-    expect(host.querySelector(".miao-composer-leading [aria-label='引用其他评论']")).toBeTruthy();
+    expect(host.querySelector(".miao-composer-leading [aria-label='引用其他评论']")).toBeNull();
     const trigger = host.querySelector<HTMLButtonElement>(".miao-runtime-selector button")!;
     expect(trigger.querySelector("svg")).toBeTruthy();
     expect(trigger.textContent).toContain("Pi");
@@ -111,4 +111,25 @@ it("keeps global chat quotes free of comment actions and uses the shared running
     expect(document.querySelector(".miao-menu-host[role='dialog']")).toBeTruthy();
     expect(document.querySelector('[aria-label="排队发送"]')).toBeTruthy();
   } finally { chat.dispose(); }
+});
+
+it.each([true, false])("never clears the next sentence on a delayed steer receipt (success %s)", async success => {
+  const draft = new Draft("保留第一句。");
+  const runtime = new RuntimeSelection({ pi: vi.fn() }, { agent: "pi", model: "", thinking: "" }, vi.fn());
+  let finish!: () => void;
+  const wait = new Promise<void>(resolve => { finish = resolve; });
+  const send = vi.fn(async () => { await wait; if (!success) throw Error("offline"); });
+  document.body.append(host);
+  act(() => render(<Composer draft={draft} runtime={runtime} submit={vi.fn()} allowQueue stop={vi.fn()}
+    steer={{ runtime: runtime.value, send }} actions={{ attach: vi.fn(), remove: vi.fn(), report: vi.fn() }}
+    placeholder="继续回复…" />, host));
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="发送方式"]')!.click());
+  act(() => document.querySelector<HTMLButtonElement>('[aria-label="补充"]')!.click());
+  expect(draft.text).toBe("");
+  act(() => type(host.querySelector(".miao-composer-input")!, "还有，结尾别动。"));
+  await act(async () => { finish(); await wait; });
+  expect(send).toHaveBeenCalledWith("保留第一句。");
+  expect(draft.text).toBe("还有，结尾别动。");
+  expect(draft.failed.length).toBe(success ? 0 : 1);
+  if (!success) expect(draft.failed[0]?.parts).toEqual([{type:"text", value:"保留第一句。"}]);
 });

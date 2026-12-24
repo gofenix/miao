@@ -165,3 +165,12 @@ it("sends one location to Pi per bound turn, keeps steering verbatim and detache
       .toEqual(["只看这里\n原话", "补充", "光标", "无选区", "不附带"]);
   } finally { finish.open(); chat.dispose(); }
 });
+
+it("checks the saved selection at retry without storing note contents", async () => {
+  const { retryNote } = await import("../src/core/chatNote");
+  const saved = retryNote(attached())!;
+  const read = (body: string) => readChatNote(saved, new NoteGate(), async () => body, () => undefined);
+  expect(JSON.stringify(saved)).not.toContain("selected");
+  expect((await read("alpha\nselected\nchanged")).anchor).toEqual({from:6,to:14,target:"body"});
+  await expect(read("alpha\nreplaced\nomega")).rejects.toThrow("原位置已变化");
+});

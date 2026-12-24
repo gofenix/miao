@@ -65,13 +65,14 @@ export function Popover({ anchor, close, label, width = 264, maxHeight = 420, cl
   </div>, doc.body) : null;
 }
 
-export function MenuItem({ text, hint, subtext, wrap, title, checked, next, disabled, active, onClick }: {
-  text: string; hint?: string; subtext?: string; wrap?: boolean; title?: string;
+export function MenuItem({ text, thumbnail, hint, subtext, wrap, title, checked, next, disabled, active, onClick }: {
+  text: string; thumbnail?: string; hint?: string; subtext?: string; wrap?: boolean; title?: string;
   checked?: boolean; next?: boolean; disabled?: boolean; active?: boolean; onClick: () => void;
 }) {
   const tip = title ?? (hint ? text + " · " + hint : text);
   return <button type="button" class={"miao-menu-item" + (subtext || wrap ? " is-stack" : "")}
     aria-pressed={checked} aria-selected={active} aria-label={tip} disabled={disabled} title={tip} onClick={onClick}>
+    {thumbnail && <img src={thumbnail} alt="" loading="lazy" width="32" height="32" style={{ objectFit: "cover", borderRadius: "4px" }} />}
     <span class="miao-menu-copy">
       <span class={wrap ? "is-wrap" : undefined}>{text}</span>
       {subtext && <small class="miao-menu-subtext">{subtext}</small>}

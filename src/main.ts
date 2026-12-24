@@ -157,6 +157,13 @@ export default class MiaoObsidian extends Plugin {
   private readonly report = (error: unknown) => { if (!this.disposed) new Notice("Miao · " + errorText(error), 7500); };
   private readonly actions: UIActions = {
     attach: file => this.storage.attach(file),
+    duplicate: async file => {
+      const ext = /^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i.exec(file.path)?.[1];
+      if (!ext) throw new Error("找不到原图，请重新添加。");
+      const path = "attachments/" + crypto.randomUUID() + "." + ext;
+      await this.adapter.copy(this.storage.path(file.path), this.storage.path(path));
+      return { path, name: file.name };
+    },
     remove: path => this.storage.removeAttachment(path),
     preview: relative => /^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i.test(relative)
       ? this.adapter.getResourcePath(this.storage.path(relative)) : undefined,
@@ -1583,7 +1590,7 @@ export default class MiaoObsidian extends Plugin {
       checkVisible: () => this.scheduleAck()
     },
     chat: this.chat, shape: this.shape, setShape: shape => void this.setShape(shape).catch(this.report),
-    draft: this.chatDraft(), draftFor: this.chatDraft, currentNote: this.noteContext, currentNoteView: this.currentNoteView, actions: this.actions,
+    draft: this.chatDraft(), draftFor: this.chatDraft, peekDraft: id => this.chatDrafts.get(id), currentNote: this.noteContext, currentNoteView: this.currentNoteView, actions: this.actions,
     openFile: this.openFile,
     runtime: this.chatRuntime,
     onNewChat: () => {

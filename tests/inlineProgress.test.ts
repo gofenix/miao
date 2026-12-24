@@ -196,6 +196,18 @@ it("keeps agent prose separate from tool process and supports full output copy t
   destroyInlineProgress(host);
 });
 
+it("keeps the agent's last sentence visible after a conflict", () => {
+  const host = document.createElement("div");
+  const spoken = "我想用月台这个词，读起来更轻。";
+  syncInlineProgress(host, {
+    phase: "conflict", liveText: spoken, hasDraft: true, expanded: false, segmentSig: "",
+    segments: [{ type: "text", text: spoken }], durationMs: 10000, turnStartedAt: Date.now() - 10000
+  }, { setExpanded: () => {} });
+  expect(host.querySelector(".miao-inline-progress-label")?.textContent).toBe("已保留草稿");
+  expect(host.querySelector(".miao-inline-live-body")?.textContent).toBe(spoken);
+  destroyInlineProgress(host);
+});
+
 it("describes only actual writes as written, distinguishing drafts and conflict outcomes", () => {
   const state = { phase: "done" as const, liveText: "回答" };
   expect(statusLabel(state)).toBe("已完成");

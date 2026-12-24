@@ -95,13 +95,20 @@ function EditCard({ edit, resolve, busy, path, openFile }: {
   </div>;
 }
 const targets = new WeakMap<Draft, { runtime: RuntimeSelection; enabled: boolean; thread?: CommentThread }>();
-function QuoteThread({ ui, id, draft }: { ui: CommentUI; id?: string; draft: Draft }) {
+function QuoteThread({ ui, draft }: { ui: CommentUI; draft: Draft }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const threads = open ? ui.comments.threads.filter(t => t.id !== id && t.messages.length) : [];
+  if (!ui.comments.threads.length) return null;
   return <>
     <button ref={button} class="miao-icon-button" type="button" aria-label="引用其他评论" onClick={() => setOpen(!open)}><Icon name="quote" size={14} /></button>
     {open && <Popover anchor={button} close={() => setOpen(false)} label="引用其他评论">
+      <QuoteChoices ui={ui} draft={draft} close={() => setOpen(false)} />
+    </Popover>}
+  </>;
+}
+function QuoteChoices({ ui, id, draft, close }: { ui: CommentUI; id?: string; draft: Draft; close: () => void }) {
+  const threads = ui.comments.threads.filter(t => t.id !== id && t.messages.length);
+  return <>
       {!threads.length && <div class="miao-menu-empty">此笔记暂无其他评论</div>}
       {threads.map(t => <MenuItem key={t.id} text={anchorHeading(t.anchor).slice(0, 40)}
         hint={t.messages[0]?.text.slice(0, 40)} onClick={() => {
@@ -110,9 +117,8 @@ function QuoteThread({ ui, id, draft }: { ui: CommentUI; id?: string; draft: Dra
             return body && (m.role === "user" ? "我" : AGENT_LABELS[m.agent ?? "pi"]) + "：" + body;
           }).filter(Boolean).join("\n");
           draft.quote(anchorHeading(t.anchor) + "\n" + text, { messageId: t.messages[0]?.id ?? t.id, threadId: t.id, excerpt: anchorHeading(t.anchor) });
-          setOpen(false);
+          close();
         }} />)}
-    </Popover>}
   </>;
 }
 function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id?: string; draft: Draft; autofocus?: boolean; busy?: boolean }) {
@@ -156,13 +162,13 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       for (let i = thread.messages.length - 1; i >= 0; i--) {
         const last = thread.messages[i]!;
         if (last.role !== "user") continue;
-        if (last.text) refill(draft, last.text, ui.actions);
+        refill(draft, last, ui.actions);
         break;
       }
     } : undefined} draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
       target.enabled = value;
       refresh(n => n + 1);
-    } }} leading={<QuoteThread ui={ui} id={id} draft={draft} />}
+    } }} leading={!id && <QuoteThread ui={ui} draft={draft} />}
       placeholder={busy ? "继续回复…" : id ? "回复评论…" : "写下评论…"} autofocus={autofocus}
       queue={id && queue?.length ? {
         items: queue, action: key => comments.queuedAction(id, key), promote: key => comments.promoteQueued(id, key),
@@ -186,7 +192,8 @@ function MoreMenu({ ui, thread, canRebind }: { ui: CommentUI; thread: CommentThr
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const { comments, actions } = ui;
-  const close = () => setOpen(false);
+  const [quoting, setQuoting] = useState(false);
+  const close = () => { setOpen(false); setQuoting(false); };
   const copy = async () => {
     const path = comments.path, win = button.current?.ownerDocument.defaultView;
     close();
@@ -199,14 +206,17 @@ function MoreMenu({ ui, thread, canRebind }: { ui: CommentUI; thread: CommentThr
     void comments.setResolved(thread.id, true, true).catch(actions.report);
   };
   return <>
-    <button ref={button} type="button" class="miao-icon-button" aria-label="更多操作" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+    <button ref={button} type="button" class="miao-icon-button" aria-label="更多操作" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
       <Icon name="more" />
     </button>
     {open && <Popover anchor={button} close={close} label="评论操作" width={220}>
+      {quoting ? <QuoteChoices ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} close={close} /> : <>
+      {comments.threads.length > 1 && <MenuItem text="引用其他评论" next onClick={() => setQuoting(true)} />}
       <MenuItem text="复制评论链接" onClick={() => void copy()} />
       {canRebind && <MenuItem text="重新绑定选区" onClick={() => { close(); try { comments.armRebind(thread.id); } catch (error) { actions.report(error); } }} />}
       <MenuItem text="定位到原文" onClick={() => { close(); ui.reveal(thread.id); }} />
       <MenuItem text="删除评论" onClick={remove} />
+      </>}
     </Popover>}
   </>;
 }
@@ -272,7 +282,7 @@ const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy,
     </div> : <ReplyBody header chatRow chatActions={item.role === "assistant" && !streaming && !resolved ? {
       quote: value => uiRef.current.draftFor(thread.id).quote(value, { messageId: item.id, threadId: thread.id, excerpt: value }),
       retry: () => refill(uiRef.current.draftFor(thread.id),
-        thread.messages.find(m => m.role === "user" && m.replyId === item.id)?.text, actions)
+        thread.messages.find(m => m.role === "user" && m.replyId === item.id), actions)
     } : undefined} message={item} streaming={streaming} actions={actions} source={path ?? ""}
       tools={!resolved && <MessageTools item={item} busy={busy} toggle={toggle} remove={remove}
         edit={() => { setText(item.text); setEditing(true); }} />} />}

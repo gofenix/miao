@@ -1,5 +1,5 @@
 import { PluginStorage, Serial, storageId } from "./storage";
-import type { ChatEntry, ChatSession } from "./types";
+import { chatEntry, type ChatEntry, type ChatSession } from "./types";
 const INDEX = "chats/index.json";
 const file = (id: string) => "chats/" + storageId(id) + ".json";
 export class ChatStore {
@@ -10,10 +10,10 @@ export class ChatStore {
   save(session: ChatSession): Promise<void> {
     const snapshot = structuredClone(session);
     return this.serial.run(async () => {
-      const { id, title, updatedAt } = snapshot;
+      const { id } = snapshot;
       const entries = await this.storage.read<ChatEntry[]>(INDEX, []);
       await this.storage.write(file(id), snapshot);
-      await this.storage.write(INDEX, [{ id, title, updatedAt }, ...entries.filter(entry => entry.id !== id)].sort((a, b) => b.updatedAt - a.updatedAt));
+      await this.storage.write(INDEX, [chatEntry(snapshot), ...entries.filter(entry => entry.id !== id)].sort((a, b) => b.updatedAt - a.updatedAt));
     });
   }
   delete(id: string): Promise<string[]> {

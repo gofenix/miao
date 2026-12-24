@@ -1,6 +1,20 @@
+import { createHash } from "node:crypto";
 import type { NoteGate } from "./noteGate";
 import { mapSubmittedRange } from "./submittedRange";
 import type { NoteContext } from "./types";
+
+function fingerprint(text: string, from: number, to: number) {
+  // Bound stored context and validate the exact passage before reusing offsets.
+  return createHash("sha256").update(from === to ? text.slice(Math.max(0, from - 48), to + 48) : text.slice(from, to)).digest("hex");
+}
+
+export function retryNote(note?: NoteContext) {
+  if (!note) return null;
+  const { path, title, editor } = note;
+  if (!editor) return { path, title, location: note.location };
+  const { from, to } = editor.anchor;
+  return { path, title, location: { from, to, digest: fingerprint(editor.snapshot, from, to) } };
+}
 
 // TextFileView's save state is optional across Obsidian versions. A mismatch
 // alone never proves the editor is dirty: the disk may have advanced first.
@@ -32,7 +46,10 @@ export function readChatNote(note: NoteContext, gate: NoteGate,
         } else if (view.dirty !== false || view.lastSavedData !== text) throw changed;
       }
     }
-    const range = note.editor && mapSubmittedRange(note.editor.snapshot, snapshot, note.editor.anchor);
+    const loc = note.location;
+    if (!note.editor && loc && (loc.to > snapshot.length || fingerprint(snapshot, loc.from, loc.to) !== loc.digest))
+      throw new Error("原位置已变化，请在笔记中重新选择，再点输入框中的笔记名更换位置。");
+    const range = note.editor ? mapSubmittedRange(note.editor.snapshot, snapshot, note.editor.anchor) : loc;
     if (note.editor && !range) throw new Error("原选区已删除或无法定位，请重新选择后发送。");
     return { path, snapshot, anchor: range && { from: range.from, to: range.to, target: "body" as const } };
   });

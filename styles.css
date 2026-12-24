@@ -1340,3 +1340,15 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .miao-follow-line button + button { color: var(--text-muted); }
 .miao-follow-line [role="alert"] { color: var(--text-error); }
 .miao-follow-line .miao-follow-result { white-space: pre-wrap; user-select: text; max-height: 180px; overflow: auto; }
+
+/* Quiet inline drafts and conflict discussions reopen from the original location. */
+.cm-editor button.miao-inline-resume {
+  display: inline-flex; align-items: center; margin: 2px 0 6px; padding: 0 6px;
+  height: 22px; border: 0; border-radius: 5px; background: transparent;
+  color: var(--text-muted); font: inherit; font-size: var(--font-ui-smaller, 12px); cursor: pointer;
+}
+.cm-editor button.miao-inline-resume:hover { color: var(--text-normal); background: var(--background-modifier-hover); }
+
+.miao-chat-footer button.miao-chat-wait {
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}

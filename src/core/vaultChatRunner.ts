@@ -1,3 +1,4 @@
+import { retryNote } from "./chatNote";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
 import { VaultTurnEdits, preflightVaultEdit, undoVaultEdit, verifiedEdit, type VaultUndoAccess } from "./vaultUndo";
@@ -8,7 +9,7 @@ import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 import { noteTitle } from "./noteTitle";
 import { threeWayMerge } from "./threeWayMerge";
-import { agentStatus, errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type Message, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
+import { chatEntry, agentStatus, errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type Message, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
 import { runTurn, type TurnExecutor, type TurnRequest } from "../runtime/runTurn";
 import type { HistoryBinding } from "../runtime/historyBinding";
 export interface ChatRepository {
@@ -140,20 +141,21 @@ export class VaultChat extends Observable {
     this.publish();
     await Promise.all(removed.map(this.cleanup));
   }
-  send(text: string, attachments: Attachment[], note?: NoteContext, runtime?: RuntimeChoice, selector = runtime, choices?: RuntimeDefaults): void {
+  send(text: string, attachments: Attachment[], note?: NoteContext, runtime?: RuntimeChoice, selector = runtime, choices?: RuntimeDefaults, attach = this.attachNote): void {
     if (this.closed || (!text.trim() && !attachments.length)) return;
     if (!this.session) this.newChat(selector, choices);
     else if (!this.session.runtimeChoice && selector) this.rememberRuntime(selector);
     if (this.deleting.has(this.session!.id)) throw new Error("正在删除当前对话，请切换到其他对话。");
     this.queue = [...this.queue, { id: uid(), chatId: this.session!.id, sendOnce: this.paused.has(this.session!.id), text: text.trim(), attachments,
-      note: this.attachNote && note ? { ...note } : undefined, sourcePath: note?.path, runtime: runtime && { ...runtime } }];
+      note: attach && note ? { ...note } : undefined, sourcePath: note?.path, runtime: runtime && { ...runtime } }];
     this.publish();
     this.drain();
   }
   // A live text-only steer cannot replace the running turn's editor context.
   matchesActiveNote(next?: NoteContext): boolean {
     const before = this.active?.item.note;
-    return before?.path === next?.path && before?.editor?.snapshot === next?.editor?.snapshot &&
+    return before?.path === next?.path && before?.location?.digest === next?.location?.digest &&
+      before?.location?.from === next?.location?.from && before?.location?.to === next?.location?.to && before?.editor?.snapshot === next?.editor?.snapshot &&
       before?.editor?.anchor.from === next?.editor?.anchor.from && before?.editor?.anchor.to === next?.editor?.anchor.to;
   }
   queuedAction(key: string): QueuedAction {
@@ -240,7 +242,7 @@ export class VaultChat extends Observable {
     } else {
       if (!active.steering.send) throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
       await active.steering.send(text);
-      const supplement = { ...message("user", text), replyId: reply.id };
+      const supplement = { ...message("user", text), replyId: reply.id, retryNote: retryNote(active.item.note) };
       active.steering.latestMessageId = supplement.id;
       session.messages.splice(session.messages.indexOf(reply), 0, supplement);
     }
@@ -267,6 +269,13 @@ export class VaultChat extends Observable {
   dispose(): void { this.closed = true; this.queue.forEach(entry => this.cancelQueued(entry.id)); this.stop(); }
   renameNote(from: string, to: string): void {
     const moved = (path: string) => path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path;
+    for (const session of this.sessions.values()) for (const message of session.messages) {
+      const target = message.retryNote;
+      if (target && moved(target.path) !== target.path) {
+        target.path = moved(target.path);
+        target.title = noteTitle(target.path);
+      }
+    }
     for (const item of this.active ? [...this.queue, this.active.item] : this.queue) {
       if (item.sourcePath) item.sourcePath = moved(item.sourcePath);
       if (item.note && moved(item.note.path) !== item.note.path) {
@@ -294,8 +303,8 @@ export class VaultChat extends Observable {
     active.changes.set(change.path, change);
   }
   private touch(session: ChatSession): void {
-    const { id, title, updatedAt } = session;
-    this.entries = [{ id, title, updatedAt }, ...this.entries.filter(entry => entry.id !== id)].sort((a, b) => b.updatedAt - a.updatedAt);
+    const { id } = session;
+    this.entries = [chatEntry(session), ...this.entries.filter(entry => entry.id !== id)].sort((a, b) => b.updatedAt - a.updatedAt);
     this.publish();
   }
   private drain(): void {
@@ -316,10 +325,11 @@ export class VaultChat extends Observable {
     });
   }
   private async run(session: ChatSession, item: QueueItem, active: ActiveChat): Promise<void> {
-    if (!session.messages.length) session.title = Array.from(item.text || item.attachments[0]?.name || "新对话").slice(0, 32).join("");
+    if (!session.messages.length) session.title = Array.from(item.text || (item.note ? item.note.title + " · 图片" : item.attachments[0]?.name) || "新对话").slice(0, 32).join("");
     const reply = message("assistant", "");
     reply.agent = item.runtime?.agent ?? "pi";
     const ask = message("user", item.text, item.attachments);
+    ask.retryNote = retryNote(item.note);
     session.messages.push(ask);
     session.updatedAt = Date.now();
     this.touch(session);
@@ -353,6 +363,8 @@ export class VaultChat extends Observable {
           reply.sourceAttached = true;
           if (anchor?.from != null && anchor.to != null) {
             item.note.editor = { snapshot: binding.snapshot, anchor: { from: anchor.from, to: anchor.to, target: "body" } };
+            delete item.note.location;
+            ask.retryNote = retryNote(item.note);
           }
         }
         active.abort.signal.throwIfAborted();

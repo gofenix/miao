@@ -50,6 +50,8 @@ type InlinePaint = {
   segmentSig: string;
   editSig: string;
   hasDraft: boolean;
+  /** Quiet session kept at the original location so the user can reopen. */
+  resume?: boolean;
 };
 
 type InlineActions = {
@@ -59,6 +61,7 @@ type InlineActions = {
   setExpanded: (id: string, value: boolean) => void;
   cancelCompose: (id: string) => void;
   dismiss: (id: string) => void;
+  resume: (id: string) => void;
   session: (id: string) => InlineSession | undefined;
   undo: (id: string) => void | Promise<void>;
   send: (id: string, text: string, files?: Attachment[]) => Promise<void>;
@@ -123,7 +126,8 @@ function paintOf(session: InlineSession, inline: InlineAgent): InlinePaint {
     editSig: edit
       ? [edit.status, edit.reverted ? "1" : "0", edit.addedLines, edit.removedLines, edit.diffLines.length].join("/")
       : "",
-    hasDraft: !!session.draft
+    hasDraft: !!session.draft,
+    resume: inline.resumeHint(session)
   };
 }
 
@@ -329,9 +333,10 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
         setHighlighted((highlighted + (event.key === "ArrowUp" ? -1 : 1) + matches.length) % matches.length);
       else insert(matches[highlighted] ?? matches[0]!);
     } else if (editing && event.key === "Escape") setEditing();
-    else if (event.key === "Escape" && phase === "compose" && !media.pending && !files.length && !input.value.trim()) {
+    else if (event.key === "Escape" && !editing && !media.pending && phase !== "running" && phase !== "writing") {
       const view = EditorView.findFromDOM(input);
-      actions.cancelCompose(id);
+      if (phase === "compose") actions.cancelCompose(id);
+      else actions.dismiss(id);
       if (view) restoreEditorFocus(view);
     } else if (!editing && event.key === "ArrowUp" && !event.altKey && !event.shiftKey && !modifier &&
         !files.length && !input.value && !input.selectionStart && !input.selectionEnd) {
@@ -423,8 +428,11 @@ function InlinePanel({ paint, actions }: PanelProps) {
   const { id, phase } = paint;
   const running = phase === "running" || phase === "writing";
   const conflict = phase === "conflict" || paint.hasDraft;
+  const sessionNow = actions.session(id);
   const closeTitle = conflict ? "收起写作"
-    : paint.queue.length ? "关闭并清除待发送消息" : "关闭";
+    : paint.queue.length ? "收起写作"
+    : phase === "compose" && (paint.prompt.trim() || !!sessionNow?.media?.hasInput()) ? "收起"
+    : "关闭";
   const area = useRef<HTMLTextAreaElement>(null);
   const quote = useQuote(text => {
     const input = area.current;
@@ -484,6 +492,38 @@ function InlinePanel({ paint, actions }: PanelProps) {
     h(InlineComposer, { paint, actions, selector, area }), quote.popup);
 }
 
+class InlineResumeChip extends WidgetType {
+  constructor(
+    private readonly id: string,
+    private readonly label: string,
+    private readonly actions: InlineActions
+  ) { super(); }
+
+  override eq(other: InlineResumeChip): boolean {
+    return other.id === this.id && other.label === this.label;
+  }
+
+  override toDOM(): HTMLElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "miao-inline-resume";
+    button.dataset.miaoInline = this.id;
+    button.textContent = this.label;
+    button.title = this.label;
+    button.setAttribute("aria-label", this.label);
+    button.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.actions.resume(this.id);
+    };
+    return button;
+  }
+
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
 class InlineBlock extends WidgetType {
   constructor(
     private readonly paint: InlinePaint,
@@ -501,7 +541,7 @@ class InlineBlock extends WidgetType {
       a.selectedAgent === b.selectedAgent && a.supportsSteer === b.supportsSteer && a.model === b.model && a.thinking === b.thinking &&
       a.waiting === b.waiting && a.nativeStatus === b.nativeStatus && a.retrying === b.retrying && a.turnStartedAt === b.turnStartedAt &&
       a.segmentSig === b.segmentSig && a.editSig === b.editSig && a.hasDraft === b.hasDraft &&
-      sameQueue(a.queue, b.queue);
+      a.resume === b.resume && sameQueue(a.queue, b.queue);
   }
 
   override toDOM(): HTMLElement {
@@ -578,6 +618,10 @@ function actionsFor(bridge: InlineBridge): InlineActions {
     setExpanded: (id, expanded) => bridge.inline.setExpanded(id, expanded),
     cancelCompose: id => bridge.inline.cancelCompose(id),
     dismiss: id => bridge.inline.dismiss(id),
+    resume: id => {
+      bridge.inline.resumeCompose(id);
+      focusInlineCompose(id);
+    },
     session: id => bridge.inline.sessions.get(id),
     undo: id => bridge.inline.undo(id),
     ui: bridge.ui,
@@ -622,7 +666,9 @@ const inlineField = StateField.define<DecorationSet>({
       for (const paint of effect.value) {
         const from = Math.max(0, Math.min(paint.from, tr.state.doc.length));
         widgets.push(Decoration.widget({
-          widget: new InlineBlock(paint, actions),
+          widget: paint.resume
+            ? new InlineResumeChip(paint.id, paint.hasDraft ? "继续讨论" : "继续写作", actions)
+            : new InlineBlock(paint, actions),
           block: true,
           side: -1
         }).range(from));
@@ -643,7 +689,14 @@ export type InlineBridge = {
 };
 
 function paintsFor(bridge: InlineBridge, path: string): InlinePaint[] {
-  return bridge.inline.visible(path).map(session => paintOf(session, bridge.inline));
+  const paints: InlinePaint[] = [];
+  for (const session of bridge.inline.list(path)) {
+    if (!session.quiet) paints.push(paintOf(session, bridge.inline));
+    else if (bridge.inline.resumeHint(session)) {
+      paints.push({ ...paintOf(session, bridge.inline), resume: true });
+    }
+  }
+  return paints;
 }
 
 /** Focus the compose textarea for a session — works even when the widget is already mounted. */

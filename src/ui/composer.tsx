@@ -155,27 +155,26 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     keepFocus.current = !!el && (el.ownerDocument.activeElement === el || keepFocus.current);
   }
   async function send(now = false) {
-    if (!canSend) return;
+    if (!canSend || composing.current) return;
     const el = area.current;
     keepFocus.current = !!el && (el.ownerDocument.activeElement === el || keepFocus.current);
     const saved = draft.snapshot(), outgoing = draft.messageText();
-    if (now && steer && canSteer) {
-      setSending(true);
-      try { await steer.send(outgoing); undo.current = []; redo.current = []; draft.clear(); setMenu(undefined); painted.current = -1; }
-      catch (failure) { actions.report(failure); }
-      finally { setSending(false); restoreComposerFocus(); }
-      return;
-    }
+    const immediate = now && canSteer ? steer : undefined;
+    undo.current = []; redo.current = [];
     holdHeight.current = preserveHeightOnSubmit;
     draft.clear();
     setMenu(undefined);
     painted.current = -1;
     setSending(true);
-    try { await submit(outgoing, saved.attachments); undo.current = []; redo.current = []; }
+    restoreComposerFocus();
+    try {
+      if (immediate) await immediate.send(outgoing);
+      else await submit(outgoing, saved.attachments);
+    }
     catch (failure) {
-      if (!draft.text && !draft.attachments.length && !draft.chips.length) draft.restore(saved);
+      draft.recover(saved);
       actions.report(failure);
-    } finally { setSending(false); restoreComposerFocus(); }
+    } finally { setSending(false); }
   }
   function restoreComposerFocus() {
     const el = area.current;
@@ -217,6 +216,11 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   const followLabel = steer?.runtime.agent === "claude" ? "停止并发送" : "补充";
   useLayoutEffect(() => { if (!canSend) setFollowOpen(false); }, [canSend]);
   return <>
+    {!!draft.failed.length && <button type="button" class="miao-text-button"
+      disabled={!empty || !!files.length || !!draft.pending || sending || !!editing}
+      onClick={() => { draft.focusQuote = true; draft.recover(draft.failed.shift()!); }}>
+      取回未发送的消息 · {draft.failed.length}
+    </button>}
     {queue && !queue.hidden && <Queued preview={actions.preview} queue={queue} editing={!!editing} onEdit={edit} onPromote={promote} />}
     <div class={"miao-composer" + (comment ? " is-comment" : "")} onDragOver={event => {
     if (!disabled && event.dataTransfer?.types.includes("Files")) event.preventDefault();
@@ -374,9 +378,9 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
             title="发送方式" aria-haspopup="menu" aria-expanded={followOpen}
             onClick={() => setFollowOpen(open => !open)}><Icon name="down" size={14} /></button>
           {followOpen && <Popover anchor={follow} close={() => setFollowOpen(false)} label="发送方式" width={168}>
-            <MenuItem text="排队发送" hint="↵" title="排队发送" onClick={() => { setFollowOpen(false); void send(); }} />
+            <MenuItem text="排队发送" hint="↵" title="排队发送" onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); void send(); }} />
             <MenuItem text={followLabel} hint="⌘↵" title={followLabel} disabled={!canSteer}
-              onClick={() => { setFollowOpen(false); void send(true); }} />
+              onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); void send(true); }} />
           </Popover>}
         </>}
       </>}

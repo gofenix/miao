@@ -32,6 +32,8 @@ export type Message = {
   replyId?: string;
   /** sourcePath alone is just the local renderer's link base. */
   sourceAttached?: true;
+  /** null records an intentionally unattached request. Never persist the editor buffer. */
+  retryNote?: Pick<NoteContext, "path" | "title" | "location"> | null;
   /** Sent by a separate read-only check, outside the interactive CLI session. */
   background?: true;
   backgroundDuring?: string;
@@ -48,7 +50,10 @@ export type ChatSession = RuntimeScope & {
   runtimeSessions?: Partial<Record<AgentKind, { id: string; count: number; protocol?: number }>>;
   sessionProtocol?: number;
 };
-export type ChatEntry = Pick<ChatSession, "id" | "title" | "updatedAt">;
+export type ChatEntry = Pick<ChatSession, "id" | "title" | "updatedAt"> & { empty?: boolean; thumbnail?: string };
+export function chatEntry({ id, title, updatedAt, messages }: ChatSession): ChatEntry {
+  return { id, title, updatedAt, empty: !messages.length, thumbnail: messages[0]?.attachments?.[0]?.path };
+}
 export type CommentThread = RuntimeScope & {
   runtimeChoice?: RuntimeChoice; personal?: boolean;
   id: string; anchor: TextAnchor; messages: Message[]; runtimeSession?: string; runtimeAgent?: AgentKind;
@@ -62,6 +67,7 @@ export type CommentThread = RuntimeScope & {
 export type NoteComments = { id: string; threads: CommentThread[] };
 export type NoteContext = {
   path: string; title: string;
+  location?: Range & { digest: string };
   /** Kept on the pending turn only. Offsets refer to this exact editor buffer. */
   editor?: { anchor: Range & { target: "body" }; snapshot: string };
 };

@@ -178,6 +178,23 @@ export class InlineAgent extends Observable {
     return session;
   }
 
+  /** Unsent compose text, follow-up, images, conflict draft, or queued turns. */
+  holdsDraft(id: string): boolean {
+    const session = this.sessions.get(id);
+    if (!session) return false;
+    const composeText = session.phase === "compose" && !!session.prompt.trim();
+    return !!(composeText || session.inputDraft || session.media?.hasInput() || session.draft ||
+      session.editingDraft || this.queues.has(id));
+  }
+
+  /** Quiet compose / conflict / follow-up that should stay reopenable at the original spot. */
+  resumeHint(session: InlineSession): boolean {
+    if (!session.quiet) return false;
+    // Applied writes already reopen from the slash receipt.
+    if (session.editRecord?.status === "applied" && !session.editRecord.reverted) return false;
+    return this.holdsDraft(session.id);
+  }
+
   /**
    * Open a single teal compose block at `at`, or reuse the one already there.
    * Protects non-empty drafts and in-flight runs — never stacks a second block.
@@ -274,7 +291,18 @@ export class InlineAgent extends Observable {
       } else this.scheduleQuiet(id);
       return;
     }
-    if (session.phase === "compose" || session.phase === "stopped" || session.phase === "error" || session.phase === "done") {
+    if (session.phase === "compose") {
+      // Empty close still discards. Typed text or images only collapse.
+      if (session.prompt.trim() || session.media?.hasInput()) {
+        session.quiet = true;
+        this.presence.remove(id);
+        this.publish();
+        return;
+      }
+      this.drop(id);
+      return;
+    }
+    if (session.phase === "stopped" || session.phase === "error" || session.phase === "done") {
       this.drop(id);
     }
   }
@@ -559,7 +587,7 @@ export class InlineAgent extends Observable {
     if (!session) return;
     if (session.phase === "running" || session.phase === "writing") return;
     // Closing the process view must not invalidate the applied block's actions.
-    if (session.draft || (session.phase === "done" && session.editRecord?.status === "applied" &&
+    if (this.holdsDraft(id) || (session.phase === "done" && session.editRecord?.status === "applied" &&
       !session.editRecord.reverted && !this.queues.has(id))) {
       session.quiet = true;
       session.expanded = false;
@@ -574,12 +602,18 @@ export class InlineAgent extends Observable {
   resumeCompose(id: string): void {
     const session = this.sessions.get(id);
     if (!session || this.active.has(id)) return;
-    if (session.draft) {
+    if (session.draft || (session.quiet && this.queues.has(id))) {
       session.quiet = false;
       this.publish();
       return;
     }
-    if (this.queues.has(id) || session.phase === "compose") return;
+    if (session.phase === "compose") {
+      if (!session.quiet) return;
+      session.quiet = false;
+      this.publish();
+      return;
+    }
+    if (this.queues.has(id)) return;
     clearTimeout(this.dropTimers.get(id));
     this.dropTimers.delete(id);
     if (session.phase === "done" && session.editRecord?.status === "applied" && !session.editRecord.reverted) {

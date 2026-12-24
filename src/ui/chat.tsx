@@ -16,7 +16,7 @@ import { Draft, refill, Icon, IconButton, useObservable, type UIActions } from "
 export type ChatProps = {
   chat: VaultChat; shape: Shape; setShape: (shape: Shape) => void; currentNote: () => NoteContext | undefined;
   currentNoteView?: () => MarkdownView | undefined;
-  openFile: OpenFile; draft: Draft; draftFor?: (id?: string) => Draft; actions: UIActions; runtime: RuntimeSelection;
+  openFile: OpenFile; draft: Draft; draftFor?: (id?: string) => Draft; peekDraft?: (id: string) => Draft | undefined; actions: UIActions; runtime: RuntimeSelection;
   companion?: {
     board: import("../core/companion").Companion;
     jump: (item: import("../core/companion").Finding) => void;
@@ -25,6 +25,14 @@ export type ChatProps = {
   onNewChat?: () => void;
   drag?: (event: JSX.TargetedPointerEvent<HTMLElement>) => void;
 };
+
+function recallMessage(chat: VaultChat, draft: Draft, ask: Message | undefined, actions: UIActions) {
+  // Older chats recorded the attachment only on the corresponding reply.
+  const reply = ask?.retryNote === undefined && ask?.replyId
+    ? chat.session?.messages.find(m => m.id === ask.replyId) : undefined;
+  const path = reply?.sourceAttached && reply.sourcePath;
+  refill(draft, ask && path ? { ...ask, retryNote: { path, title: path.split("/").at(-1)! } } : ask, actions);
+}
 
 // Only live replies and undo operations need a fresh snapshot on each update.
 // Capture status separately so completion is visible even after in-place mutation.
@@ -35,13 +43,13 @@ const MessageRow = memo(function MessageRow({ item, chat, text, draft, actions, 
   }) {
   const previous = () => chat.session?.messages.find(m => m.role === "user" && m.replyId === item.id);
   return <article class={"miao-message " + item.role} data-miao-message={item.id}>
-    {item.role === "user" && text && <div class="miao-question-tools">
-      <CopyMessage text={text} actions={actions} />
-      <button type="button" class="miao-icon-button" aria-label="重新编辑文字" title="重新编辑文字" onClick={() => refill(draft, text, actions)}><Icon name="pencil" size={14} /></button>
+    {item.role === "user" && (text || !!item.attachments?.length) && <div class="miao-question-tools">
+      {text && <CopyMessage text={text} actions={actions} />}
+      <button type="button" class="miao-icon-button" aria-label="重新编辑消息" title="重新编辑消息" onClick={() => recallMessage(chat, draft, item, actions)}><Icon name="pencil" size={14} /></button>
     </div>}
     <ReplyBody chatRow chatActions={!streaming && item.role === "assistant" ? {
         quote: value => draft.quote(value, { messageId: item.id, excerpt: value }),
-        retry: () => refill(draft, previous()?.text, actions)
+        retry: () => recallMessage(chat, draft, previous(), actions)
       } : undefined} header={item.role === "assistant"} message={item} actions={actions} source={source} openFile={openFile} streaming={streaming}
       undo={() => void chat.undoFiles(item.id).catch(actions.report)} undoDisabled={undoDisabled} />
   </article>;
@@ -57,7 +65,7 @@ function selectionLines(view?: MarkdownView) {
 
 const noCompanion = { subscribe: () => () => {} };
 
-export function ChatView({ chat, companion, shape, setShape, currentNote, currentNoteView, openFile, draft: fallback, draftFor, actions, runtime, onNewChat, drag }: ChatProps) {
+export function ChatView({ chat, companion, shape, setShape, currentNote, currentNoteView, openFile, draft: fallback, draftFor, peekDraft, actions, runtime, onNewChat, drag }: ChatProps) {
   useObservable(chat);
   useObservable(companion?.board ?? noCompanion);
   useObservable(runtime);
@@ -73,17 +81,29 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   const [focusWatch, setFocusWatch] = useState<{ watchId: string; findingId?: string }>();
   const close = useCallback(() => { setMenu(false); setFocusWatch(undefined); }, []);
   const session = chat.session;
+  const focusNew = useRef<string>();
+  useLayoutEffect(() => {
+    if (focusNew.current && focusNew.current === session?.id)
+      trigger.current?.closest(".miao-chat")?.querySelector<HTMLElement>(".miao-composer-input")?.focus({ preventScroll: true });
+    focusNew.current = undefined;
+  }, [session?.id]);
   const active = chat.active;
   const busy = !!active;
   const collapsed = shape === "collapsed";
   const floating = shape !== "docked";
   const items = chat.queue.filter(item => item.chatId === session?.id);
-  const note = currentNote(), agent = AGENT_LABELS[runtime.value.agent];
+  const pinned = draft.target;
+  const [, refreshTarget] = useState(0);
+  useLayoutEffect(() => draft.subscribe(() => {
+    if (draft.target !== pinned) refreshTarget(n => n + 1);
+  }), [draft, pinned]);
+  const attach = pinned === undefined ? chat.attachNote : !!pinned;
+  const note = pinned ?? currentNote(), agent = AGENT_LABELS[runtime.value.agent];
   const filename = note?.path.split("/").at(-1);
   const activeReply = active && session?.id === active.chatId ? session.messages.at(-1) : undefined;
   useLayoutEffect(() => {
     const doc = trigger.current?.ownerDocument;
-    if (!doc || collapsed || !chat.attachNote || !note) { setLines(""); return; }
+    if (!doc || collapsed || pinned !== undefined || !chat.attachNote || !note) { setLines(""); return; }
     const update = (event?: Event) => {
       if (event && doc.activeElement?.closest(".miao-chat")) return;
       const view = currentNoteView?.();
@@ -92,7 +112,7 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
     update();
     doc.addEventListener("selectionchange", update);
     return () => doc.removeEventListener("selectionchange", update);
-  }, [note?.path, chat.attachNote, shape, currentNoteView]);
+  }, [note?.path, pinned, chat.attachNote, shape, currentNoteView]);
   const scrollEnd = () => { if (log.current) followBottom(log.current, nearBottom); };
   useLayoutEffect(() => {
     setAway(false); nearBottom.current = true;
@@ -151,6 +171,7 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   function startNew() {
     chat.newChat();
     onNewChat?.();
+    focusNew.current = chat.session?.id;
   }
 
   async function submit(text: string, files: Attachment[], immediate = false) {
@@ -160,8 +181,8 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
     }
     const mentioned = mentionedAgent(text, runtime.agents);
     const choice = mentioned ? runtime.choiceFor(mentioned) : runtime.value;
-    let context = currentNote();
-    const view = chat.attachNote && context ? currentNoteView?.() : undefined;
+    let context: NoteContext | undefined = pinned === undefined ? currentNote() : pinned ?? undefined;
+    const view = pinned === undefined && chat.attachNote && context ? currentNoteView?.() : undefined;
     if (context && view?.file?.path === context.path && view.getMode() === "source") {
       const editor = view.editor;
       const from = editor.posToOffset(editor.getCursor("from"));
@@ -171,14 +192,24 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
     if (session?.id !== chat.session?.id) throw new Error("对话已切换，消息未发送。");
     if (immediate) {
       if (!active || active !== chat.active || active.chatId !== session?.id) throw new Error("当前回复已结束，请重新发送。");
-      if (!chat.matchesActiveNote(chat.attachNote ? context : undefined))
+      if (!chat.matchesActiveNote(attach ? context : undefined))
         throw new Error("笔记或选区已变化。未发送补充，请按回车加入队列。");
       return chat.steer(text);
     }
-    chat.send(text, files, context, choice, runtime.value, session ? undefined : runtime.choices);
+    chat.send(text, files, context, choice, runtime.value, session ? undefined : runtime.choices, attach);
     if (collapsed) setShape("expanded");
   }
 
+  const waiting = session && items.length > 0 && active && active.chatId !== session.id && !chat.paused.has(session.id);
+  const queueByChat = menu ? new Map([...chat.queue].reverse().map(item => [item.chatId, item])) : undefined;
+  const history = menu ? chat.entries.flatMap(entry => {
+    const saved = entry.id === session?.id ? draft : peekDraft?.(entry.id);
+    const queued = queueByChat?.get(entry.id);
+    const pending = saved?.text.slice(0, 80).trim() || saved?.chips[0]?.text || saved?.attachments[0]?.name || (saved?.failed.length ? "未发送的消息" : undefined);
+    if (!pending && !queued && !saved?.pending && entry.empty) return [];
+    const title = pending ? "草稿 · " + pending.slice(0, 40) : queued ? "排队 · " + (queued.text || "图片") : entry.title;
+    return [{ ...entry, title, thumbnail: saved?.attachments[0]?.path ?? queued?.attachments[0]?.path ?? entry.thumbnail }];
+  }) : [];
   return <section class="miao-chat">
     <header class="miao-chat-header" onPointerDown={drag}>
       {companion && <button type="button" class="miao-icon-button miao-companion-button" aria-label={catAction}
@@ -198,9 +229,9 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       {menu && <Popover anchor={trigger} close={close} width={248} label="对话列表">
         {companion && <FollowMenu board={companion.board} focusWatch={focusWatch} jump={item => { close(); companion.jump(item); }} />}
         <MenuItem text="新建对话" onClick={() => pick(startNew)} />
-        {!!chat.entries.length && <><div class="miao-menu-divider" /><div class="miao-menu-caption">历史对话</div>
-          <div class="miao-model-list">{chat.entries.map(entry =>
-            <MenuItem key={entry.id} text={entry.title} checked={entry.id === session?.id} onClick={() => pick(() => void chat.select(entry.id).catch(actions.report))} />
+        {!!history.length && <><div class="miao-menu-divider" /><div class="miao-menu-caption">历史对话</div>
+          <div class="miao-model-list">{history.map(entry =>
+            <MenuItem key={entry.id} thumbnail={entry.thumbnail && actions.preview?.(entry.thumbnail)} text={entry.title} subtext={new Date(entry.updatedAt).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} checked={entry.id === session?.id} onClick={() => pick(() => void chat.select(entry.id).catch(actions.report))} />
           )}</div></>}
         <div class="miao-menu-divider" />
         <MenuItem text="删除当前对话" disabled={!session || session.id === active?.chatId || !!chat.undoing} onClick={() => pick(() => {
@@ -223,7 +254,7 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
     }}>
       {quote.popup}
       <div ref={transcript}>
-        {!session?.messages.length && <div class="miao-empty"><Miao state="curious" size={68} /><strong>和你的知识库聊一聊</strong>
+        {!session?.messages.length && !items.length && <div class="miao-empty"><Miao state="curious" size={68} /><strong>和你的知识库聊一聊</strong>
           <span>查找笔记、梳理思路，或把想法写下来。</span>
         </div>}
         {session?.messages.map(item => {
@@ -240,9 +271,12 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
         nearBottom.current = true; setAway(false); scrollEnd();
         if (hasCurrentUnread) companion?.checkVisible?.();
       }}>↓ 回到最新</button>}
+      {waiting && <button class="miao-text-button miao-chat-wait" type="button" onClick={() => void chat.select(active.chatId).catch(actions.report)}>
+        等待「{chat.entries.find(e => e.id === active.chatId)?.title ?? "上一段对话"}」结束 · 查看
+      </button>}
       <Composer key={session?.id ?? ""} scope={session?.id} recall={() => {
         const last = session?.messages.slice().reverse().find(m => m.role === "user");
-        if (last?.text) refill(draft, last.text, actions);
+        if (last) recallMessage(chat, draft, last, actions);
       }} draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={busy ? "继续回复…" : "询问 " + agent + "…"}
         queue={session && items.length ? {
           items, hidden: collapsed, action: key => chat.queuedAction(key), promote: key => chat.promoteQueued(key),
@@ -251,7 +285,11 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
         } : undefined}
         steer={activeReply?.agent && active?.canSteer && active.item.runtime ? { runtime: active.item.runtime, send: text => submit(text, [], true) } : undefined}
         stop={active && session?.id === active.chatId ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
-        leading={note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
+        leading={pinned !== undefined ? <button type="button" class={"miao-pill miao-note-context" + (pinned ? " is-on" : "")}
+          title={(pinned?.path ?? "未附带笔记") + " · 点击恢复当前笔记设置"} onClick={() => draft.releaseTarget()}>
+          <Icon name="file" size={14} /><span>{pinned ? filename : "未附带笔记"}</span>
+          {pinned?.location && <small>{pinned.location.from === pinned.location.to ? "原位置" : "原选区"}</small>}
+        </button> : note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
           aria-label={chat.attachNote ? "已附带当前笔记：" + note.path + "（点击取消）" : "附带当前笔记：" + note.path}
           title={[note.path, lines].filter(Boolean).join(" · ")} aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
           {chat.attachNote ? <><Icon name="file" size={14} /><span>{filename}</span>{lines && <small>{lines}</small>}</> : <><Icon name="plus" size={13} /><span>附带 <span class="miao-note-name">{filename}</span><span class="miao-note-short">笔记</span></span></>}

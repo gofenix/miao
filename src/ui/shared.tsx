@@ -1,9 +1,10 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Observable } from "../core/observable";
-import { uid, type Attachment } from "../core/types";
+import { uid, type Message, type Attachment } from "../core/types";
 import { compact, insertAt, partsLength, serializeDraft, splitSent, userText, type DraftPart, type QuoteChip, type QuoteSource } from "./quoteDraft";
 export type UIActions = {
+  duplicate?: (file: Attachment) => Promise<Attachment>;
   attach: (file: File) => Promise<Attachment>;
   remove: (path: string) => Promise<void>;
   preview?: (path: string) => string | undefined;
@@ -12,6 +13,19 @@ export type UIActions = {
   report: (error: unknown) => void;
 };
 export class Draft extends Observable {
+  target: Message["retryNote"];
+  releaseTarget() { this.target = undefined; this.publish(); }
+  failed: ReturnType<Draft["snapshot"]>[] = [];
+  recover(saved: ReturnType<Draft["snapshot"]>) {
+    if (this.closed) return;
+    if (!this.text && !this.pending && !this.chips.length && !this.attachments.length) {
+      this.target = saved.target;
+      this.restore(saved);
+    } else {
+      this.failed.push(saved);
+      this.publish();
+    }
+  }
   text: string;
   attachments: Attachment[] = [];
   parts: DraftPart[] = [];
@@ -71,8 +85,8 @@ export class Draft extends Observable {
     this.syncText();
     this.publish();
   }
-  snapshot(): { parts: DraftPart[]; chips: QuoteChip[]; attachments: Attachment[]; caret: number } {
-    return { parts: this.parts.map(part => ({ ...part })), chips: this.chips.map(chip => ({ ...chip, source: chip.source && { ...chip.source } })), attachments: this.attachments, caret: this.caret };
+  snapshot(): { target?: Message["retryNote"]; parts: DraftPart[]; chips: QuoteChip[]; attachments: Attachment[]; caret: number } {
+    return { target: this.target, parts: this.parts.map(part => ({ ...part })), chips: this.chips.map(chip => ({ ...chip, source: chip.source && { ...chip.source } })), attachments: this.attachments, caret: this.caret };
   }
   restore(saved: ReturnType<Draft["snapshot"]>): void {
     this.parts = saved.parts;
@@ -115,6 +129,21 @@ export class Draft extends Observable {
   }
   private syncText(): void { this.text = userText(this.parts); }
   private bump(): void { this.epoch++; }
+  async copyImages(files: Attachment[], actions: UIActions) {
+    this.pending++;
+    this.publish();
+    const copies: Attachment[] = [];
+    try {
+      if (!actions.duplicate) throw new Error("无法复制图片。");
+      for (const file of files) copies.push(await actions.duplicate(file));
+      if (!this.closed) this.attachments = [...this.attachments, ...copies.splice(0)];
+    } catch (error) { actions.report(error); }
+    finally {
+      for (const file of copies) void actions.remove(file.path).catch(actions.report);
+      this.pending--;
+      this.publish();
+    }
+  }
   async attach(files: File[], actions: UIActions): Promise<void> {
     this.pending++;
     this.publish();
@@ -134,12 +163,13 @@ export class Draft extends Observable {
     this.publish();
   }
   clear(): void {
+    this.target = undefined;
     this.chips = []; this.parts = []; this.caret = 0; this.focusQuote = false;
     this.text = ""; this.attachments = []; this.bump(); this.publish();
   }
   dispose(actions: UIActions): void {
     this.closed = true;
-    for (const file of this.attachments) void actions.remove(file.path).catch(actions.report);
+    for (const file of [...this.attachments, ...this.failed.splice(0).flatMap(entry => entry.attachments)]) void actions.remove(file.path).catch(actions.report);
     this.clear();
   }
 }
@@ -157,12 +187,14 @@ export function commentDraftFilled(root: ParentNode | null | undefined): boolean
   }
   return false;
 }
-export function refill(draft: Draft, text: string | undefined, actions: UIActions) {
-  if (!text) return actions.report(new Error("没有可编辑的文字。"));
+export function refill(draft: Draft, item: Message | undefined, actions: UIActions) {
+  if (!item || (!item.text && !item.attachments?.length)) return actions.report(new Error("没有可编辑的文字。"));
   if (draft.text || draft.pending || draft.attachments.length || draft.quotes.length)
     return actions.report(new Error("请先处理输入框中的草稿。"));
   draft.focusQuote = true;
-  draft.load(text);
+  draft.target = item.retryNote;
+  draft.load(item.text);
+  if (item.attachments?.length) void draft.copyImages(item.attachments, actions);
 }
 
 export function useObservable(value: Pick<Observable, "subscribe">): void {

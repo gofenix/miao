@@ -373,7 +373,9 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
 
   // Before a tool finishes, the live prose may already be in the expanded timeline.
   // Only the host can confirm that a proposed edit reached the note.
-  const prose = state.phase === "writing" || state.phase === "error" || state.phase === "conflict" || state.phase === "stopped" ||
+  // Conflict keeps the body safe and still shows the agent's last words so the
+  // discussion can continue in place. Writing/error/stopped keep the previous hide.
+  const prose = state.phase === "writing" || state.phase === "error" || state.phase === "stopped" ||
     expanded && count === state.segments?.length && state.segments.some(item => item.type === "text")
     ? "" : replyProse(state.segments, state.liveText);
   let live = host.querySelector(".miao-inline-live") as HTMLElement | null;

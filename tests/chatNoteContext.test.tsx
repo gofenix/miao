@@ -120,3 +120,32 @@ it.each([
     chat.dispose();
   }
 });
+
+it.each(["照图改这里", ""])("resends %s with independent images and the original destination across tabs", async text => {
+  const bind = vi.fn(async () => undefined);
+  const chat = new VaultChat({ list: async () => [], get: async () => undefined, save: async () => {}, delete: async () => [] },
+    async () => { throw Error("offline"); }, vi.fn(), vi.fn(), undefined, bind);
+  const original = { path: "a.md", title: "A", editor: { snapshot: "abcd", anchor: { from: 1, to: 3, target: "body" as const } } };
+  chat.send(text, [{path: "original", name: "pic.png"}], original);
+  await vi.waitFor(() => expect(chat.active).toBeUndefined());
+  const host = document.createElement("div"), draft = new Draft();
+  document.body.append(host);
+  const runtime = new RuntimeSelection({}, { agent: "pi", model: "", thinking: "" }, vi.fn());
+  const duplicate = vi.fn(async () => ({path:"copy",name:"pic.png"}));
+  act(() => render(<ChatView chat={chat} shape="expanded" setShape={vi.fn()} openFile={vi.fn()}
+    currentNote={() => ({path:"b.md",title:"B"})} draft={draft} runtime={runtime}
+    actions={{attach:vi.fn(), duplicate, remove:vi.fn(), report:vi.fn()}} />, host));
+  try {
+    await act(async () => { [...host.querySelectorAll("button")].find(b => b.textContent === "重新编辑问题")!.click(); });
+    expect(draft.attachments[0]?.path).toBe("copy");
+    expect(host.querySelector(".miao-note-context")!.textContent).toContain("a.md");
+    await act(async () => { host.querySelector<HTMLButtonElement>(".miao-send")!.click(); });
+    await vi.waitFor(() => expect(chat.active).toBeUndefined());
+    expect(bind.mock.calls.at(-1)).toEqual([expect.objectContaining({path:"a.md", location:expect.objectContaining({from:1,to:3})})]);
+    expect(chat.session!.messages.filter(m=>m.role==="user").map(m=>m.attachments?.[0]?.path)).toEqual(["original","copy"]);
+    expect(JSON.stringify(chat.session)).not.toContain("abcd");
+    expect(draft.target).toBeUndefined();
+    await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!.click(); });
+    expect(document.activeElement).toBe(host.querySelector(".miao-composer-input"));
+  } finally { act(() => render(null,host)); host.remove(); chat.dispose(); }
+});
