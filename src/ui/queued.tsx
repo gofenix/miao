@@ -1,9 +1,10 @@
+import { Attachments } from "./attachments";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { QueuedAction } from "../core/queuedTurn";
 import type { QueuedFollowUp } from "../core/types";
 import { AGENT_LABELS } from "../runtime/runtimeSelection";
-import { Icon } from "./shared";
+import { Icon, type UIActions } from "./shared";
 
 export type QueueRow = Pick<QueuedFollowUp, "id" | "text" | "runtime"> & {
   attachments?: QueuedFollowUp["attachments"]; correction?: boolean;
@@ -21,7 +22,8 @@ export type ComposerQueue = {
 
 const hints = { steer: "立即补充到当前轮", restart: "停止当前轮并发送", send: "立即发送", busy: "正在发送，请稍候" };
 
-export function Queued({ queue, editing, editor, onEdit, onPromote }: {
+export function Queued({ preview, queue, editing, editor, onEdit, onPromote }: {
+  preview?: UIActions["preview"];
   editor?: { id: string; node: ComponentChildren };
   queue: ComposerQueue; editing: boolean; onEdit: (item: QueueRow) => void; onPromote: (item: QueueRow) => void;
 }) {
@@ -38,6 +40,7 @@ export function Queued({ queue, editing, editor, onEdit, onPromote }: {
       const label = AGENT_LABELS[item.runtime?.agent ?? "pi"] + " · " + (item.text || item.attachments?.[0]?.name || "");
       return <div key={item.id} class="miao-queue-item">
         {editor?.id === item.id ? editor.node : <span title={label}>{label}</span>}
+        {preview && !!item.attachments?.length && <Attachments files={item.attachments} size="queue" preview={preview} />}
         <button class="miao-queue-send" type="button" disabled={disabled || !action} title={hint} aria-label={hint}
           onClick={() => onPromote(item)}><Icon name="send" size={14} /></button>
         <button type="button" disabled={disabled || item.correction} title={item.correction ? "停止后重发的消息无法编辑" : "编辑待发送消息"} aria-label="编辑待发送消息" onClick={() => onEdit(item)}>

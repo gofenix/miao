@@ -1,3 +1,4 @@
+import { Attachments } from "../ui/attachments";
 import { Facet, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import { Fragment, h, render } from "preact";
@@ -148,10 +149,10 @@ function History({ paint, actions }: PanelProps) {
   const entries = useMemo(() => {
     if (!loaded) return null;
     return actions.session(paint.id)?.messages.slice(0, paint.historyEnd).map(item => {
-      const text = item.role === "user" ? [item.text, item.attachments?.map(file => file.name).join("、")].filter(Boolean).join("\n") : replyProse(item.segments, item.text);
-      return text.trim() && h("div", { class: "miao-inline-history-entry", key: item.id },
+      const text = item.role === "user" ? item.text : replyProse(item.segments, item.text);
+      return (!!text.trim() || !!item.attachments?.length) && h("div", { class: "miao-inline-history-entry", key: item.id },
         h("strong", null, item.role === "user" ? "我" : item.agent ? AGENT_LABELS[item.agent] : "AI"),
-        h("div", null, text), copyMessage(item.text, actions.report));
+        text && h("div", null, text), item.attachments?.length ? h(Attachments, { files: item.attachments, preview: actions.ui?.preview }) : null, copyMessage(item.text, actions.report));
     });
   }, [loaded, paint.id, paint.historyEnd]);
   return h("details", { class: "miao-inline-history", onToggle: event => {
@@ -356,18 +357,14 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
   };
   return h(Fragment, null,
     queue.items.length > 0 && h("div", { class: "miao-inline-queue" }, h(Queued, {
-      queue, editing: !!editing || steering, onPromote: row => promote(row.id),
+      preview: ui?.preview, queue, editing: !!editing || steering, onPromote: row => promote(row.id),
       onEdit: row => setEditing({ id: row.id, text: row.text })
     })),
     h("div", { class: "miao-composer miao-inline-body",
       onDragOver: (event: DragEvent) => { if (ui && !editing && event.dataTransfer?.types.includes("Files")) event.preventDefault(); },
       onDrop: (event: DragEvent) => add(event.dataTransfer?.files, event) },
-      !!files.length && h("div", { class: "miao-thumbnails" }, files.map(file => {
-        const src = ui?.preview?.(file.path);
-        return h("div", { key: file.path },
-          src ? h("img", { src, alt: file.name, title: file.name }) : h(Icon, { name: "clip" }),
-          !editing && ui && h("button", { type: "button", "aria-label": "移除 " + file.name, onClick: () => media.remove(file, ui) }, "×"));
-      })),
+      !!files.length && h(Attachments, { files, size: "draft", preview: ui?.preview,
+        remove: !editing && ui ? file => media.remove(file, ui) : undefined }),
       !!matches.length && h("div", { class: "miao-mention", id: id + "-mentions", role: "listbox", "aria-label": "提及 Agent" },
         matches.map((agent, index) => h("button", { key: agent, type: "button", role: "option",
           id: id + "-mention-" + index, "aria-selected": index === highlighted,
@@ -474,9 +471,9 @@ function InlinePanel({ paint, actions }: PanelProps) {
           "aria-label": closeTitle, onClick: () => phase === "compose" ? actions.cancelCompose(id) : actions.dismiss(id) },
         h(Icon, { name: "close", size: 16 })))),
     history,
-    phase !== "compose" && h("div", { class: "miao-inline-question", hidden: running && !paint.expanded },
-      h("div", { class: "miao-inline-asked", tabIndex: -1 }, paint.asked,
-        sent?.length ? (paint.asked ? " · " : "") + sent.length + " 张图片" : null),
+    phase !== "compose" && h("div", { class: "miao-inline-question", hidden: running && !paint.expanded && !sent?.length },
+      paint.asked && h("div", { class: "miao-inline-asked", tabIndex: -1, hidden: running && !paint.expanded }, paint.asked),
+      sent?.length ? h(Attachments, { files: sent, preview: actions.ui?.preview }) : null,
       copyMessage(paint.asked, actions.report)),
     phase !== "compose" && h("div", { ref: progress, class: "miao-inline-progress miao-work", tabIndex: -1, onMouseUp: quote.onMouseUp, onKeyUp: quote.onKeyUp }),
     (paint.undoable || !!retry) && h("div", { class: "miao-inline-receipt" },

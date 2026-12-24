@@ -88,12 +88,12 @@ it("retains pasted images across widget remounts and sends or releases them exac
     view.destroy();
     view = mount();
     area = await input();
-    await vi.waitFor(() => expect(document.querySelector(".miao-thumbnails")).toBeTruthy());
+    await vi.waitFor(() => expect(document.querySelector(".miao-thumbnails.is-draft")).toBeTruthy());
     key(area, "Enter");
     await vi.waitFor(() => expect(execute.mock.calls[0]?.[0].request.images).toEqual(["a/1.png"]));
     await vi.waitFor(() => expect(document.querySelector(".miao-inline-stop")).toBeTruthy());
     paste(area, "2.png");
-    await vi.waitFor(() => expect(document.querySelector(".miao-thumbnails")).toBeTruthy());
+    await vi.waitFor(() => expect(document.querySelector(".miao-thumbnails.is-draft")).toBeTruthy());
     key(area, "Enter");
     const pending = inline.queueOf(session.id)[0]!;
     expect(pending.attachments?.[0]?.name).toBe("2.png");

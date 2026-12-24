@@ -1,3 +1,4 @@
+import { Attachments } from "./attachments";
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { uid, type Attachment } from "../core/types";
@@ -216,17 +217,15 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   const followLabel = steer?.runtime.agent === "claude" ? "停止并发送" : "补充";
   useLayoutEffect(() => { if (!canSend) setFollowOpen(false); }, [canSend]);
   return <>
-    {queue && !queue.hidden && <Queued queue={queue} editing={!!editing} onEdit={edit} onPromote={promote} />}
+    {queue && !queue.hidden && <Queued preview={actions.preview} queue={queue} editing={!!editing} onEdit={edit} onPromote={promote} />}
     <div class={"miao-composer" + (comment ? " is-comment" : "")} onDragOver={event => {
     if (!disabled && event.dataTransfer?.types.includes("Files")) event.preventDefault();
   }} onDrop={event => {
     const images = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith("image/"));
     if (images.length) { event.preventDefault(); event.stopPropagation(); if (!disabled) add(images); }
   }}>
-    {!!files.length && <div class="miao-thumbnails">{files.map(file => <div key={file.path}>
-      {actions.preview?.(file.path) ? <img src={actions.preview(file.path)} alt={file.name} title={file.name} /> : <Icon name="clip" />}
-      {!editing && <button type="button" aria-label={"移除 " + file.name} onClick={() => draft.remove(file, actions)}>×</button>}
-    </div>)}</div>}
+    {!!files.length && <Attachments size="draft" files={files} preview={actions.preview}
+      remove={editing ? undefined : file => draft.remove(file, actions)} />}
     <span id={inputLabelId} hidden>{placeholder}</span>
     <div aria-labelledby={inputLabelId} ref={area} className="miao-composer-input" role="textbox" aria-multiline="true"
       aria-placeholder={editing ? "编辑待发送消息" : placeholder} data-placeholder={editing ? "编辑待发送消息" : placeholder}

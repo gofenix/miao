@@ -1,3 +1,4 @@
+import { Attachments } from "./attachments";
 import { memo } from "preact/compat";
 import { elapsedText, liveStatus, toolSummary } from "./toolSummary";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -364,7 +365,7 @@ export function ReplyBody({ chatRow, chatActions, message, source, actions, stre
     {segments.length ? segments.slice(live && chatRow ? 0 : count).map((segment, index) => segment.type === "text" &&
       <div class="miao-reply-segment" key={index + (live && chatRow ? 0 : count)}>{body(segment.text)}</div>
     ) : message.text ? body(message.text) : null}
-    {!!message.attachments?.length && <div class="miao-files">{message.attachments.map(file => <span key={file.path}><Icon name="clip" size={13} />{file.name}</span>)}</div>}
+    {!!message.attachments?.length && <Attachments files={message.attachments} preview={actions.preview} />}
     {chatActions && <div class="miao-answer-tools">
       {answer && <><CopyMessage text={answer} actions={actions} />
         <button type="button" class="miao-icon-button" title="引用回答" aria-label="引用回答" onClick={() => chatActions.quote(answer)}><Icon name="quote" size={14} /></button></>}

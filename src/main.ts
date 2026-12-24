@@ -158,7 +158,8 @@ export default class MiaoObsidian extends Plugin {
   private readonly actions: UIActions = {
     attach: file => this.storage.attach(file),
     remove: path => this.storage.removeAttachment(path),
-    preview: relative => this.adapter.getResourcePath(this.storage.path(relative)),
+    preview: relative => /^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i.test(relative)
+      ? this.adapter.getResourcePath(this.storage.path(relative)) : undefined,
     markdown: (text, el, sourcePath, ready) => {
       const component = new Component();
       component.load();
