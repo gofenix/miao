@@ -246,3 +246,22 @@ it("renders pre-tool narration only once when expanding a live command", () => {
   expect(host.textContent?.match(/核对中/g)).toHaveLength(1);
   destroyInlineProgress(host);
 });
+
+it("preserves the live text node under a selection as the next tokens arrive", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const update = (liveText: string) => syncInlineProgress(host, {
+    phase: "running", liveText, segmentSig: liveText, expanded: false
+  }, { setExpanded: () => {} });
+  try {
+    update("海风");
+    const node = host.querySelector(".miao-inline-live-body")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, 2);
+    document.getSelection()!.addRange(range);
+    update("海风吹过");
+    expect(host.querySelector(".miao-inline-live-body")!.firstChild).toBe(node);
+    expect(range.toString()).toBe("海风");
+    expect(node.textContent).toBe("海风吹过");
+  } finally { document.getSelection()?.removeAllRanges(); destroyInlineProgress(host); host.remove(); }
+});

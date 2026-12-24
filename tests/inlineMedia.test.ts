@@ -104,3 +104,32 @@ it("retains pasted images across widget remounts and sends or releases them exac
   expect(ui.remove).toHaveBeenCalledWith("a/1.png");
   expect(ui.remove).toHaveBeenCalledTimes(2);
 });
+
+it("copies the original multiline request and leaves selection events to the widget", async () => {
+  const { mount, session, inline, execute, input } = fixture();
+  const view = mount();
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  try {
+    await input();
+    const text = "请改写第一段。\n\n保留语气。";
+    const pending = inline.send(session.id, text);
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    inline.setExpanded(session.id, true);
+    const asked = await vi.waitFor(() => {
+      const el = view.dom.querySelector<HTMLElement>(".miao-inline-asked");
+      expect(el?.textContent).toBe(text);
+      return el!;
+    });
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    asked.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(false);
+    const copy = new ClipboardEvent("copy", { bubbles: true, cancelable: true });
+    asked.dispatchEvent(copy);
+    expect(copy.defaultPrevented).toBe(false);
+    view.dom.querySelector<HTMLButtonElement>('[aria-label="复制消息"]')!.click();
+    expect(write).toHaveBeenCalledWith(text);
+    expect(view.state.doc.toString()).toBe("text");
+    inline.stop(session.id);
+    await pending;
+  } finally { write.mockRestore(); view.destroy(); inline.dispose(); }
+});

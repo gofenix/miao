@@ -16,7 +16,7 @@ import { useQuote } from "../ui/quote";
 import { quoteMarkdown } from "../ui/quoteDraft";
 import type { Attachment } from "../core/types";
 import { RuntimeSelector } from "../ui/runtimeSelector";
-import { destroyInlineProgress, processLength, replyProse, statusLabel, syncInlineProgress } from "./inlineProgress";
+import { copyText, destroyInlineProgress, processLength, replyProse, statusLabel, syncInlineProgress } from "./inlineProgress";
 import { restoreEditorFocus } from "./slashReceipt";
 import { scrollDeltaForBlockResize } from "./presenceLayout";
 
@@ -137,6 +137,12 @@ function sameQueue(a: InlinePaint["queue"], b: InlinePaint["queue"]): boolean {
 
 type PanelProps = { paint: InlinePaint; actions: InlineActions };
 
+function copyMessage(text: string, report: InlineActions["report"]) {
+  return text && h("button", { type: "button", class: "miao-text-button miao-inline-copy",
+    title: "复制消息", "aria-label": "复制消息",
+    onClick: () => void copyText(text, report) }, h(Icon, { name: "copy", size: 14 }));
+}
+
 function History({ paint, actions }: PanelProps) {
   const [loaded, setLoaded] = useState(false);
   const entries = useMemo(() => {
@@ -145,12 +151,12 @@ function History({ paint, actions }: PanelProps) {
       const text = item.role === "user" ? [item.text, item.attachments?.map(file => file.name).join("、")].filter(Boolean).join("\n") : replyProse(item.segments, item.text);
       return text.trim() && h("div", { class: "miao-inline-history-entry", key: item.id },
         h("strong", null, item.role === "user" ? "我" : item.agent ? AGENT_LABELS[item.agent] : "AI"),
-        h("div", null, text));
+        h("div", null, text), copyMessage(item.text, actions.report));
     });
   }, [loaded, paint.id, paint.historyEnd]);
   return h("details", { class: "miao-inline-history", onToggle: event => {
     if ((event.currentTarget as HTMLDetailsElement).open) setLoaded(true);
-  } }, h("summary", null, "之前的对话"), loaded && h("div", { class: "miao-inline-history-content" }, entries));
+  } }, h("summary", null, "之前的对话"), loaded && h("div", { class: "miao-inline-history-content", tabIndex: -1 }, entries));
 }
 
 function growInlineInput(input: HTMLTextAreaElement) {
@@ -468,8 +474,11 @@ function InlinePanel({ paint, actions }: PanelProps) {
           "aria-label": closeTitle, onClick: () => phase === "compose" ? actions.cancelCompose(id) : actions.dismiss(id) },
         h(Icon, { name: "close", size: 16 })))),
     history,
-    phase !== "compose" && h("div", { class: "miao-inline-asked", hidden: running && !paint.expanded }, paint.asked, sent?.length ? (paint.asked ? " · " : "") + sent.length + " 张图片" : null),
-    phase !== "compose" && h("div", { ref: progress, class: "miao-inline-progress miao-work", onMouseUp: quote.onMouseUp, onKeyUp: quote.onKeyUp }),
+    phase !== "compose" && h("div", { class: "miao-inline-question", hidden: running && !paint.expanded },
+      h("div", { class: "miao-inline-asked", tabIndex: -1 }, paint.asked,
+        sent?.length ? (paint.asked ? " · " : "") + sent.length + " 张图片" : null),
+      copyMessage(paint.asked, actions.report)),
+    phase !== "compose" && h("div", { ref: progress, class: "miao-inline-progress miao-work", tabIndex: -1, onMouseUp: quote.onMouseUp, onKeyUp: quote.onKeyUp }),
     (paint.undoable || !!retry) && h("div", { class: "miao-inline-receipt" },
       paint.undoable && h("button", { type: "button", class: "miao-text-button miao-inline-undo",
         onClick: () => void Promise.resolve(actions.undo(id)).catch(actions.report) }, "撤销修改"),
@@ -541,8 +550,9 @@ class InlineBlock extends WidgetType {
   override ignoreEvent(event: Event): boolean {
     const target = event.target;
     if (!(target instanceof Element)) return false;
-    if (target.closest("textarea, input, button, details, summary, .miao-menu-host, .miao-runtime-selector")) return true;
-    return false;
+    // Let the browser own selections and clipboard events inside the widget.
+    // CodeMirror otherwise selects (and copies) the underlying note line.
+    return !!target.closest("textarea, input, button, details, summary, .miao-menu-host, .miao-runtime-selector, .miao-inline-question, .miao-inline-progress");
   }
 
   private render(root: HTMLElement): void {

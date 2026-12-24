@@ -103,7 +103,7 @@ export function clearElapsed(host: HTMLElement): void {
   elapsedTimers.delete(host);
 }
 
-async function copyText(text: string, report?: (error: unknown) => void): Promise<void> {
+export async function copyText(text: string, report?: (error: unknown) => void): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
   } catch (error) {
@@ -393,7 +393,10 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       host.append(live);
     }
     const body = live.querySelector(".miao-inline-live-body") as HTMLElement;
-    if (body.textContent !== prose) body.textContent = prose;
+    const node = body.firstChild;
+    if (node instanceof Text && prose.startsWith(node.data)) {
+      if (prose.length > node.length) node.appendData(prose.slice(node.length));
+    } else body.textContent = prose;
     const copy = live.querySelector(".miao-inline-copy") as HTMLButtonElement;
     copy.onclick = event => {
       event.preventDefault();

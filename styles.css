@@ -1045,6 +1045,10 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .miao-elapsed { flex: none; font-variant-numeric: tabular-nums; }
 .cm-editor .miao-inline-bar button.miao-inline-cancel { padding: 0; width: 22px; height: 22px; }
 .cm-editor .miao-inline-bar .miao-inline-runtime { color: var(--miao-author-color); }
+.cm-editor :is(.miao-inline-question, .miao-inline-history-entry) { position: relative; padding-right: 26px; }
+.cm-editor :is(.miao-inline-asked, .miao-inline-history-content, .miao-inline-progress) {
+  user-select: text; cursor: text; outline: none;
+}
 .cm-editor .miao-inline-asked, .cm-editor .miao-inline-history-entry > div {
   white-space: pre-wrap; max-height: 112px; overflow: auto; overscroll-behavior: contain; font-size: 13px;
 }
@@ -1118,9 +1122,9 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .cm-editor .miao-inline-live-body {
   white-space: pre-wrap; max-height: 200px; overflow: auto; overscroll-behavior: contain; padding-right: 26px;
 }
-.cm-editor .miao-inline-live button.miao-inline-copy { position: absolute; right: 0; top: 0; width: 22px; height: 22px; padding: 0; }
+.cm-editor :is(.miao-inline-live, .miao-inline-question, .miao-inline-history-entry) > button.miao-inline-copy { position: absolute; right: 0; top: 0; width: 22px; height: 22px; padding: 0; }
 @media (hover: hover) and (pointer: fine) {
-  .cm-editor .miao-inline-live:not(:hover, :focus-within) .miao-inline-copy { opacity: 0; pointer-events: none; }
+  .cm-editor :is(.miao-inline-live, .miao-inline-question, .miao-inline-history-entry):not(:hover, :focus-within) > .miao-inline-copy { opacity: 0; pointer-events: none; }
 }
 .cm-editor .miao-inline-block .miao-tool-step > summary {
   display: flex; align-items: center; gap: 7px; list-style: none; cursor: pointer;
