@@ -24,8 +24,14 @@ const marks = StateField.define<DecorationSet>({
 export type EditorBridge = CommentBridge & {
   path: (view: EditorView) => string | undefined;
 };
+// Obsidian reuses the file metadata in cell editors, but their offsets and text
+// belong to a single cell. They must never update the note's shared anchors.
+export function nestedEditor(view: Pick<EditorView, "dom">): boolean {
+  return !!view.dom.parentElement?.closest(".cm-editor, .cm-table-widget, .internal-embed");
+}
+
 export function commentEditorExtension(bridge: EditorBridge): Extension {
-  return [marks, ViewPlugin.define(view => new FloatingCommentLayer(view, bridge))];
+  return [marks, ViewPlugin.define(view => nestedEditor(view) ? {} : new FloatingCommentLayer(view, bridge))];
 }
 const layers = new WeakMap<HTMLElement, FloatingCommentLayer>();
 export function focusEditorDraft(editor: HTMLElement): void { layers.get(editor)?.focusDraft(); }

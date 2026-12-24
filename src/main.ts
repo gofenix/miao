@@ -3,11 +3,12 @@ import { Companion, type Finding, type Signal } from "./core/companion";
 import { followUp, noteSnapshot } from "./runtime/followUp";
 import { MIAO_ICON, ribbonCat } from "./ui/miao";
 import path from "node:path";
+import { localAccess } from "./runtime/localAccess";
 import { realpath } from "node:fs/promises";
 import {
   addIcon, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Notice, Plugin, TFile, TFolder, Vault, normalizePath, setIcon, type Editor, type TAbstractFile
 } from "obsidian";
-import { commentEditorExtension, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
+import { commentEditorExtension, nestedEditor, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
 import { editLocationFlash, flashEditLine } from "./editor/editLocationFlash";
 import { appliedEditExtension, receiptGroups, revealSlash } from "./editor/appliedEditExtension";
@@ -75,6 +76,7 @@ export default class MiaoObsidian extends Plugin {
   private readonly codex = new RuntimeDiscovery({ command: "codex" });
   private readonly agy = new RuntimeDiscovery({ command: "agy" });
   private readonly opencode = new RuntimeDiscovery({ command: "opencode" });
+  private fullAccess = false;
   private readonly acp = new AcpRouter(confirmOnce("agy"), confirmOnce("opencode"));
   private readonly codexAdapter = new CodexAdapter();
   private readonly piCatalog = new CliRuntimeCatalog("pi");
@@ -192,6 +194,8 @@ export default class MiaoObsidian extends Plugin {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) throw new Error("Miao 仅支持桌面端笔记库。");
     this.adapter = adapter;
+    const access = localAccess(adapter.getBasePath());
+    this.fullAccess = await access.enabled();
     const stored = await this.loadData();
     this.hadSettingsFile = stored != null;
     this.preferences = normalizeSettings(stored);
@@ -405,7 +409,8 @@ export default class MiaoObsidian extends Plugin {
       if (!this.disposed && this.shape === "docked") { this.shape = "minimized"; this.refresh(); }
     }));
     this.registerView(COMMENT_VIEW, leaf => new CommentSidebarView(leaf, this.commentProps));
-    const editorPath = (view: import("@codemirror/view").EditorView) => view.state.field(editorInfoField, false)?.file?.path;
+    const editorPath = (view: import("@codemirror/view").EditorView) =>
+      nestedEditor(view) ? undefined : view.state.field(editorInfoField, false)?.file?.path;
     this.authorEditors = createAuthorExtension(this.authorship, editorPath, () => this.preferences.showAuthors);
     this.registerEditorExtension(this.authorEditors.extension);
     this.registerEditorExtension(commentEditorExtension({ ...this.commentBridge, path: editorPath }));
@@ -423,6 +428,11 @@ export default class MiaoObsidian extends Plugin {
       inline: this.inline, ui: this.actions, path: editorPath, report: this.report, runtime: this.runtimeSelection
     }));
     this.addSettingTab(new MiaoSettingsTab(this.app, this, {
+      fullAccess: () => this.fullAccess,
+      setFullAccess: async enabled => {
+        await access.set(enabled);
+        this.fullAccess = enabled;
+      },
       preferences: this.preferences,
       runtime: this.runtimeSelection,
       change: this.settingsChanged,
@@ -834,7 +844,7 @@ export default class MiaoObsidian extends Plugin {
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const images = request.images.map(image => image.startsWith("attachments/") ? this.attachmentPath(image) : image);
     await this.acp.run(runtime.adapter, {
-      ...request, ...found, cwd, images, model: selection.model, thinking: selection.thinking,
+      ...request, ...found, fullAccess: this.fullAccess, cwd, images, model: selection.model, thinking: selection.thinking,
       sessionDir: this.adapter.getFullPath(this.storage.path("pi-sessions")),
       mcpConfigFile: request.mcpConfigFile, piExtension: request.piExtension,
       // found.env first so expanded CLI PATH wins; binding only adds MIAO_* keys.

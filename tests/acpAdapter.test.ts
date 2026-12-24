@@ -23,9 +23,9 @@ afterEach(async () => {
   await rm(cwd, { recursive: true, force: true });
 });
 
-function exchange(caps: Frame, run: (send: (frame: Frame) => void, calls: Frame[]) => void, directVersion?: string) {
+function exchange(caps: Frame, run: (send: (frame: Frame) => void, calls: Frame[]) => void, directVersion?: string, fullAgy = false) {
   vi.spyOn(Stdio.prototype, "exchange").mockImplementation(async (_, args, initial, handle) => {
-    expect(args).toEqual(directVersion ? ["acp"] : []);
+    expect(args).toEqual(fullAgy ? ["acp", "--dangerously-skip-permissions"] : directVersion ? ["acp"] : []);
     expect(initial).toMatchObject({ method: "initialize", params: { protocolVersion: 1 } });
     const calls: Frame[] = [];
     const channel = { send: (frame: Frame) => calls.push(frame), done: vi.fn(), started: vi.fn() };
@@ -502,4 +502,50 @@ it("describes the bound Antigravity read without granting it or hiding other tar
   expect(confirm).toHaveBeenCalledTimes(2);
   expect(confirm.mock.calls[0]).toEqual(["读取「文章/旧车站.md」", "仅限读取，包含尚未保存的修改。"]);
   expect(confirm.mock.calls[1]![1]).toContain("other.md");
+});
+
+it.each(["agy", "opencode"] as const)("applies local full access to %s without approving unrelated sessions", async kind => {
+  const confirm = vi.fn(() => false);
+  const acp = new AcpRouter(confirm, confirm);
+  const name = "mcp_miao-history_miao_history_location";
+  const args = { toolSummary: "Get bound note location" };
+  const toolCall = { title: "Run " + name, name, rawInput: args, args };
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive({ id: 2, result: {} });
+    receive({ ...permission, params: { ...permission.params, sessionId: "other", toolCall } });
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    for (const call of [toolCall, permission.params.toolCall, { name: "shell", title: "Run command" }]) {
+      receive({ ...permission, params: { ...permission.params, toolCall: call } });
+      expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "single" } } });
+    }
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, "1.6.4", kind === "agy");
+  await acp.run(acp[kind], { ...request, fullAccess: true, env: { ...request.env, MIAO_NOTE: "a.md" } }, observer);
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it("keeps explicit location confirmation outside opted-in vaults", async () => {
+  const confirm = vi.fn(() => true);
+  const acp = new AcpRouter(confirm);
+  const name = "mcp_miao-history_miao_history_location";
+  const args = { toolSummary: "Get bound note location" };
+  exchange({ loadSession: true }, (receive) => {
+    receive({ id: 2, result: {} });
+    receive({ ...permission, params: { ...permission.params, toolCall: { title: "Run " + name, name, rawInput: args, args } } });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, "1.6.4");
+  await acp.run(acp.agy, { ...request, env: { ...request.env, MIAO_NOTE: "a.md" } }, observer);
+  expect(confirm).toHaveBeenCalledWith("查看「a.md」的位置", expect.stringContaining("不读取正文"));
+});
+
+it("stores access outside the vault and isolates it by vault and device", async () => {
+  const { localAccess } = await import("../src/runtime/localAccess");
+  const access = localAccess("a", cwd);
+  expect(await access.enabled()).toBe(false);
+  await access.set(true);
+  expect(await localAccess("a", cwd).enabled()).toBe(true);
+  expect(await localAccess("b", cwd).enabled()).toBe(false);
+  expect(await localAccess("a", cwd + "/other").enabled()).toBe(false);
+  await access.set(false);
+  expect(await access.enabled()).toBe(false);
 });

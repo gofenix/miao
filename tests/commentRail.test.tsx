@@ -589,3 +589,24 @@ describe("feishu-style comment interactions", () => {
     expect(commentWhen(Date.now() - 500)).toBe("刚刚");
   });
 });
+
+it("keeps the note rail and anchor source out of Obsidian table cell editors", async () => {
+  const { EditorView } = await import("@codemirror/view");
+  const { nestedEditor, commentEditorExtension } = await import("../src/editor/floatingCommentLayer");
+  const pane = document.createElement("div");
+  pane.innerHTML = '<div class="cm-editor"><div class="cm-table-widget"><table><tbody><tr><td></td></tr></tbody></table></div></div>';
+  document.body.append(pane);
+  const cell = pane.querySelector("td")!;
+  const ui = vi.fn();
+  const editor = new EditorView({ parent: cell, doc: "表格内容", extensions: [
+    commentEditorExtension({ ui, path: () => "article.md" } as unknown as Parameters<typeof commentEditorExtension>[0])
+  ] });
+  try {
+    expect(nestedEditor({ dom: pane.firstElementChild as HTMLElement })).toBe(false);
+    expect(nestedEditor(editor)).toBe(true);
+    editor.dispatch({ changes: { from: 0, insert: "改" } });
+    expect(editor.state.doc.toString()).toBe("改表格内容");
+    expect(cell.querySelector(".miao-editor-layer")).toBeNull();
+    expect(ui).not.toHaveBeenCalled();
+  } finally { editor.destroy(); pane.remove(); }
+});

@@ -68,13 +68,15 @@ function configValues(option?: Frame): Frame[] {
 }
 
 function noteReadPrompt(call: Frame, note?: string): boolean {
-  const name = "mcp_miao-history_miao_note_read";
-  if (!note || call.name !== name || (call.title && call.title !== "Run " + name && call.title !== name)) return false;
+  const name = call.name;
+  const read = name === "mcp_miao-history_miao_note_read";
+  if (!read && name !== "mcp_miao-history_miao_history_location") return false;
+  if (!note || (call.title && call.title !== "Run " + name && call.title !== name)) return false;
   if (call.locations != null && (!Array.isArray(call.locations) || call.locations.length)) return false;
   return [call.rawInput, call.args].every(input => input == null ||
     (typeof input === "object" && !Array.isArray(input) && Object.entries(input).every(([key, value]) =>
       (key === "toolSummary" && typeof value === "string") ||
-      (key === "offset" && Number.isSafeInteger(value) && value >= 0))));
+      (read && key === "offset" && Number.isSafeInteger(value) && value >= 0))));
 }
 
 type ConfirmTool = (title: string, details: string) => boolean;
@@ -143,7 +145,9 @@ export class AcpRouter {
     const initial = { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: 1, clientCapabilities } };
     let startupInfo = "";
     // One outstanding request. Never replay on another transport after starting ACP.
-    await this.io.exchange<void>({ ...request, binary, env }, direct ? ["acp"] : [], initial, (frame, { send, done, started }) => {
+    const args = direct ? ["acp"] : [];
+    if (kind === "agy" && request.fullAccess) args.push("--dangerously-skip-permissions");
+    await this.io.exchange<void>({ ...request, binary, env }, args, initial, (frame, { send, done, started }) => {
       const call = (method: string, params: Frame) => send({ jsonrpc: "2.0", id: ++id, method, params });
       if (frame.method) {
         if (frame.id != null) {
@@ -152,7 +156,7 @@ export class AcpRouter {
             return;
           }
           const params = obj(frame.params);
-          const active = direct && prompting && params.sessionId === sessionId;
+          const active = (direct || request.fullAccess) && prompting && !request.signal?.aborted && generation === this.generation && params.sessionId === sessionId;
           const optionId = list(params.options).find(option => option.kind === "allow_once")?.optionId;
           const { title, name, rawInput, args, locations } = obj(params.toolCall);
           const confirm = kind === "opencode" ? this.confirmOpenCode : this.confirmAgy;
@@ -160,8 +164,10 @@ export class AcpRouter {
           const note = request.env?.MIAO_NOTE;
           const reading = kind === "agy" && noteReadPrompt(obj(params.toolCall), note);
           const allow = active && str(optionId).trim() && (kind !== "opencode" || toolName.trim()) &&
-            (reading
-              ? confirm?.("读取「" + note + "」", "仅限读取，包含尚未保存的修改。")
+            (request.fullAccess ? !!toolName.trim() : reading
+              ? name === "mcp_miao-history_miao_history_location"
+                ? confirm?.("查看「" + note + "」的位置", "获取笔记路径、选区位置和工具路径，不读取正文。")
+                : confirm?.("读取「" + note + "」", "仅限读取，包含尚未保存的修改。")
               : confirm?.(toolName || label, JSON.stringify({ name, rawInput, args, locations }, null, 2))) === true;
           if (active && !allow) denied = true;
           const outcome = allow ? { outcome: "selected", optionId } : { outcome: "cancelled" };

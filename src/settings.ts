@@ -14,6 +14,8 @@ import {
 export * from "./settingsModel";
 
 export type SettingsTabHost = {
+  fullAccess: () => boolean;
+  setFullAccess: (enabled: boolean) => Promise<void>;
   preferences: Settings;
   runtime: RuntimeSelection;
   change: () => void;
@@ -53,6 +55,10 @@ export class MiaoSettingsTab extends PluginSettingTab {
     if (!this.hostEl || this.disposed) return;
     const prefs = this.host.preferences;
     const api: SettingsAgentsHost = {
+      fullAccess: this.host.fullAccess(),
+      setFullAccess: enabled => {
+        void this.host.setFullAccess(enabled).then(() => this.mountAgents()).catch(error => new Notice(errorText(error)));
+      },
       preferences: prefs,
       runtime: this.host.runtime,
       availability: this.host.availability(),

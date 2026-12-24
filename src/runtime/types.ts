@@ -11,6 +11,7 @@ export type RuntimeEvent =
   | { type: "error"; message: string };
 export type Steering = { latestMessageId?: string; used?: boolean; send?: (text: string) => Promise<void> };
 export type RuntimeRequest = {
+  fullAccess?: boolean;
   onWaiting?: (waiting: boolean) => void;
   steering?: Steering;
   scratch?: boolean; binary: string; cwd: string; prompt: string; handoff?: string; sessionId?: string; sessionDir?: string;
