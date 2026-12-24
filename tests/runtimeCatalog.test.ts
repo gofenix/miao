@@ -32,7 +32,7 @@ describe("Pi model catalog", () => {
     const catalog = new CliRuntimeCatalog("pi");
     try {
       const result = await catalog.load(binary, { env: { ...process.env, MIAO_TEST_CATALOG: "overflow" } });
-      expect(result).toEqual(EMPTY_PI_CATALOG);
+      expect(result).toEqual({ ...EMPTY_PI_CATALOG, status: "error" });
     } finally { catalog.dispose(); }
   });
   it("degrades after exactly ten seconds without a response", async () => {
@@ -45,7 +45,7 @@ describe("Pi model catalog", () => {
       expect(done).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await result;
-      expect(done).toHaveBeenCalledWith(EMPTY_PI_CATALOG);
+      expect(done).toHaveBeenCalledWith({ ...EMPTY_PI_CATALOG, status: "error" });
     } finally { catalog.dispose(); vi.useRealTimers(); }
   });
   it("caches by binary for five minutes, forces refresh and gracefully degrades on probe failure", async () => {
@@ -56,7 +56,7 @@ describe("Pi model catalog", () => {
       expect(catalog.load("/path/that/does/not/exist")).toBe(first);
       const refresh = catalog.load("/path/that/does/not/exist", { refresh: true });
       expect(refresh).not.toBe(first);
-      expect(await refresh).toEqual(EMPTY_PI_CATALOG);
+      expect(await refresh).toEqual({ ...EMPTY_PI_CATALOG, status: "error" });
       expect(catalog.load("/another/binary")).not.toBe(refresh);
       now = 300_000;
       expect(catalog.load("/path/that/does/not/exist")).not.toBe(refresh);
@@ -107,8 +107,8 @@ describe("Antigravity model catalog", () => {
     catalog.invalidate();
     expect(catalog.load(binary)).not.toBe(first);
     catalog.dispose();
-    expect(await first).toEqual({ models: [], defaultEfforts: [] });
-    expect(await catalog.load(binary)).toEqual({ models: [], defaultEfforts: [] });
+    expect(await first).toEqual({ models: [], defaultEfforts: [], status: "error" });
+    expect(await catalog.load(binary)).toEqual({ models: [], defaultEfforts: [], status: "error" });
   });
 });
 
@@ -137,7 +137,8 @@ it.skipIf(process.platform === "win32")("falls back to OpenCode models without i
     await writeFile(binary, '#!/bin/sh\n[ "$1" = models ] || exit 1\necho opencode/native\n', { mode: 0o700 });
     expect(await catalog.load(binary)).toEqual({
       models: [{ provider: "opencode", id: "opencode/native", name: "opencode/native", efforts: [] }],
-      defaultEfforts: []
+      defaultEfforts: [],
+      status: "ready"
     });
   } finally {
     catalog.dispose();

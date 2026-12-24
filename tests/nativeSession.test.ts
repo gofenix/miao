@@ -68,7 +68,7 @@ describe("runTurn native continuity", () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(result.sessionId).toBe("gone");
     expect(result.sessionLost).toBeUndefined();
-    expect(result.error).toMatch(/无法继续上次原生会话/);
+    expect(result.error).toMatch(/无法接上上次的对话/);
   });
 
   it("drops the binding only when the native session is actually missing", async () => {
@@ -192,7 +192,7 @@ describe("vault chat native continuity", () => {
     await vi.waitFor(() => expect(chat.active).toBeUndefined());
     expect(turns).toHaveLength(1);
     expect(chat.session?.messages.at(-1)).toMatchObject({ status: "error" });
-    expect(chat.session?.messages.at(-1)?.error).toContain("无法继续上次原生会话");
+    expect(chat.session?.messages.at(-1)?.error).toContain("无法接上上次的对话");
     expect(chat.session?.runtimeSessions?.pi).toBeUndefined();
     chat.send("retry as new", [], undefined, pi);
     await vi.waitFor(() => expect(chat.active).toBeUndefined());

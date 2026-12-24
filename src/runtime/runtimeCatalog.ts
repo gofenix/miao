@@ -93,7 +93,7 @@ export class CliRuntimeCatalog {
     return this.agent === "pi" ? EMPTY_PI_CATALOG : { models: [], defaultEfforts: [] };
   }
   load(binary: string, options: { env?: NodeJS.ProcessEnv; refresh?: boolean } = {}): Promise<RuntimeCatalogSnapshot> {
-    if (this.closed) return Promise.resolve(this.empty);
+    if (this.closed) return Promise.resolve({ ...this.empty, status: "error" });
     const cached = this.cache.get(binary);
     if (!options.refresh && cached && cached.expires > this.now()) return cached.result;
     this.probes.get(binary)?.();
@@ -113,7 +113,10 @@ export class CliRuntimeCatalog {
       // The listing does not identify the CLI default. A mixed catalog cannot confirm its capabilities.
       return { models, defaultEfforts: models.every(model => model.efforts.length > 0) ? [...PI_EFFORTS] : [] };
     };
-    const result = probe().catch(() => this.empty);
+    const result = probe().then(
+      snapshot => ({ ...snapshot, status: snapshot.models.length ? "ready" as const : "error" as const }),
+      () => ({ ...this.empty, status: "error" as const })
+    );
     this.cache.set(binary, { expires: this.now() + TTL, result });
     return result;
   }

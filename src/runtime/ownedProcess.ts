@@ -11,7 +11,7 @@ export class OwnedProcess {
     if (windows && /\.cmd$/i.test(binary)) {
       const shim = readFileSync(binary, "utf8");
       const entry = /"%dp0%[\\/]([^"\r\n]+)"\s+%\*/i.exec(shim)?.[1];
-      if (!entry) throw new Error("Unsupported CLI launcher. Choose a Node launcher or executable.");
+      if (!entry) throw new Error("无法启动这个命令行工具。请改用可执行文件，或安装对应的 Node.js 启动脚本。");
       args = [path.resolve(path.dirname(binary), entry), ...args];
       const node = path.join(path.dirname(binary), "node.exe");
       binary = existsSync(node) ? node : "node.exe";

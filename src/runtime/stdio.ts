@@ -1,6 +1,13 @@
+import { runtimeFailure } from "../core/types";
 import { NDJSONBuffer } from "./ndjsonBuffer";
 import { OwnedProcess } from "./ownedProcess";
 import type { RuntimeRequest } from "./types";
+
+function partnerName(request: RuntimeRequest): string {
+  if (request.partner?.trim()) return request.partner.trim();
+  const base = (request.binary || "").split(/[/\\]/).pop() || "";
+  return base.replace(/\.(exe|cmd)$/i, "") || "搭档";
+}
 
 export type Frame = Record<string, unknown>;
 export const obj = (value: unknown): Frame =>
@@ -58,7 +65,8 @@ export class Stdio {
         cleanup();
         afterClose(() => reject(new DOMException("已停止", "AbortError")));
       };
-      const watch = responseWatch(request, timeout, () => fail(new Error("等待 CLI 响应超时，请稍后重试。")));
+      const partner = partnerName(request);
+      const watch = responseWatch(request, timeout, () => fail(new Error("等待 " + partner + " 响应超时，请稍后重试。")));
       const channel: Channel<T> = {
         started: watch.started,
         send: frame => { child.stdin!.write(JSON.stringify(frame) + "\n"); },
@@ -81,16 +89,17 @@ export class Stdio {
       });
       else child.stderr!.resume();
       child.on("exit", () => owned.stop());
-      child.on("close", code => {
+      child.on("close", (code, signal) => {
         closed = true;
         if (ended) return;
         try { buffer.flush(); } catch (error) { fail(error); }
         if (code === 1 && missingSessionDiagnostic && diagnostic.length <= 128 &&
             diagnostic.replace(/\r?\n$/, "") === missingSessionDiagnostic) {
-          fail(new Error("session not found"));
+          fail(runtimeFailure(partner + " 找不到上次的会话。", { sessionMissing: true }));
           return;
         }
-        fail(new Error("CLI 未完成回复（" + code + "）。请在终端检查 CLI 登录和模型设置。"));
+        const endedAs = code != null ? "退出码 " + code : signal ? "被中断" : "未知原因";
+        fail(new Error(partner + " 未完成回复（" + endedAs + "）。请在终端检查登录和模型设置。"));
       });
       channel.send(initial);
       if (singleInput) child.stdin!.end();

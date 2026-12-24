@@ -7,5 +7,5 @@ export function isAgyModel(model = "", provider = ""): boolean {
 }
 
 export function rejectAgyModel(model?: string, provider?: string): void {
-  if (isAgyModel(model, provider)) throw new Error("该模型由 Antigravity 提供，请切换到 Agy 或选择其他模型。");
+  if (isAgyModel(model, provider)) throw new Error("该模型由 Antigravity 提供，请切换到 Antigravity 或选择其他模型。");
 }

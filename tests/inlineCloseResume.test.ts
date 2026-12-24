@@ -48,7 +48,7 @@ it("collapses a typed /ai draft on close or Escape and restores it at the origin
     await vi.waitFor(() => expect(input()).toBeNull());
     expect(inline.sessions.get(session.id)).toBe(session);
     expect(session).toMatchObject({ quiet: true, prompt: "保留最后一句", phase: "compose" });
-    expect(button(".miao-inline-resume")?.textContent).toBe("继续写作");
+    expect(button(".miao-inline-resume")?.textContent).toBe("Pi · 继续写作");
 
     inline.openCompose("n.md", 0);
     await vi.waitFor(() => expect(input()?.value).toBe("保留最后一句"));
@@ -124,24 +124,15 @@ it("keeps the agent sentence after a conflict and returns to the discussion from
     key(view.dom.querySelector(".miao-inline-input")!, "Enter");
     await vi.waitFor(() => expect(session.phase).toBe("conflict"));
     await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-live-body")?.textContent).toBe(spoken));
-    expect(view.dom.querySelector(".miao-inline-progress")?.textContent).toContain("已保留草稿");
+    expect(view.dom.querySelector(".miao-inline-progress")?.textContent).toContain("正文保留了你的修改");
     expect(view.dom.querySelector(".miao-inline-keep, .miao-inline-take, .miao-inline-conflict")).toBeNull();
     expect(view.dom.querySelector(".miao-inline-input")).toBeTruthy();
     expect(note).toBe("人工改写了这一句。");
 
     view.dom.querySelector<HTMLButtonElement>(".miao-inline-cancel")!.click();
     await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-input")).toBeNull());
-    expect(session.quiet).toBe(true);
-    expect(session.messages.at(-1)?.text).toBe(spoken);
-    const resume = await vi.waitFor(() => {
-      const chip = view.dom.querySelector<HTMLButtonElement>(".miao-inline-resume");
-      expect(chip?.textContent).toBe("继续讨论");
-      return chip!;
-    });
-    resume.click();
-    await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-live-body")?.textContent).toBe(spoken));
-    expect(view.dom.querySelector(".miao-inline-input")).toBeTruthy();
-    expect(session.quiet).toBeFalsy();
+    expect(inline.sessions.has(session.id)).toBe(false);
+    expect(view.dom.querySelector(".miao-inline-resume")).toBeNull();
     expect(note).toBe("人工改写了这一句。");
     expect(report).not.toHaveBeenCalled();
   } finally { view.destroy(); view.dom.remove(); inline.dispose(); }

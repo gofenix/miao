@@ -60,6 +60,12 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
     return file && /\.md$/i.test(file) ? file : undefined;
   };
   const editors = new Set<{ refresh(): void; flush(): void }>();
+  const collaborativeViews = new WeakSet<EditorView>();
+  const setCollaborative = (view: EditorView, on: boolean) => {
+    if (on) collaborativeViews.add(view);
+    else collaborativeViews.delete(view);
+    view.dom.classList.toggle("miao-authorship-enabled", on);
+  };
   const plugin = ViewPlugin.define(view => {
     const tables = tableLayer(view);
     let file = markdownPath(view);
@@ -97,10 +103,16 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
           flush();
           file = next;
           this.decorations = Decoration.none;
+          if (!file) setCollaborative(view, false);
           load();
           return;
         }
-        if (!file) return;
+        if (!file) {
+          tables.clear();
+          setCollaborative(view, false);
+          this.decorations = Decoration.none;
+          return;
+        }
         if (update.docChanged) {
           this.decorations = this.decorations.map(update.changes);
           for (const tr of update.transactions) {
@@ -116,7 +128,7 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
           timer = setTimeout(() => { flush(); refresh(); }, 140);
           return;
         }
-        if (!enabled()) { tables.clear(); this.decorations = Decoration.none; return; }
+        if (!enabled()) { tables.clear(); setCollaborative(view, false); this.decorations = Decoration.none; return; }
         if (pending) return;
         if (update.transactions.some(tr => tr.effects.some(effect => effect.is(refreshAuthors)))) {
           const doc = view.state.doc, text = doc.toString();
@@ -131,7 +143,9 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
           return;
         }
         tables.update(authors, skip);
-        this.decorations = visibleAuthors(view, authors, skip);
+        const collaborative = authors.some(author => author && author !== "me");
+        setCollaborative(view, collaborative);
+        this.decorations = collaborative ? visibleAuthors(view, authors, skip) : Decoration.none;
       },
       destroy() {
         tables.clear();
@@ -145,7 +159,7 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
     return editor;
   }, { decorations: value => value.decorations });
   return {
-    extension: [plugin, EditorView.editorAttributes.of(view => ({ class: enabled() && markdownPath(view) ? "miao-authorship-enabled" : "" }))],
+    extension: [plugin, EditorView.editorAttributes.of(view => ({ class: collaborativeViews.has(view) ? "miao-authorship-enabled" : "" }))],
     refresh: () => { for (const editor of editors) editor.refresh(); },
     flush: () => { for (const editor of editors) editor.flush(); }
   };

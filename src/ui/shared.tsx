@@ -16,6 +16,11 @@ export class Draft extends Observable {
   target: Message["retryNote"];
   releaseTarget() { this.target = undefined; this.publish(); }
   failed: ReturnType<Draft["snapshot"]>[] = [];
+  discardFailed(): void {
+    if (!this.failed.length) return;
+    this.failed.shift();
+    this.publish();
+  }
   recover(saved: ReturnType<Draft["snapshot"]>) {
     if (this.closed) return;
     if (!this.text && !this.pending && !this.chips.length && !this.attachments.length) {
@@ -64,6 +69,7 @@ export class Draft extends Observable {
     this.parts = this.parts.filter(part => part.type !== "quote" || part.id !== chip.id);
     this.syncText();
     this.caret = Math.min(this.caret, partsLength(this.parts));
+    this.epoch++;
     this.bump();
     this.publish();
   }
@@ -232,6 +238,8 @@ const paths = {
   refresh: "M20 10a8 8 0 0 0-14-3l-2 3m0-6v6h6m-6 4a8 8 0 0 0 14 3l2-3m0 6v-6h-6",
   messageSquare: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z",
   smile: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 14q4 5 8 0M9 9h.01M15 9h.01",
+  image: "M4 5h16v14H4zM8 13l2.5-3 3.5 4 2-2.5L20 16M8.5 9.5h.01",
+  float: "M5 7h10v10H5zM9 3h10v10",
   more: "M5 12h.01m7 0h.01m7 0h.01",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5",
   branch: "M6 3v16m0-8h8l4-4m-4 0h4v4"

@@ -10,7 +10,8 @@ import { SelectionToolbar } from "./selection";
 type Mode = "open" | "selected" | "draft";
 type ReadingTarget = { id: string; anchor: TextAnchor; mode: Mode };
 const modes: Mode[] = ["open", "selected", "draft"];
-const ignored = ".inline-title, .metadata-container, .frontmatter, .internal-embed, .collapse-indicator, .copy-code-button, script, style, svg, [hidden]";
+const ignored = ".inline-title, .metadata-container, .frontmatter, .internal-embed, .collapse-indicator, .copy-code-button, .callout-title, a, button, input, script, style, svg, [hidden]";
+const interactive = "a, button, input, .collapse-indicator, .callout-title, .copy-code-button";
 const block = /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BR|DD|DIV|DL|DT|FIGURE|H[1-6]|HR|LI|OL|P|PRE|SECTION|TABLE|TD|TH|TR|UL)$/;
 const context = 64;
 
@@ -116,7 +117,8 @@ export class ReadingCommentLayer {
     preview.addEventListener("mouseover", this.markHover);
     this.win.addEventListener("mouseup", this.mouseUp, true);
     this.win.addEventListener("blur", this.mouseUp);
-    this.doc.addEventListener("selectionchange", this.schedule);
+    this.doc.addEventListener("selectionchange", this.onSelection);
+    this.doc.addEventListener("pointerdown", this.dismissOverlap, true);
     this.doc.addEventListener("keydown", this.escape);
     this.schedule();
   }
@@ -133,6 +135,7 @@ export class ReadingCommentLayer {
 
   destroy(): void {
     this.destroyed = true;
+    this.win.clearTimeout(this.shiftTimer);
     if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
     this.mutation.disconnect();
     this.resize.disconnect();
@@ -142,7 +145,8 @@ export class ReadingCommentLayer {
     this.preview.removeEventListener("mouseover", this.markHover);
     this.win.removeEventListener("mouseup", this.mouseUp, true);
     this.win.removeEventListener("blur", this.mouseUp);
-    this.doc.removeEventListener("selectionchange", this.schedule);
+    this.doc.removeEventListener("selectionchange", this.onSelection);
+    this.doc.removeEventListener("pointerdown", this.dismissOverlap, true);
     this.doc.removeEventListener("keydown", this.escape);
     this.updateTitle(this.title);
     this.unwrap();
@@ -175,12 +179,19 @@ export class ReadingCommentLayer {
       this.dismissed = this.selectionKey;
       comments.cancelRebind();
       this.schedule();
-    } else if (comments.rebindArmed || comments.selected || (comments.draft && this.layer.querySelector("[data-miao-draft]"))) {
-      if (!comments.rebindArmed && commentDraftFilled(this.layer)) return;
+    } else if (this.overlap) {
       event.preventDefault();
-      if (comments.rebindArmed) comments.cancelRebind();
+      this.overlap = undefined;
+      this.schedule();
+    } else if (comments.selected || (comments.draft && this.layer.querySelector("[data-miao-draft]"))) {
+      if (commentDraftFilled(this.layer)) return;
+      event.preventDefault();
       if (comments.selected) comments.select(undefined);
       else if (comments.draft) comments.dismissDraft();
+    } else if (comments.rebindArmed) {
+      event.preventDefault();
+      comments.cancelRebind();
+      this.schedule();
     }
   };
 
@@ -251,9 +262,21 @@ export class ReadingCommentLayer {
     if (range) return lowerBound(this.lineStarts, range.from + 1) - 1;
   }
 
+  private shiftTimer?: number;
+  private onSelection = () => {
+    this.win.clearTimeout(this.shiftTimer);
+    this.shiftTimer = this.win.setTimeout(this.schedule, 40);
+  };
+  private dismissOverlap = (event: PointerEvent) => {
+    if (!this.overlap) return;
+    if (event.target instanceof Node && this.layer.querySelector(".miao-overlap-picker")?.contains(event.target)) return;
+    this.overlap = undefined;
+    this.schedule();
+  };
   private click = (event: MouseEvent) => {
     const target = event.target as Element;
     if (event.button !== 0 || this.layer.contains(target) || this.nativeSelection()) return;
+    if (target.closest?.(interactive)) return;
     const { comments } = this.bridge.ui();
     const mark = target.closest?.<HTMLElement>(".miao-reading-mark[data-miao-thread]");
     if (mark) {
@@ -277,14 +300,20 @@ export class ReadingCommentLayer {
     let id = mark?.dataset.miaoThread;
     if (!id && this.title?.contains(target)) {
       const titles = comments.threads.filter(thread => thread.resolvedAt == null && thread.anchor.target === "title");
-      id = (titles.find(thread => thread.id === comments.selected) ?? titles[0])?.id;
+      if (titles.length > 1) {
+        const bounds = this.layer.getBoundingClientRect();
+        this.overlap = { ids: titles.map(thread => thread.id), top: event.clientY - bounds.top, left: Math.max(8, event.clientX - bounds.left) };
+        this.schedule();
+        return;
+      }
+      id = titles[0]?.id;
     }
     if (id === "draft") return;
     if (id) {
       if (mark) { event.preventDefault(); event.stopPropagation(); }
       this.select(id);
     } else {
-      if (comments.rebindArmed) comments.cancelRebind();
+      if (comments.rebindArmed) return;
       if (comments.selected) comments.select(undefined);
       else if (comments.draft) comments.dismissDraft();
     }
@@ -379,6 +408,7 @@ export class ReadingCommentLayer {
     const range = this.nativeSelection();
     if (!range) { this.selectionKey = this.dismissed = undefined; return; }
     if (this.selecting) return;
+    if (this.sizer && range.toString() === (this.sizer.textContent ?? "")) return;
     let anchor: TextAnchor | undefined, key: string;
     if (this.title?.contains(range.startContainer)) {
       const title = this.title.textContent ?? "", before = range.cloneRange();
@@ -403,11 +433,11 @@ export class ReadingCommentLayer {
     if (!anchor) return;
     const rect = range.getBoundingClientRect();
     if (rect.bottom <= box.top || rect.top >= box.bottom) return;
-    const above = rect.top - box.top - 34, below = rect.bottom - box.top + 4;
+    const above = rect.top - box.top - 38, below = rect.bottom - box.top + 4;
     const placement = { top: above >= min ? above : below + 28 <= max ? below : min,
       left: Math.max(6, Math.min(box.width - 154, rect.left - box.left)) };
     const armed = this.bridge.ui().comments.rebindArmed;
-    return <SelectionToolbar key="toolbar" placement={placement} selectLabel={armed ? "重新绑定" : "评论"} onQuote={() => {
+    return <SelectionToolbar key="toolbar" placement={placement} selectLabel={armed ? "绑定到此处" : "评论"} onQuote={() => {
       this.dismissed = key;
       const text = this.win.getSelection()?.toString() || anchor.quote;
       this.win.getSelection()?.removeAllRanges();
@@ -519,7 +549,9 @@ export class ReadingCommentLayer {
     if (toolbar) nodes.push(toolbar);
     if (this.overlap) {
       const picking = this.overlap;
-      nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top: picking.top, left: picking.left }} role="menu" aria-label="此处有多条评论">
+      const left = Math.max(8, Math.min(picking.left, (layer.clientWidth || 240) - 228));
+      const top = Math.max(8, Math.min(picking.top, (layer.clientHeight || 240) - 160));
+      nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top, left }} role="menu" aria-label="此处有多条评论">
         <strong>此处有多条评论</strong>
         {picking.ids.map(id => {
           const item = comments.threads.find(thread => thread.id === id);

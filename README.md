@@ -20,15 +20,16 @@ Miao 就是这样一个小插件。
 - **共同编辑**　AI 写的时候，你可以继续改别处。改动直接写进笔记。如果恰好改了同一段，Miao 会保留你的文字，把 AI 的修改存成草稿。想怎么改，接着在原处说就好。
 - **查看修改**　段落旁会显示最后修改的人或 AI。把鼠标移到刚改过的地方，可以继续调整，也可以撤销这次修改。
 - **笔记库对话**　点左侧的小猫，可以让 AI 查找旧笔记、整理资料，或同时修改几篇笔记。
+- **让同事接着看**　有新回复时小猫会轻轻示意。你也可以请搭档在之后几天帮你盯着某篇笔记，有变化再回来告诉你。
 
 ## 安装使用
 
 需要 Obsidian 桌面版 1.5.0 或更高版本。Miao 支持 Pi、Claude Code、Codex、Antigravity 和 OpenCode。安装前，先确认其中一个能在终端里正常对话。
 
 > [!IMPORTANT]
-> Miao 使用本机已登录的 AI 工具。各引擎默认开启「完全访问权限」，可能执行命令或读写笔记库外的文件。可以在插件设置中展开对应引擎，单独关闭。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
+> Miao 使用本机已登录的 AI 工具。默认开启「完全访问权限」，搭档可能执行命令或读写笔记库外的文件。可以在插件设置页底部关闭。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
 
-1. [下载 Miao](https://github.com/gofenix/MiaoObsidian/archive/refs/heads/main.zip)，解压后就能找到编译好的插件文件。
+1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/MiaoObsidian)，下载最新代码压缩包，或到 Releases 取现成文件。解压后就能找到编译好的插件文件。
 2. 在笔记库的 `.obsidian/plugins/` 里新建 `miao` 文件夹，把下面三个文件放进去。旧版用户请先[迁移原目录](docs/guide.md#从旧版升级)。
 
    ```text
@@ -38,6 +39,6 @@ Miao 就是这样一个小插件。
    └── styles.css
    ```
 
-3. 重启 Obsidian，在「设置 → 第三方插件」里启用 Miao。打开「设置 → Miao」，点「检测已启用的 Agent」。
+3. 重启 Obsidian，在「设置 → 第三方插件」里启用 Miao。打开「设置 → Miao」，点「检测」。
 
 [使用指南](docs/guide.md) · [开发与验收](docs/guide.md#开发与验收) · [反馈问题](https://github.com/gofenix/MiaoObsidian/issues)

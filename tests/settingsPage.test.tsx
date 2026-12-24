@@ -17,7 +17,7 @@ it("keeps the settings page lazy, preserves inputs and only inspects enabled age
   const root = document.body.appendChild(document.createElement("div"));
   const draw = () => render(<SettingsPage host={{ ...host }} />, root);
   const host: SettingsAgentsHost = {
-    fullAccess: () => true, setFullAccess: vi.fn(),
+    fullAccess: true, setFullAccess: vi.fn(),
     runtime, preferences: prefs, enabledCount: 4,
     availability: { pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "ready", version: "codex-cli 0.179.0", binary: "/test/codex" },
       agy: { status: "disabled" }, opencode: { status: "unknown" } },
@@ -29,10 +29,10 @@ it("keeps the settings page lazy, preserves inputs and only inspects enabled age
   expect(rows.length).toBe(5);
   const selector = root.querySelector<HTMLButtonElement>(".miao-runtime-selector .miao-pill")!;
   expect(selector.textContent).toBe("Pi");
-  expect(selector.title).toBe("Pi · CLI 默认");
-  expect(Array.from(root.querySelectorAll(".miao-agent-model"), el => el.textContent)).toEqual(["", "", "model · High", "", ""]);
+  expect(selector.getAttribute("aria-label")).toBe("伙伴与模型 · Pi · 默认");
+  expect(Array.from(root.querySelectorAll(".miao-agent-model"), el => el.textContent)).toEqual(["", "", "model · 高", "", ""]);
   expect(rows[2]!.querySelector(".miao-agent-model")?.getAttribute("title")).toBe("vendor/nested/model");
-  expect(Array.from(root.querySelectorAll("h3"), el => el.textContent)).toEqual(["默认行为", "Agent", "界面"]);
+  expect(Array.from(root.querySelectorAll("h3"), el => el.textContent)).toEqual(["协作", "Agent", "界面", "权限与数据"]);
   expect(root.textContent).not.toContain("未检测");
   expect(root.querySelectorAll(".miao-check-state")).toHaveLength(1);
   const head = root.querySelector(".miao-agent-row-head")!;
@@ -42,9 +42,9 @@ it("keeps the settings page lazy, preserves inputs and only inspects enabled age
   expect(rows[0]!.getAttribute("aria-expanded")).toBe("false");
   act(() => head.querySelector<HTMLElement>(".miao-agent-chevron")!.click());
   expect(rows[0]!.getAttribute("aria-expanded")).toBe("true");
-  expect(root.querySelector(".miao-settings-select")?.textContent).toBe("CLI 默认");
+  expect(root.querySelector(".miao-settings-select")?.textContent).toBe("默认");
   expect(Array.from(root.querySelectorAll(".miao-agent-row-body .setting-item-name"), el => el.textContent))
-    .toEqual(["默认模型", "完全访问权限", "CLI 路径"]);
+    .toEqual(["默认模型", "CLI 路径"]);
   expect(root.querySelector(".miao-path-row .setting-item-description")).toBeNull();
   act(() => rows[0]!.click());
   expect(rows[2]!.querySelector(".miao-check-state")?.textContent).toBe("v0.179.0");
@@ -57,14 +57,14 @@ it("keeps the settings page lazy, preserves inputs and only inspects enabled age
   expect(path.placeholder).toBe("自动查找");
   const model = root.querySelector<HTMLButtonElement>(".miao-settings-select")!;
   expect(model.textContent).toBe("model");
-  expect(model.title).toBe("vendor/nested/model");
+  expect(model.getAttribute("aria-label")).toBe("vendor/nested/model");
   const comment = root.querySelector<HTMLSelectElement>('select[aria-label="新建评论"]')!;
   act(() => {
     comment.value = "personal";
     comment.dispatchEvent(new Event("change", { bubbles: true }));
   });
   expect(prefs.entryAgents.comment).toBe("personal");
-  expect(root.textContent).toContain("@Agent 可单独发送");
+  expect(root.textContent).toContain("之后仍可单独发给某位搭档");
   const scene = root.querySelector<HTMLSelectElement>('select[aria-label="AI 写作"]')!;
   act(() => {
     scene.value = "claude";
@@ -97,7 +97,7 @@ it("selects a settings model with arrows and Enter, and ignores Escape while com
   const root = document.body.appendChild(document.createElement("div"));
   const draw = () => render(<SettingsPage host={{ ...host }} />, root);
   const host: SettingsAgentsHost = {
-    fullAccess: () => true, setFullAccess: vi.fn(),
+    fullAccess: true, setFullAccess: vi.fn(),
     runtime, preferences: prefs, enabledCount: 5,
     availability: { pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" },
       agy: { status: "unknown" }, opencode: { status: "unknown" } },
@@ -115,7 +115,7 @@ it("selects a settings model with arrows and Enter, and ignores Escape while com
   expect(search).toBeTruthy();
   expect(root.contains(panel)).toBe(false);
   expect(document.activeElement).toBe(search);
-  expect(panel.querySelector('[aria-selected="true"]')?.textContent).toBe("CLI 默认");
+  expect(panel.querySelector('[aria-selected="true"]')?.textContent).toBe("默认");
   const last = panel.querySelectorAll(".miao-model-list button")[12]!;
   const scroll = vi.spyOn(last, "scrollIntoView");
   act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
@@ -134,7 +134,7 @@ it("selects a settings model with arrows and Enter, and ignores Escape while com
   expect(document.activeElement).toBe(search);
   query("Model 3");
   expect(panel.querySelector('[aria-selected="true"]')?.textContent).toContain("Model 3");
-  expect(panel.querySelector(".miao-model-list")?.textContent).not.toContain("CLI 默认");
+  expect(panel.querySelector(".miao-model-list")?.textContent).not.toContain("默认");
   enter(true);
   expect(host.setDefault).not.toHaveBeenCalled();
   enter();
@@ -155,36 +155,32 @@ it("selects a settings model with arrows and Enter, and ignores Escape while com
   root.remove();
 });
 
-it("places one independent permission switch in each expanded engine and removes the global grant", () => {
+it("keeps a single vault-level full access switch at the bottom of the page", () => {
   const prefs = structuredClone(DEFAULT_SETTINGS);
-  const off = new Set<AgentKind>();
+  let granted = true;
   const root = document.body.appendChild(document.createElement("div"));
   const draw = () => render(<SettingsPage host={{ ...host }} />, root);
   const host: SettingsAgentsHost = {
     runtime: new RuntimeSelection({}, { agent: "pi", model: "", thinking: "" }, vi.fn()),
     preferences: prefs, enabledCount: 5,
-    fullAccess: agent => !off.has(agent),
-    setFullAccess: (agent, on) => { if (on) off.delete(agent); else off.add(agent); draw(); },
+    fullAccess: granted,
+    setFullAccess: on => { granted = on; host.fullAccess = on; draw(); },
     availability: { pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" },
       agy: { status: "unknown" }, opencode: { status: "unknown" } },
     change: vi.fn(), detect: vi.fn(), setDefault: vi.fn(), setShowAuthors: vi.fn(), setPath: vi.fn(), setEnabled: vi.fn(),
     setExpanded: (agent, open) => { host.expanded = open ? agent : undefined; draw(); }
   };
   act(draw);
-  expect(root.querySelector(".miao-permissions [role=switch]")).toBeNull();
-  const rows = root.querySelectorAll<HTMLButtonElement>(".miao-agent-toggle");
-  for (const [i, agent] of AGENT_ORDER.entries()) {
-    act(() => rows[i]!.click());
-    const toggle = root.querySelector<HTMLElement>(".miao-agent-row-body [role=switch]")!;
-    const hint = root.querySelector(".miao-agent-row-body .setting-item-description")!;
-    const original = hint.textContent;
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    act(() => toggle.click());
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(hint.textContent).not.toEqual(original);
-    expect(off.has(agent)).toBe(true);
-  }
-  expect(off.size).toBe(5);
+  const switches = root.querySelectorAll<HTMLElement>('[aria-label="完全访问权限"]');
+  expect(switches).toHaveLength(1);
+  expect(root.querySelector(".miao-agent-row-body [aria-label*='完全访问权限']")).toBeNull();
+  expect(switches[0]!.getAttribute("aria-checked")).toBe("true");
+  act(() => switches[0]!.click());
+  expect(granted).toBe(false);
+  expect(root.querySelector('[aria-label="完全访问权限"]')?.getAttribute("aria-checked")).toBe("false");
+  expect(root.textContent).toContain("数据与隐私说明");
+  expect(root.textContent).not.toContain("旧版未记录关闭状态");
+  expect(root.querySelector(".miao-setting-group")).toBeNull();
   expect(host.change).not.toHaveBeenCalled();
   act(() => render(null, root));
   root.remove();

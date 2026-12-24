@@ -18,6 +18,7 @@ import { quoteMarkdown } from "../ui/quoteDraft";
 import type { Attachment } from "../core/types";
 import { RuntimeSelector } from "../ui/runtimeSelector";
 import { copyText, destroyInlineProgress, processLength, replyProse, statusLabel, syncInlineProgress } from "./inlineProgress";
+import { MarkdownBlock } from "../ui/reply";
 import { restoreEditorFocus } from "./slashReceipt";
 import { scrollDeltaForBlockResize } from "./presenceLayout";
 
@@ -46,6 +47,8 @@ type InlinePaint = {
   model: string;
   thinking: string;
   from: number;
+  to: number;
+  holds: boolean;
   queue: (InlineFollowUp & { action: QueuedAction })[];
   segmentSig: string;
   editSig: string;
@@ -62,6 +65,8 @@ type InlineActions = {
   cancelCompose: (id: string) => void;
   dismiss: (id: string) => void;
   resume: (id: string) => void;
+  canResumeQueue: (id: string) => boolean;
+  resumeQueue: (id: string) => void;
   session: (id: string) => InlineSession | undefined;
   undo: (id: string) => void | Promise<void>;
   send: (id: string, text: string, files?: Attachment[]) => Promise<void>;
@@ -121,6 +126,8 @@ function paintOf(session: InlineSession, inline: InlineAgent): InlinePaint {
     model: session.runtime.model,
     thinking: session.runtime.thinking,
     from: session.range.from,
+    to: session.range.to,
+    holds: inline.holdsDraft(session.id),
     queue: inline.queueOf(session.id).map(item => ({ ...item, action: inline.queuedAction(session.id, item) })),
     segmentSig: segmentSignature(session.segments),
     editSig: edit
@@ -142,10 +149,23 @@ function sameQueue(a: InlinePaint["queue"], b: InlinePaint["queue"]): boolean {
 
 type PanelProps = { paint: InlinePaint; actions: InlineActions };
 
+const macMod = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform + navigator.userAgent);
+const steerHint = macMod ? "⌘↵" : "Ctrl+↵";
+
 function copyMessage(text: string, report: InlineActions["report"]) {
-  return text && h("button", { type: "button", class: "miao-text-button miao-inline-copy",
-    title: "复制消息", "aria-label": "复制消息",
-    onClick: () => void copyText(text, report) }, h(Icon, { name: "copy", size: 14 }));
+  return text && h(CopyFlash, { text, report });
+}
+
+function CopyFlash({ text, report }: { text: string; report: InlineActions["report"] }) {
+  const [copied, setCopied] = useState(false);
+  return h("button", { type: "button", class: "miao-text-button miao-inline-copy",
+    title: copied ? "已复制" : "复制消息", "aria-label": copied ? "已复制" : "复制消息",
+    onClick: () => {
+      void copyText(text, report).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      });
+    } }, h(Icon, { name: copied ? "check" : "copy", size: 14 }));
 }
 
 function History({ paint, actions }: PanelProps) {
@@ -261,8 +281,8 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
   const canSteer = running && canSend && !files.length && paint.supportsSteer && actions.canSteerLive(id, text);
   const steerLabel = paint.agent === "claude" ? "停止并发送" : "补充";
   const sendLabel = running || (!paint.hasDraft && queue.items.length) ? "排队发送" : "发送";
-  const placeholder = running || queue.items.length ? "继续回复…"
-    : phase === "compose" ? "询问 " + AGENT_LABELS[paint.selectedAgent] + "…" : "继续回复…";
+  const placeholder = running || queue.items.length ? "接着说，或补充一句…"
+    : phase === "compose" ? "和 " + AGENT_LABELS[paint.selectedAgent] + " 一起写点什么…" : "接着说，或补充一句…";
   useLayoutEffect(() => {
     const input = area.current;
     if (!input || composing.current) return;
@@ -333,7 +353,10 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
         setHighlighted((highlighted + (event.key === "ArrowUp" ? -1 : 1) + matches.length) % matches.length);
       else insert(matches[highlighted] ?? matches[0]!);
     } else if (editing && event.key === "Escape") setEditing();
-    else if (event.key === "Escape" && !editing && !media.pending && phase !== "running" && phase !== "writing") {
+    else if (event.key === "Escape" && !editing && !media.pending && (phase === "running" || phase === "writing") && !input.value.trim() && !files.length) {
+      const view = EditorView.findFromDOM(input);
+      if (view) restoreEditorFocus(view);
+    } else if (event.key === "Escape" && !editing && !media.pending && phase !== "running" && phase !== "writing") {
       const view = EditorView.findFromDOM(input);
       if (phase === "compose") actions.cancelCompose(id);
       else actions.dismiss(id);
@@ -399,7 +422,7 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
       : h("div", { class: "miao-composer-tools miao-inline-actions" },
         h("div", { class: "miao-composer-leading" },
           ui && h("button", { type: "button", class: "miao-icon-button miao-add-image", "aria-label": "添加图片", title: "添加图片",
-            onClick: () => picker.current?.click() }, h(Icon, { name: "plus" })),
+            onClick: () => picker.current?.click() }, h(Icon, { name: "image" })),
           target && h("span", { class: "miao-recipient" }, h(AgentIcon, { agent: target, size: 14 }),
             agents.includes(target) ? "本条发送给 " + AGENT_LABELS[target] : AGENT_LABELS[target] + " 已停用")),
         ui && h("input", { type: "file", ref: picker, multiple: true, hidden: true, accept: "image/png,image/jpeg,image/webp,image/gif",
@@ -414,7 +437,7 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
         followOpen && running && paint.supportsSteer && !files.length && h(Popover, { anchor: follow, close: () => setFollowOpen(false), label: "发送方式", width: 168,
           children: [
             h(MenuItem, { text: "排队发送", hint: "↵", title: "排队发送", onClick: () => { setFollowOpen(false); void submit(); } }),
-            paint.supportsSteer && h(MenuItem, { text: steerLabel, hint: "⌘↵", title: steerLabel, disabled: !canSteer,
+            paint.supportsSteer && h(MenuItem, { text: steerLabel, hint: steerHint, title: steerLabel, disabled: !canSteer,
               onClick: () => { setFollowOpen(false); void submit(true); } })
           ] }),
         running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: "停止", "aria-label": "停止",
@@ -428,11 +451,7 @@ function InlinePanel({ paint, actions }: PanelProps) {
   const { id, phase } = paint;
   const running = phase === "running" || phase === "writing";
   const conflict = phase === "conflict" || paint.hasDraft;
-  const sessionNow = actions.session(id);
-  const closeTitle = conflict ? "收起写作"
-    : paint.queue.length ? "收起写作"
-    : phase === "compose" && (paint.prompt.trim() || !!sessionNow?.media?.hasInput()) ? "收起"
-    : "关闭";
+  const closeTitle = paint.holds ? (conflict || paint.queue.length ? "收起写作" : "收起") : "关闭";
   const area = useRef<HTMLTextAreaElement>(null);
   const quote = useQuote(text => {
     const input = area.current;
@@ -445,6 +464,7 @@ function InlinePanel({ paint, actions }: PanelProps) {
   });
   const sent = actions.session(id)?.messages[paint.historyEnd]?.attachments;
   const retry = (phase === "stopped" || phase === "error") && !paint.queue.length && !paint.hasDraft && (paint.prompt || !!sent?.length);
+  const resumeQueue = actions.canResumeQueue(id);
   const history = useMemo(() => paint.historyEnd > 0 && h(History, { paint, actions }), [id, paint.historyEnd]);
   const selector = useMemo(() => {
     const runtime = actions.runtimeFork(id);
@@ -459,6 +479,11 @@ function InlinePanel({ paint, actions }: PanelProps) {
     syncInlineProgress(progress.current, { ...paint, segments }, {
       toolbarElapsed: elapsed.current, setExpanded: expanded => actions.setExpanded(id, expanded), report: actions.report
     });
+    const body = progress.current.querySelector(".miao-inline-live-body");
+    if (body && !running && paint.liveText && actions.ui) {
+      render(h(MarkdownBlock, { text: paint.liveText, actions: actions.ui, source: actions.session(id)?.notePath ?? "" }), body as HTMLElement);
+      body.classList.add("miao-markdown");
+    }
   }, [paint]);
   useLayoutEffect(() => {
     const host = progress.current;
@@ -466,29 +491,29 @@ function InlinePanel({ paint, actions }: PanelProps) {
   }, [phase === "compose"]);
   return h(Fragment, null,
     h("div", { class: "miao-inline-bar miao-slash-toolbar" },
+      h("span", { class: "miao-inline-agent" }, AGENT_LABELS[phase === "compose" ? paint.selectedAgent : paint.agent]),
       running ? h(Fragment, null,
-        h("span", { class: "miao-inline-agent" }, AGENT_LABELS[paint.agent]),
         h("span", { class: "miao-inline-clock" },
           progressLabel && h("span", { class: "miao-progress-name", title: progressLabel }, progressLabel), progressLabel && " · ",
           h("span", { key: "elapsed", ref: elapsed, class: "miao-elapsed" })),
         processLength(segments ?? []) > 0 && h("button", { type: "button", class: "miao-inline-progress-toggle", "aria-expanded": paint.expanded,
           onClick: () => actions.setExpanded(id, !paint.expanded) }, paint.expanded ? "收起过程" : "查看过程"))
-      : h(Fragment, null,
-        conflict && h("span", { class: "miao-inline-agent" }, AGENT_LABELS[paint.agent]),
-        h("button", { type: "button", class: "miao-inline-cancel", title: closeTitle,
+      : h("button", { type: "button", class: "miao-inline-cancel", title: closeTitle,
           "aria-label": closeTitle, onClick: () => phase === "compose" ? actions.cancelCompose(id) : actions.dismiss(id) },
-        h(Icon, { name: "close", size: 16 })))),
+        h(Icon, { name: "close", size: 16 }))),
     history,
     phase !== "compose" && h("div", { class: "miao-inline-question", hidden: running && !paint.expanded && !sent?.length },
       paint.asked && h("div", { class: "miao-inline-asked", tabIndex: -1, hidden: running && !paint.expanded }, paint.asked),
       sent?.length ? h(Attachments, { files: sent, preview: actions.ui?.preview }) : null,
       copyMessage(paint.asked, actions.report)),
     phase !== "compose" && h("div", { ref: progress, class: "miao-inline-progress miao-work", tabIndex: -1, onMouseUp: quote.onMouseUp, onKeyUp: quote.onKeyUp }),
-    (paint.undoable || !!retry) && h("div", { class: "miao-inline-receipt" },
+    (paint.undoable || !!retry || resumeQueue) && h("div", { class: "miao-inline-receipt" },
       paint.undoable && h("button", { type: "button", class: "miao-text-button miao-inline-undo",
         onClick: () => void Promise.resolve(actions.undo(id)).catch(actions.report) }, "撤销修改"),
       retry && h("button", { type: "button", class: "miao-text-button miao-inline-retry",
-        onClick: () => void actions.send(id, paint.prompt, sent).catch(actions.report) }, "重试")),
+        onClick: () => void actions.send(id, paint.prompt, sent).catch(actions.report) }, "重试"),
+      resumeQueue && h("button", { type: "button", class: "miao-text-button miao-inline-resume-queue",
+        onClick: () => actions.resumeQueue(id) }, "继续队列")),
     h(InlineComposer, { paint, actions, selector, area }), quote.popup);
 }
 
@@ -504,10 +529,12 @@ class InlineResumeChip extends WidgetType {
   }
 
   override toDOM(): HTMLElement {
+    const wrap = document.createElement("span");
+    wrap.className = "miao-inline-resume-wrap";
+    wrap.dataset.miaoInline = this.id;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "miao-inline-resume";
-    button.dataset.miaoInline = this.id;
     button.textContent = this.label;
     button.title = this.label;
     button.setAttribute("aria-label", this.label);
@@ -516,7 +543,19 @@ class InlineResumeChip extends WidgetType {
       event.stopPropagation();
       this.actions.resume(this.id);
     };
-    return button;
+    const discard = document.createElement("button");
+    discard.type = "button";
+    discard.className = "miao-inline-resume-discard";
+    discard.textContent = "×";
+    discard.title = "放下这次写作";
+    discard.setAttribute("aria-label", "放下这次写作");
+    discard.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.actions.dismiss(this.id);
+    };
+    wrap.append(button, discard);
+    return wrap;
   }
 
   override ignoreEvent(): boolean {
@@ -541,7 +580,7 @@ class InlineBlock extends WidgetType {
       a.selectedAgent === b.selectedAgent && a.supportsSteer === b.supportsSteer && a.model === b.model && a.thinking === b.thinking &&
       a.waiting === b.waiting && a.nativeStatus === b.nativeStatus && a.retrying === b.retrying && a.turnStartedAt === b.turnStartedAt &&
       a.segmentSig === b.segmentSig && a.editSig === b.editSig && a.hasDraft === b.hasDraft &&
-      a.resume === b.resume && sameQueue(a.queue, b.queue);
+      a.holds === b.holds && a.to === b.to && a.resume === b.resume && sameQueue(a.queue, b.queue);
   }
 
   override toDOM(): HTMLElement {
@@ -561,9 +600,9 @@ class InlineBlock extends WidgetType {
     try { caretBefore = view.coordsAtPos(view.state.selection.main.head)?.top ?? null; } catch { /* ignore */ }
     this.render(dom);
     const delta = dom.offsetHeight - beforeH;
-    if (delta) {
-      // Settle scroll immediately inside updateDOM. Waiting for the next measure
-      // leaves a one-frame caret jump that reads as whole-page shake while typing.
+    const active = view.dom.ownerDocument.activeElement;
+    if (delta && view.hasFocus && !(active instanceof Node && dom.contains(active))) {
+      // Compensate only when the editor itself still owns the caret.
       const rect = dom.getBoundingClientRect();
       const vp = view.scrollDOM.getBoundingClientRect();
       const adjust = scrollDeltaForBlockResize({
@@ -622,6 +661,8 @@ function actionsFor(bridge: InlineBridge): InlineActions {
       bridge.inline.resumeCompose(id);
       focusInlineCompose(id);
     },
+    canResumeQueue: id => bridge.inline.canResumeQueue(id),
+    resumeQueue: id => bridge.inline.resumeQueue(id),
     session: id => bridge.inline.sessions.get(id),
     undo: id => bridge.inline.undo(id),
     ui: bridge.ui,
@@ -665,9 +706,16 @@ const inlineField = StateField.define<DecorationSet>({
       const widgets = [];
       for (const paint of effect.value) {
         const from = Math.max(0, Math.min(paint.from, tr.state.doc.length));
+        const to = Math.max(from, Math.min(paint.to, tr.state.doc.length));
+        if (to > from) {
+          widgets.push(Decoration.mark({
+            class: "miao-inline-target",
+            attributes: { "data-miao-inline-target": paint.id }
+          }).range(from, to));
+        }
         widgets.push(Decoration.widget({
           widget: paint.resume
-            ? new InlineResumeChip(paint.id, paint.hasDraft ? "继续讨论" : "继续写作", actions)
+            ? new InlineResumeChip(paint.id, AGENT_LABELS[paint.agent] + (paint.hasDraft ? " · 继续讨论" : " · 继续写作"), actions)
             : new InlineBlock(paint, actions),
           block: true,
           side: -1

@@ -136,9 +136,9 @@ it.each(["照图改这里", ""])("resends %s with independent images and the ori
     currentNote={() => ({path:"b.md",title:"B"})} draft={draft} runtime={runtime}
     actions={{attach:vi.fn(), duplicate, remove:vi.fn(), report:vi.fn()}} />, host));
   try {
-    await act(async () => { [...host.querySelectorAll("button")].find(b => b.textContent === "重新编辑问题")!.click(); });
+    await act(async () => { [...host.querySelectorAll("button")].find(b => b.textContent === "编辑后重发")!.click(); });
     expect(draft.attachments[0]?.path).toBe("copy");
-    expect(host.querySelector(".miao-note-context")!.textContent).toContain("a.md");
+    expect(host.querySelector(".miao-note-context")!.textContent).toContain("A");
     await act(async () => { host.querySelector<HTMLButtonElement>(".miao-send")!.click(); });
     await vi.waitFor(() => expect(chat.active).toBeUndefined());
     expect(bind.mock.calls.at(-1)).toEqual([expect.objectContaining({path:"a.md", location:expect.objectContaining({from:1,to:3})})]);

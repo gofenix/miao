@@ -40,14 +40,17 @@ export function parsePiEvent(input: unknown): PiEvent[] {
       const message = object(frame.message);
       const reason = string(message.stopReason);
       if (["error", "aborted", "length"].includes(reason)) {
-        return [{ type: "error", message: string(message.errorMessage) || "Pi turn ended with " + reason + "." }];
+        const fallback = reason === "length" ? "Pi 本轮输出被截断。"
+          : reason === "aborted" ? "Pi 已停止。"
+          : "Pi 本轮没有完成。";
+        return [{ type: "error", message: string(message.errorMessage) || fallback }];
       }
       // Pi emits a turn_end for tool rounds as well as for the final answer.
       if (reason === "toolUse" || reason === "tool_use" || reason === "toolCalls"
           || (Array.isArray(frame.toolResults) && frame.toolResults.length > 0)) return [];
       return [{ type: "completed" }];
     }
-    case "error": return [{ type: "error", message: string(frame.message, "Pi reported an error.") }];
+    case "error": return [{ type: "error", message: string(frame.message, "Pi 报告出错了。") }];
     default: return [];
   }
 }

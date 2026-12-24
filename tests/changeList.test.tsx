@@ -67,7 +67,7 @@ describe("ChangeList in ReplyBody", () => {
     expect(host.querySelector(".miao-change-toggle")?.getAttribute("aria-expanded")).toBe("true");
     expect(host.querySelectorAll(".miao-change-file")).toHaveLength(3);
     expect(host.querySelector(".miao-change-file span")?.textContent).toBe("README.md");
-    expect(host.querySelector(".miao-change-file")?.getAttribute("title")).toBe("README.md");
+    expect(host.querySelector(".miao-change-file")?.getAttribute("aria-label")).toBe("README.md");
     expect(undo).not.toHaveBeenCalled();
 
     act(() => { (host.querySelector(".miao-change-undo") as HTMLButtonElement).click(); });
@@ -95,7 +95,7 @@ describe("ChangeList in ReplyBody", () => {
     expect(host.querySelector(".miao-change-toggle")).toBeNull();
     const row = host.querySelector(".miao-change-file") as HTMLButtonElement;
     expect(row.querySelector("span")?.textContent).toBe("唯一.md");
-    expect(row.title).toBe("草稿/唯一.md");
+    expect(row.getAttribute("aria-label")).toBe("草稿/唯一.md");
     expect(host.querySelector(".miao-change-undo")?.textContent).toBe("撤销");
     row.click();
     expect(openFile).toHaveBeenCalledWith("草稿/唯一.md");

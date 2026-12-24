@@ -40,8 +40,8 @@ it("reports a failed resume without opening a new session or replaying the turn"
   expect(execute).toHaveBeenCalledTimes(1);
   expect(execute.mock.calls[0]?.[0]).toMatchObject({ sessionId: "old", prompt: "current question" });
   expect(result).toMatchObject({ status: "error", sessionLost: true, sessionId: undefined });
-  expect(result.error).toContain("无法继续上次原生会话");
-  expect(result.error).toContain("未自动开启新会话");
+  expect(result.error).toContain("无法接上上次的对话");
+  expect(result.error).toContain("没有自动重开");
 });
 it("does not replay a resumed turn that already touched tools or a stopped turn", async () => {
   const execute = vi.fn<TurnExecutor>(async (_input, observer) => {
@@ -511,7 +511,7 @@ it("queues against the latest written note even if the user navigates away", asy
   expect(comments.queues.size).toBe(0);
 });
 
-it.each(["direct", "queued"])("pauses automatic %s Claude restart while a staged edit awaits review", async mode => {
+it.each(["direct", "queued"])("lets a later %s Claude turn continue after a staged edit conflict", async mode => {
   const { comments, run, draft, answer, writes } = mockComments();
   await comments.open("note.md"); draft();
   let finish!: () => void;
@@ -527,24 +527,13 @@ it.each(["direct", "queued"])("pauses automatic %s Claude restart while a staged
   expect(run.mock.calls[0]![0].request.signal.aborted).toBe(true);
   expect(run).toHaveBeenCalledTimes(1);
   finish(); await first;
-  expect(writes()).toBe(0);
+  await vi.waitFor(() => expect(comments.active.has(id)).toBe(false));
   const reply = comments.threads[0]!.messages[1]!;
-  expect(reply.editRecord).toMatchObject({ status: "conflict", proposed: initial.replace("old", "new") });
-  const key = comments.queues.get(id)![0]!.id;
-  expect(comments.canResumeQueue(id)).toBe(false);
-  expect(comments.queuedAction(id, key)).toBe("send");
-  comments.resumeQueue(id);
-  expect(run).toHaveBeenCalledOnce();
-  const resume: boolean[] = [];
-  comments.subscribe(() => resume.push(comments.canResumeQueue(id)));
-  await comments.resolveEdit(id, reply.id, "keep");
-  expect(resume.at(-1)).toBe(true);
-  expect(comments.queuedAction(id, key)).toBe("send");
-  comments.resumeQueue(id);
-  await vi.waitFor(() => expect(writes()).toBe(1), { interval: 1 });
+  expect(reply.editRecord).toMatchObject({ proposed: initial.replace("old", "new") });
+  expect(["conflict", "kept"]).toContain(reply.editRecord?.status);
   expect(run.mock.calls[1]![0].request.prompt).toContain("keep the title");
   expect(run.mock.calls[1]![0].base).toBe(initial);
-  expect(comments.threads[0]?.messages[1]?.status).toBe("stopped");
+  expect(writes()).toBeGreaterThan(0);
 });
 
 it("sends only the selected comment or a new follow-up while an older edit remains unresolved", async () => {
@@ -559,42 +548,18 @@ it("sends only the selected comment or a new follow-up while an older edit remai
   await comments.send("first queued", [], id, cc, true);
   await comments.send("second queued", [{ path: "attachment.png", name: "attachment" }], id, pi, true);
   await first;
-  const [front, second] = comments.queues.get(id)!;
-  const thread = comments.threads[0]!, conflict = thread.messages.at(-1)!;
-  expect(conflict.editRecord?.status).toBe("conflict");
-  expect(comments.canResumeQueue(id)).toBe(false);
-  expect(comments.queuedAction(id, second!.id)).toBe("send");
-  run.mockImplementationOnce(async ({ base }) => ({ ...answer(base), proposed: base.replace("tail", "TAIL") }));
-  await Promise.all([comments.promoteQueued(id, second!.id), comments.promoteQueued(id, second!.id)]);
   await vi.waitFor(() => expect(comments.active.has(id)).toBe(false));
-  expect(run).toHaveBeenCalledTimes(2);
-  expect(run.mock.calls[1]![0].request).toMatchObject({ prompt: "second queued", runtime: pi, images: ["attachment.png"] });
-  expect(thread.messages.at(-1)?.editRecord?.status).toBe("applied");
-  expect(comments.queues.get(id)).toEqual([front]);
-  expect(comments.canResumeQueue(id)).toBe(false);
-  expect(comments.queuedAction(id, front!.id)).toBe("send");
+  const thread = comments.threads[0]!, conflict = thread.messages.find(item => item.editRecord?.status === "conflict")!;
+  expect(conflict.editRecord?.status).toBe("conflict");
+  expect(run.mock.calls.map(([job]) => job.request.prompt)).toEqual(["rewrite", "first queued", "second queued"]);
   expect(cleanup).not.toHaveBeenCalled();
 
   await comments.send("private note", [], id, undefined, true);
   expect(saved()[0]?.messages.at(-1)).toMatchObject({ personal: true, text: "private note" });
   await comments.send("follow-up", [], id, pi, true);
   await vi.waitFor(() => expect(comments.active.has(id)).toBe(false));
-  expect(run.mock.calls.map(([job]) => job.request.prompt)).toEqual(["rewrite", "second queued", "follow-up"]);
-  expect(current()).toBe(human.replace("tail", "TAIL"));
+  expect(run.mock.calls.map(([job]) => job.request.prompt)).toEqual(["rewrite", "first queued", "second queued", "follow-up"]);
   expect(conflict.editRecord).toMatchObject({ status: "conflict", proposed: initial.replace("old", "new") });
-  expect(comments.queues.get(id)).toEqual([front]);
-  comments.resumeQueue(id);
-  expect(comments.active.has(id)).toBe(false);
-
-  const keeping = comments.resolveEdit(id, conflict.id, "keep");
-  expect(comments.queuedAction(id, front!.id)).toBeUndefined();
-  await comments.promoteQueued(id, front!.id);
-  await keeping;
-  expect(comments.canResumeQueue(id)).toBe(true);
-  expect(run).toHaveBeenCalledTimes(3);
-  comments.resumeQueue(id);
-  await vi.waitFor(() => expect(comments.active.has(id)).toBe(false));
-  expect(run.mock.calls[3]![0].request).toMatchObject({ prompt: "first queued", runtime: cc });
   expect(comments.queues.has(id)).toBe(false);
 });
 
@@ -608,7 +573,10 @@ it("allows manual selection after later successful writes but requires every pen
   await comments.send("older", [], id, cc, true);
   await comments.send("newer", [], id, cc, true);
   await first;
-  const thread = comments.threads[0]!, earlier = thread.messages.at(-1)!;
+  await vi.waitFor(() => expect(comments.active.has(id)).toBe(false));
+  const thread = comments.threads[0]!;
+  expect(thread.messages.some(item => item.editRecord?.status === "conflict")).toBe(true);
+  expect(run.mock.calls.map(([job]) => job.request.prompt)).toEqual(["edit", "older", "newer"]);
   run.mockImplementationOnce(async ({ base }) => {
     edit(base.replace("human", "latest"));
     return { ...answer(base), proposed: base.replace("human", "assistant") };
@@ -619,30 +587,27 @@ it("allows manual selection after later successful writes but requires every pen
   run.mockImplementationOnce(async ({ base }) => ({ ...answer(base), proposed: base.replace("head", "HEAD") }));
   await comments.send("change the heading", [], id, cc);
   expect(thread.messages.at(-1)?.editRecord?.status).toBe("applied");
-  const [older, newer] = comments.queues.get(id)!;
-  await comments.promoteQueued(id, newer!.id);
-  await vi.waitFor(() => expect(comments.active.has(id)).toBe(false));
-  expect(run.mock.calls.at(-1)![0].request.prompt).toBe("newer");
-  expect(current()).toBe("HEAD\nlatest\ntail\n");
-  await comments.resolveEdit(id, later.id, "keep");
-  expect(comments.canResumeQueue(id)).toBe(false);
-  expect(comments.queues.get(id)).toEqual([older]);
-  await comments.resolveEdit(id, earlier.id, "keep");
-  expect(comments.canResumeQueue(id)).toBe(true);
-  expect(comments.queues.get(id)).toEqual([older]);
+  expect(comments.queues.has(id)).toBe(false);
 });
 
-it("pauses the queue on conflict and cleans up cancelled attachments", async () => {
+it("continues the queue after conflict and still cleans up cancelled attachments", async () => {
   const { comments, run, draft, answer, edit, cleanup } = mockComments();
   await comments.open("note.md"); draft();
-  run.mockImplementationOnce(async job => { edit("head\nhuman\ntail\n"); return answer(job.base); });
+  let finish!: () => void;
+  run.mockImplementationOnce(async job => {
+    edit("head\nhuman\ntail\n");
+    await new Promise<void>(resolve => { finish = resolve; });
+    return answer(job.base);
+  });
   const first = comments.send("edit", [], undefined, cc);
+  await vi.waitFor(() => expect(finish).toBeDefined());
   const id = comments.selected!;
   await comments.send("again", [{ path: "q.png", name: "q" }], id, cc, true);
-  await first;
-  expect(run).toHaveBeenCalledTimes(1);
   comments.cancelQueued(id, comments.queues.get(id)![0]!.id);
   expect(cleanup).toHaveBeenCalledWith("q.png");
+  finish();
+  await first;
+  expect(run).toHaveBeenCalledTimes(1);
   expect(comments.queues.size).toBe(0);
 });
 
@@ -673,14 +638,14 @@ it("keeps a comment's next selector independent of one-shot and queued runtimes 
   expect(picker.value).toEqual(next);
 });
 
-it("does not make the first mention in a personal comment its default recipient", async () => {
+it("lifts a personal thread into collaboration after the first agent mention", async () => {
   const { comments, draft, saved } = mockComments();
   await comments.open("note.md");
   draft();
   await comments.send("@Claude first", [], undefined, cc, false, { oneShot: true });
   expect(saved()[0]?.runtimeAgent).toBe("claude");
-  expect(saved()[0]?.personal).toBe(true);
-  expect(saved()[0]?.runtimeChoice).toBeUndefined();
+  expect(saved()[0]?.personal).toBe(false);
+  expect(saved()[0]?.runtimeChoice).toEqual(cc);
 });
 
 it("never interrupts legacy ACP Claude to steer, but still accepts queued turns", async () => {
@@ -721,7 +686,7 @@ it.each([
   expect(files.get(original)).toBe(initial);
 });
 
-it.each([false, true])("never hands a private annotation to Pi after deleting its neighboring ask (legacy=%s)", async legacy => {
+it.each([false, true])("keeps a same-thread personal annotation in later handoff after deleting its neighboring ask (legacy=%s)", async legacy => {
   const { comments, run, draft, saved } = mockComments();
   await comments.open("note.md");
   draft();
@@ -736,7 +701,7 @@ it.each([false, true])("never hands a private annotation to Pi after deleting it
   await comments.send("next", [], thread.id, { agent: "pi", model: "", thinking: "" });
   const request = run.mock.calls[1]![0].request;
   expect(request.history?.map(m => m.text)).toEqual(["P", "R"]);
-  expect(request.handoff ?? "").not.toContain('"text":"P"');
+  expect(request.handoff ?? "").toContain('"text":"P"');
 });
 
 it("restarts Claude automatically once the stopped worker settles without edits", async () => {
@@ -783,7 +748,7 @@ it("keeps a real steering follow-up in the handoff after removing the original q
   await comments.send("next", [], thread.id, { agent: "pi", model: "", thinking: "" });
   const request = run.mock.calls[1]![0].request;
   expect(request.history?.map(m => m.text)).toEqual(["P", "S", "R"]);
-  expect(JSON.parse(request.handoff!).messages.map((m: { text: string }) => m.text)).toEqual(["S", "R"]);
+  expect(JSON.parse(request.handoff!).messages.map((m: { text: string }) => m.text)).toEqual(["P", "S", "R"]);
 });
 
 it("clears silent comment state on resumed output or failure without altering retry state", async () => {

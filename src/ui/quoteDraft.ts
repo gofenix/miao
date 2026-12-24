@@ -147,10 +147,24 @@ export function revealQuoteSource(doc: Document, source: QuoteSource | undefined
     return hay.includes(needle);
   };
   let target: Element | undefined;
+  if (source?.threadId) {
+    const card = doc.querySelector(`[data-comment-id="${CSS.escape(source.threadId)}"]`);
+    if (card) {
+      const expand = card.querySelector<HTMLButtonElement>(".miao-fold-replies");
+      expand?.click();
+    }
+  }
   if (source?.messageId) {
-    const el = doc.querySelector(`[data-miao-message="${CSS.escape(source.messageId)}"]`);
+    const scoped = source.threadId
+      ? doc.querySelector(`[data-comment-id="${CSS.escape(source.threadId)}"] [data-miao-message="${CSS.escape(source.messageId)}"]`)
+      : undefined;
+    const el = scoped ?? doc.querySelector(`[data-miao-message="${CSS.escape(source.messageId)}"]`);
     if (!el || !match(el)) return false;
     target = el;
+  } else if (source?.threadId) {
+    const card = doc.querySelector(`[data-comment-id="${CSS.escape(source.threadId)}"]`);
+    if (!card) return false;
+    target = card;
   } else if (needle) {
     const root = origin?.closest(".miao-chat, .miao-comment-card") ?? doc;
     const row = origin?.closest("[data-miao-message]");

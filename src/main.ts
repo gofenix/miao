@@ -4,10 +4,11 @@ import { followUp, noteSnapshot } from "./runtime/followUp";
 import { MIAO_ICON, ribbonCat } from "./ui/miao";
 import path from "node:path";
 import { bundledHelpers } from "./runtime/bundledHelpers";
-import { localAccess, type AccessByAgent } from "./runtime/localAccess";
+import { localAccess } from "./runtime/localAccess";
+import type { PermissionAsk } from "./runtime/acpAdapter";
 import { realpath } from "node:fs/promises";
 import {
-  addIcon, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Notice, Plugin, TFile, TFolder, Vault, normalizePath, setIcon, type Editor, type TAbstractFile
+  addIcon, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, Vault, normalizePath, setIcon, type Editor, type TAbstractFile
 } from "obsidian";
 import { commentEditorExtension, nestedEditor, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
@@ -64,9 +65,44 @@ import { Draft, type UIActions } from "./ui/shared";
 import type { ChatProps } from "./ui/chat";
 import type { CommentUI } from "./ui/comments";
 import type { FloatingGeometry } from "./ui/floatingChat";
-function confirmOnce(agent: AgentKind) {
-  return (title: string, details: string) =>
-    globalThis.confirm(`${AGENT_DISPLAY[agent]} 请求执行以下操作，是否仅允许本次？\n\n${title}\n${details}`);
+function askPermission(app: import("obsidian").App, ask: PermissionAsk): Promise<boolean> {
+  return new Promise(resolve => {
+    const modal = new PermissionModal(app, ask, resolve);
+    modal.open();
+  });
+}
+
+class PermissionModal extends Modal {
+  private settled = false;
+  constructor(app: import("obsidian").App, private readonly ask: PermissionAsk, private readonly finish: (ok: boolean) => void) {
+    super(app);
+  }
+  override onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass("miao-permission-modal");
+    contentEl.createEl("h2", { text: this.ask.agent + " 想做一件事" });
+    contentEl.createEl("p", { text: this.ask.title, cls: "miao-permission-title" });
+    contentEl.createEl("p", { text: this.ask.summary, cls: "miao-permission-summary" });
+    const details = contentEl.createEl("details", { cls: "miao-permission-raw" });
+    details.createEl("summary", { text: "查看原始参数" });
+    details.createEl("pre", { text: this.ask.raw });
+    const actions = contentEl.createDiv({ cls: "miao-permission-actions" });
+    const deny = actions.createEl("button", { text: "拒绝" });
+    const allow = actions.createEl("button", { text: "允许这一次", cls: "mod-cta" });
+    deny.addEventListener("click", () => this.closeWith(false));
+    allow.addEventListener("click", () => this.closeWith(true));
+  }
+  override onClose(): void {
+    this.contentEl.empty();
+    this.closeWith(false);
+  }
+  private closeWith(ok: boolean): void {
+    if (this.settled) return;
+    this.settled = true;
+    this.finish(ok);
+    this.close();
+  }
 }
 
 export default class MiaoObsidian extends Plugin {
@@ -77,8 +113,11 @@ export default class MiaoObsidian extends Plugin {
   private readonly codex = new RuntimeDiscovery({ command: "codex" });
   private readonly agy = new RuntimeDiscovery({ command: "agy" });
   private readonly opencode = new RuntimeDiscovery({ command: "opencode" });
-  private fullAccess!: AccessByAgent;
-  private readonly acp = new AcpRouter(confirmOnce("agy"), confirmOnce("opencode"));
+  private fullAccess = true;
+  private readonly acp = new AcpRouter(
+    ask => askPermission(this.app, ask),
+    ask => askPermission(this.app, ask)
+  );
   private readonly codexAdapter = new CodexAdapter();
   private readonly piCatalog = new CliRuntimeCatalog("pi");
   private readonly agyCatalog = new CliRuntimeCatalog("agy");
@@ -130,6 +169,7 @@ export default class MiaoObsidian extends Plugin {
   private historyRoot = "";
   private chat!: VaultChat;
   private comments!: Comments;
+  private inlineDrafts?: PendingDrafts;
   private readonly presence = new PresenceBoard();
   private readonly applied = new AppliedEditBoard();
   private inline!: InlineAgent;
@@ -148,6 +188,7 @@ export default class MiaoObsidian extends Plugin {
   private lastFloating: Exclude<Shape, "docked"> = "expanded";
   private float?: HTMLElement;
   private reading?: ReadingCommentLayer;
+  private readonly readings = new Map<MarkdownView, ReadingCommentLayer>();
   private lastCommentView?: MarkdownView;
   private lastFile?: TFile;
   private readonly titleMoves = new Map<TFile, { from: string; migration?: Promise<void> }>();
@@ -156,7 +197,13 @@ export default class MiaoObsidian extends Plugin {
   private pathSnapshot = { piPath: "", claudePath: "", codexPath: "", agyPath: "", opencodePath: "" };
   private dockRequest?: Promise<void>;
   private sidebarRequest?: Promise<void>;
-  private readonly report = (error: unknown) => { if (!this.disposed) new Notice("Miao · " + errorText(error), 7500); };
+  private readonly report = (error: unknown) => {
+    if (this.disposed) return;
+    const text = errorText(error);
+    console.error("Miao", text);
+    const shown = text.length > 220 ? text.slice(0, 219) + "…" : text;
+    new Notice("Miao · " + shown, 7500);
+  };
   private readonly actions: UIActions = {
     attach: file => this.storage.attach(file),
     duplicate: async file => {
@@ -195,14 +242,14 @@ export default class MiaoObsidian extends Plugin {
     if (!(adapter instanceof FileSystemAdapter)) throw new Error("Miao 仅支持桌面端笔记库。");
     const plugins = normalizePath(this.app.vault.configDir + "/plugins");
     if (this.manifest.id === "miao" && await adapter.exists(plugins + "/miao-obsidian/manifest.json")) {
-      const message = "检测到旧版 Miao。请先停用旧版，按升级指南迁移 miao-obsidian 目录后再启用新版。";
+      const message = "检测到旧版 Miao。请先停用旧版，然后：1. 备份并改名 .obsidian/plugins/miao-obsidian 为 miao；2. 只覆盖 manifest.json、main.js、styles.css；3. 重新启用 Miao。";
       new Notice(message, 12000);
       throw new Error(message);
     }
     this.helpers = bundledHelpers();
     this.adapter = adapter;
     const access = localAccess(adapter.getBasePath());
-    this.fullAccess = await access.read();
+    this.fullAccess = (await access.read()).fullAccess;
     const stored = await this.loadData();
     this.hadSettingsFile = stored != null;
     this.preferences = normalizeSettings(stored);
@@ -213,7 +260,10 @@ export default class MiaoObsidian extends Plugin {
       agyPath: this.preferences.agyPath,
       opencodePath: this.preferences.opencodePath
     };
-    this.shape = this.preferences.defaultShape;
+    this.shape = this.preferences.defaultShape === "remember"
+      ? this.preferences.lastShape
+      : this.preferences.defaultShape;
+    if (this.shape !== "docked") this.lastFloating = this.shape === "collapsed" ? "collapsed" : this.shape;
     const loaders = Object.fromEntries(
       Object.entries(this.runtimes).map(([kind, runtime]) => [kind, runtime.catalog])
     ) as Partial<Record<AgentKind, (refresh: boolean) => ReturnType<CliRuntimeCatalog["load"]>>>;
@@ -321,7 +371,7 @@ export default class MiaoObsidian extends Plugin {
       const attention = reply.status === "error";
       if (this.inView(`.miao-comment-message[data-miao-message="${CSS.escape(reply.id)}"]`)) return;
       this.companion.add({ kind: "comment", path, target: id, message: reply.id, attention,
-        title: (reply.agent ? AGENT_DISPLAY[reply.agent] : "Agent") + (conflict ? " · 已保留草稿" : attention ? " · 评论需处理" : " · 评论有回复") });
+        title: (reply.agent ? AGENT_DISPLAY[reply.agent] : "Agent") + (conflict ? " · 正文保留了你的修改" : attention ? " · 评论需处理" : " · 评论有回复") });
     }, (path, thread, reply) => {
       const edit = reply.editRecord;
       if (this.disposed || !edit) return;
@@ -336,7 +386,7 @@ export default class MiaoObsidian extends Plugin {
       });
     });
     this.comments.onThreadClosed = id => this.companion.forget("comment", id);
-    const inlineDrafts = new PendingDrafts(this.storage);
+    const inlineDrafts = this.inlineDrafts = new PendingDrafts(this.storage);
     this.inline = new InlineAgent(
       noteAccess, runDoc, this.presence, this.report,
       () => this.entryChoice("slash"),
@@ -384,7 +434,7 @@ export default class MiaoObsidian extends Plugin {
       const attention = session.phase === "error";
       if (this.isSlashVisible(session.id, session.notePath)) return;
       this.companion.add({ kind: "slash", target: session.id, path: session.notePath, attention,
-        title: "AI 写作 · " + (conflict ? "已保留草稿" : attention ? "需处理" : session.editRecord?.status === "applied" ? "已写入" : "已回复") });
+        title: "AI 写作 · " + (conflict ? "正文保留了你的修改" : attention ? "需处理" : session.editRecord?.status === "applied" ? "已写入" : "已回复") });
     };
     this.chat.onDeleted = id => {
       this.companion.forget("chat", id);
@@ -433,9 +483,9 @@ export default class MiaoObsidian extends Plugin {
       inline: this.inline, ui: this.actions, path: editorPath, report: this.report, runtime: this.runtimeSelection
     }));
     this.addSettingTab(new MiaoSettingsTab(this.app, this, {
-      fullAccess: agent => this.fullAccess[agent],
-      setFullAccess: async (agent, enabled) => {
-        this.fullAccess = await access.set(agent, enabled);
+      fullAccess: () => this.fullAccess,
+      setFullAccess: async enabled => {
+        this.fullAccess = (await access.set(enabled)).fullAccess;
       },
       preferences: this.preferences,
       runtime: this.runtimeSelection,
@@ -445,10 +495,13 @@ export default class MiaoObsidian extends Plugin {
       availability: () => this.availability,
       setAvailability: (agent, state) => { this.availability[agent] = state; }
     }));
-    this.addRibbonIcon(MIAO_ICON, "Miao · Vault Agent", () => this.toggleChat());
-    this.addRibbonIcon("message-square", "历史评论", () => this.showComments());
-    // Keep AI 写作 the only editor command matching /ai.
-    this.registerBoundCommands();
+    this.addRibbonIcon(MIAO_ICON, "Miao", () => this.toggleChat());
+    this.registerCoreCommands();
+    this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor, view) => {
+      if (!(view instanceof MarkdownView) || view.getMode() !== "source" || !view.file) return;
+      menu.addItem(item => item.setTitle("AI 写作").setIcon("sparkles").onClick(() => this.openInlineAi(editor, view)));
+      menu.addItem(item => item.setTitle("评论选区").setIcon("message-square").onClick(() => this.commentOnSelection(editor, view)));
+    }));
     this.addCommand({
       id: "review-latest-change",
       name: "查看最近修改",
@@ -536,7 +589,8 @@ export default class MiaoObsidian extends Plugin {
       for (const [key, entry] of this.commentDrafts) {
         if (entry.path === file.path || entry.path?.startsWith(file.path + "/")) this.dropCommentDraft(key);
       }
-      for (const session of this.inline?.list(file.path) ?? []) this.inline.stop(session.id);
+      this.inline?.forgetNote(file.path);
+      void this.inlineDrafts?.removeNote(file.path);
       this.applied.clearNote(file.path);
       void this.comments.delete(file.path).catch(this.report);
     }));
@@ -544,7 +598,11 @@ export default class MiaoObsidian extends Plugin {
     workspace.onLayoutReady(() => {
       if (this.disposed) return;
       this.float = workspace.containerEl.createDiv({ cls: "miao-float-host" });
-      void chatReady.then(() => { if (!this.disposed) this.companion.start(); });
+      void chatReady.then(() => {
+        if (this.disposed) return;
+        this.companion.start();
+        void this.pickInstalledDefault();
+      });
       this.syncFile(workspace.getActiveFile());
       this.syncReadingAuthors();
       if (workspace.getLeavesOfType(CHAT_VIEW).length) this.shape = "docked";
@@ -561,6 +619,8 @@ export default class MiaoObsidian extends Plugin {
     this.commentActions.clear();
     this.reading?.destroy();
     this.reading = undefined;
+    for (const layer of this.readings.values()) layer.destroy();
+    this.readings.clear();
     this.authorEditors?.flush();
     for (const reader of this.authorReaders.values()) reader.detach();
     this.authorReaders.clear();
@@ -584,49 +644,46 @@ export default class MiaoObsidian extends Plugin {
     for (const draft of this.chatDrafts.values()) draft.dispose(this.actions);
     for (const key of this.commentDrafts.keys()) this.dropCommentDraft(key);
   }
-  /**
-   * Re-register optional commands only when the user already bound a hotkey.
-   * Ribbon / rail / selection UI paths stay available without these commands,
-   * so /ai fuzzy-matching the plugin brand cannot surface five extra entries.
-   */
-  private registerBoundCommands(): void {
-    const hotkeys = (this.app as { hotkeyManager?: {
-      getHotkeys?: (id: string) => unknown[] | undefined;
-      customKeys?: Record<string, unknown[]>;
-    } }).hotkeyManager;
-    const bound = (id: string): boolean => {
-      const key = this.manifest.id + ":" + id;
-      const listed = hotkeys?.getHotkeys?.(key);
-      if (Array.isArray(listed) && listed.length) return true;
-      const custom = hotkeys?.customKeys?.[key];
-      return Array.isArray(custom) && custom.length > 0;
-    };
-    if (bound("toggle-vault-chat")) {
-      this.addCommand({ id: "toggle-vault-chat", name: "显示或隐藏 Vault Agent", callback: () => this.toggleChat() });
-    }
-    if (bound("toggle-chat-dock")) {
-      this.addCommand({
-        id: "toggle-chat-dock", name: "切换悬浮窗与右侧停靠栏",
-        callback: () => { void this.setShape(this.shape === "docked" ? this.lastFloating : "docked").catch(this.report); }
-      });
-    }
-    if (bound("new-vault-chat")) {
-      this.addCommand({
-        id: "new-vault-chat", name: "新建 Vault Agent 对话",
-        callback: () => {
-          this.chat.newChat();
-          void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);
+  private registerCoreCommands(): void {
+    this.addCommand({ id: "toggle-vault-chat", name: "显示或隐藏对话", callback: () => this.toggleChat() });
+    this.addCommand({
+      id: "toggle-chat-dock", name: "切换悬浮窗与右侧停靠栏",
+      callback: () => { void this.setShape(this.shape === "docked" ? this.lastFloating : "docked").catch(this.report); }
+    });
+    this.addCommand({
+      id: "new-vault-chat", name: "新建对话",
+      callback: () => {
+        this.chat.newChat();
+        void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);
+      }
+    });
+    this.addCommand({ id: "show-note-comments", name: "查看当前笔记评论", callback: () => this.showComments() });
+    this.addCommand({
+      id: "comment-on-selection", name: "评论选区",
+      editorCallback: (editor, view) => this.commentOnSelection(editor, view instanceof MarkdownView ? view : undefined)
+    });
+  }
+  private async pickInstalledDefault(): Promise<void> {
+    if (this.disposed || this.hadSettingsFile) return;
+    for (const agent of AGENT_ORDER) {
+      if (this.preferences.enabled[agent] === false) continue;
+      try {
+        const found = await this.detectAgent(agent);
+        if (this.disposed || this.hadSettingsFile) return;
+        this.availability[agent] = { status: "ready", version: found.version, binary: found.binary };
+        if (this.preferences.agent !== agent) {
+          this.preferences.agent = agent;
+          const def = this.preferences.defaults[agent];
+          this.runtimeSelection.adopt({ agent, model: def?.model ?? "", thinking: def?.thinking ?? "" });
+          this.chatRuntime.restore(this.entryChoice("chat"));
+          this.commentRuntime.restore(this.commentDefaultChoice());
         }
-      });
-    }
-    if (bound("show-note-comments")) {
-      this.addCommand({ id: "show-note-comments", name: "查看当前笔记的历史评论", callback: () => this.showComments() });
-    }
-    if (bound("comment-on-selection")) {
-      this.addCommand({
-        id: "comment-on-selection", name: "评论当前选区",
-        editorCallback: (editor, view) => this.commentOnSelection(editor, view instanceof MarkdownView ? view : undefined)
-      });
+        this.hadSettingsFile = true;
+        this.savePreferences();
+        return;
+      } catch {
+        this.availability[agent] = this.preferences[`${agent}Path`] ? { status: "unavailable", detail: "启动异常" } : { status: "missing" };
+      }
     }
   }
   private persistUserChoice = (choice: RuntimeChoice) => {
@@ -833,7 +890,7 @@ export default class MiaoObsidian extends Plugin {
       }
       await this.executeRuntime(cwd, request, observer);
     } finally {
-      if (binding) await binding.dispose().catch(this.report);
+      if (binding) await binding.dispose().catch(error => console.warn("MiaoObsidian: conversation binding cleanup failed", error));
     }
   }
   private async executeRuntime(cwd: string, request: TurnRequest, observer: RuntimeObserver): Promise<void> {
@@ -848,7 +905,7 @@ export default class MiaoObsidian extends Plugin {
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const images = request.images.map(image => image.startsWith("attachments/") ? this.attachmentPath(image) : image);
     await this.acp.run(runtime.adapter, {
-      ...request, ...found, fullAccess: this.fullAccess[selection.agent] === true, cwd, images, model: selection.model, thinking: selection.thinking,
+      ...request, ...found, partner: AGENT_DISPLAY[selection.agent], fullAccess: this.fullAccess === true, cwd, images, model: selection.model, thinking: selection.thinking,
       sessionDir: this.adapter.getFullPath(this.storage.path("pi-sessions")),
       mcpConfigFile: request.mcpConfigFile, piExtension: request.piExtension,
       // found.env first so expanded CLI PATH wins; binding only adds MIAO_* keys.
@@ -988,13 +1045,26 @@ export default class MiaoObsidian extends Plugin {
     return matches(this.lastCommentView) ? this.lastCommentView : workspace.getLeavesOfType("markdown").map(leaf => leaf.view).find(matches);
   }
   private syncReading(): void {
-    const view = this.commentView();
-    const preview = view?.getMode() === "preview" ? this.commentViewport(view) : undefined;
-    if (!preview?.isConnected || view !== this.reading?.view || preview !== this.reading?.preview) {
-      this.reading?.destroy();
-      this.reading = preview?.isConnected && view ? new ReadingCommentLayer(view, preview, this.commentBridge) : undefined;
+    const stale = new Set(this.readings.keys());
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView) || view.file?.path !== this.comments.path || view.getMode() !== "preview") continue;
+      const preview = this.commentViewport(view);
+      if (!preview?.isConnected) continue;
+      stale.delete(view);
+      const current = this.readings.get(view);
+      if (current?.preview === preview) current.refresh();
+      else {
+        current?.destroy();
+        this.readings.set(view, new ReadingCommentLayer(view, preview, this.commentBridge));
+      }
     }
-    this.reading?.refresh();
+    for (const view of stale) {
+      this.readings.get(view)?.destroy();
+      this.readings.delete(view);
+    }
+    const active = this.commentView();
+    this.reading = active ? this.readings.get(active) : [...this.readings.values()][0];
   }
   private latestReceipt(checking: boolean, path = this.app.workspace.getActiveFile()?.path): boolean {
     if (!path || this.disposed) return false;
@@ -1057,13 +1127,19 @@ export default class MiaoObsidian extends Plugin {
       ranges,
       author,
       actions: {
-        viewProcess: processLength(session?.segments ?? []) === 0 ? undefined : () => {
-          if (this.disposed) return;
-          revealBlock();
-          this.inline.setExpanded(sessionId, true);
-          const el = document.querySelector(`[data-miao-inline="${CSS.escape(sessionId)}"]`);
-          el?.scrollIntoView({ block: "nearest" });
-        },
+        viewProcess: (() => {
+          const hasTools = processLength(session?.segments ?? []) > 0;
+          const hasReply = !!(session?.liveText || session?.messages.at(-1)?.text);
+          if (!hasTools && !hasReply) return undefined;
+          return () => {
+            if (this.disposed) return;
+            revealBlock();
+            if (hasTools) this.inline.setExpanded(sessionId, true);
+            const el = document.querySelector(`[data-miao-inline="${CSS.escape(sessionId)}"]`);
+            el?.scrollIntoView({ block: "nearest" });
+          };
+        })(),
+        viewLabel: processLength(session?.segments ?? []) > 0 ? "查看过程" : "查看说明",
         undo: canUndoEdit(edit) ? async () => {
           try {
             await this.inline.undo(sessionId, edit);
@@ -1102,8 +1178,22 @@ export default class MiaoObsidian extends Plugin {
       this.applied.record({
         id, source: "chat", notePath: edit.path, agent, author: AGENT_LABELS[agent], ranges, written: edit.after,
         actions: {
-          viewProcess: () => void open(false).catch(this.report),
-          continueAdjust: () => void open(true).catch(this.report),
+          viewProcess: () => {
+            const editor = this.findEditor(edit.path) as { cm?: import("@codemirror/view").EditorView } | undefined;
+            const mark = editor?.cm?.dom.querySelector<HTMLElement>(`[data-miao-applied="${CSS.escape(id)}"]`);
+            if (mark) {
+              mark.classList.add("is-flash");
+              mark.scrollIntoView({ block: "center" });
+              return;
+            }
+            void open(false).catch(this.report);
+          },
+          continueAdjust: () => {
+            const range = ranges[0];
+            const snippet = range ? edit.after.slice(range.from, Math.max(range.from, range.to)).trim() : "";
+            if (snippet) this.chatDraft(chatId).quote(snippet);
+            void open(true).catch(this.report);
+          },
           // Never make a paragraph action undo an entire multi-file turn.
           undo: reply.fileUndo?.length === 1 && edit.before !== null ? async () => {
             try {
@@ -1169,7 +1259,12 @@ export default class MiaoObsidian extends Plugin {
           catch (error) { this.report(error); }
           finally { if (edit.reverted) this.applied.remove(appliedId); }
         } : undefined,
-        continueAdjust: () => locate(false)
+        continueAdjust: () => {
+          const range = ranges[0];
+          const snippet = range ? after.slice(range.from, Math.max(range.from, range.to)).trim() : "";
+          if (snippet) this.commentProps().draftFor(id).quote(snippet);
+          locate(false);
+        }
       }
     });
   }
@@ -1178,6 +1273,7 @@ export default class MiaoObsidian extends Plugin {
     if (!view) return;
     if (view.getMode() === "preview") {
       this.syncReading();
+      for (const layer of this.readings.values()) layer.jump(id);
       this.reading?.jump(id);
     } else {
       const editor = this.commentViewport(view);
@@ -1671,6 +1767,8 @@ export default class MiaoObsidian extends Plugin {
       this.refresh();
       if (shape === "expanded" && this.hasReadableUnread()) this.scheduleAck(true);
     }
+    this.preferences.lastShape = this.shape;
+    if (this.preferences.defaultShape === "remember") this.savePreferences();
   }
   private toggleChat(): void {
     void this.setShape(this.shape === "expanded" || this.shape === "docked" ? "minimized" : "expanded").catch(this.report);
@@ -1693,6 +1791,15 @@ export default class MiaoObsidian extends Plugin {
     wideThreshold: () => this.preferences.floatingThreshold,
     onWidthChange: () => this.syncCommentActions(),
     avoidChat: () => this.avoidFloatingChat(),
+    writeAlong: (_view, anchor) => {
+      const view = this.commentView();
+      if (!view || view.getMode() === "preview") return;
+      const editor = view.editor;
+      const from = editor.offsetToPos(anchor.from ?? editor.posToOffset(editor.getCursor("from")));
+      const to = editor.offsetToPos(anchor.to ?? editor.posToOffset(editor.getCursor("to")));
+      editor.setSelection(from, to);
+      this.openInlineAi(editor, view);
+    },
     bottomReserve: bounds => {
       if (this.shape === "docked") return 0;
       const float = this.float?.querySelector<HTMLElement>(".miao-float");

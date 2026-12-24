@@ -53,6 +53,19 @@ export class PendingDrafts implements InlineDraftStore {
       if (changed) await this.storage.write(pending, all);
     });
   }
+
+  removeNote(notePath: string) {
+    return this.io.run(async () => {
+      const all = await this.read();
+      let changed = false;
+      for (const [id, row] of Object.entries(all)) {
+        if (row.notePath !== notePath && !row.notePath.startsWith(notePath + "/")) continue;
+        delete all[id];
+        changed = true;
+      }
+      if (changed) await this.storage.write(pending, all);
+    });
+  }
 }
 
 // Capture names immediately, before another rename can mutate the vault index.

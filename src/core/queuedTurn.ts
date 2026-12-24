@@ -24,12 +24,28 @@ export function liveAction(active: QueueTurn, running: RuntimeChoice | undefined
   if (running.agent === "pi" || running.agent === "codex") return "steer";
 }
 
+export function liveBlockReason(active: QueueTurn, running: RuntimeChoice | undefined, item: Pending): string {
+  if (active.promoting) return active.promoting.key === item.id ? "正在发送，请稍候" : "另一条正在插话，请稍候";
+  if (item.correction) return "这条是停下后重发的，请等当前回复结束";
+  if (item.attachments?.length) return "含图片的消息需等当前回复结束";
+  if (!item.text.trim()) return "先写一句再补充";
+  if (active.abort.signal.aborted) return "当前回复正在停下";
+  if (!active.canSteer) return "这位伙伴这轮没法中途补充";
+  if (!item.runtime || !running) return "还没确定发给谁";
+  if (running.agent !== item.runtime.agent) return "这条要发给另一位伙伴，需等当前回复结束";
+  if (running.model !== item.runtime.model) return "模型和当前回复不同，需等这轮结束";
+  if (running.thinking !== item.runtime.thinking) return "思考深度和当前回复不同，需等这轮结束";
+  if (!choiceEquals(running, item.runtime)) return "发送设置和当前回复不同，需等这轮结束";
+  return "当前无法插话，请按回车加入队列";
+}
+
 export function editPending(item: Pending | undefined, text: string, active?: QueueTurn): void {
   if (!item || item.correction || active?.promoting?.key === item.id) throw new Error("消息已发送或正在发送，无法编辑。");
   if (!text.trim() && !item.attachments?.length) throw new Error("待发送消息不能为空。");
-  const mentioned = mentionedAnyAgent(text);
-  if (mentioned && mentioned !== item.runtime?.agent) throw new Error("待发送消息的引擎已确定，请移除后重新发送。");
   item.text = text;
+  const mentioned = mentionedAnyAgent(text);
+  if (mentioned && item.runtime && mentioned !== item.runtime.agent)
+    item.runtime = { agent: mentioned, model: "", thinking: "" };
 }
 
 // Keep the original item in place until the adapter confirms delivery. The turn

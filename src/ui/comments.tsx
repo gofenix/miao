@@ -1,7 +1,8 @@
-import { createPortal, memo } from "preact/compat";
+import { memo } from "preact/compat";
+import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { resolveAnchor } from "../core/anchorEngine";
-import { anchorHeading, canUndoEdit, commentPermalink, hasCommentConflict, type Comments } from "../core/comments";
+import { anchorHeading, canUndoEdit, commentPermalink, type Comments } from "../core/comments";
 import { editLocations } from "../core/editLocations";
 import { noteTitle } from "../core/noteTitle";
 import type { Attachment, CommentEditRecord, CommentThread, FileUndo, Message } from "../core/types";
@@ -10,8 +11,8 @@ import { AgentIcon } from "./agentIcon";
 import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
-import { answerText, commentWhen, ReplyBody, followBottom, trackScroll, preserveReadingPosition } from "./reply";
-import { Draft, refill, commentDraftFilled, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
+import { answerText, commentWhen, ReplyBody, trackScroll, preserveReadingPosition } from "./reply";
+import { Draft, refill, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
 
 export type CommentUI = { comments: Comments; actions: UIActions; runtime: RuntimeSelection;
   sendToAgent: boolean; remove: (id: string) => Promise<void>;
@@ -20,7 +21,7 @@ export type CommentUI = { comments: Comments; actions: UIActions; runtime: Runti
   openFile?: (path: string, edit?: FileUndo, index?: number) => void;
   onReverted?: (threadId: string, messageId: string) => void;
   draftFor: (key: string, initial?: string) => Draft };
-const labels = { anchored: "", updatedByAgent: "已更新", ambiguous: "原文有多处匹配", orphaned: "原文已删除" };
+const labels = { anchored: "", updatedByAgent: "已更新", ambiguous: "有多处匹配", orphaned: "已改动" };
 const reactions = ["👍", "❤️", "😄", "🎉", "🤔"];
 
 export { commentWhen } from "./reply";
@@ -56,7 +57,7 @@ export async function reopenComment({ comments, reveal }: Pick<CommentUI, "comme
   if (thread?.resolvedAt == null) return;
   await comments.setResolved(id, false);
   if (path !== comments.path) return;
-  if (comments.isHistorical(thread)) comments.armRebind(id);
+  if (comments.isOrphaned(thread)) comments.armRebind(id);
   else if (comments.selected === id) reveal(id);
 }
 
@@ -74,7 +75,7 @@ function EditCard({ edit, resolve, busy, path, openFile }: {
     setPending(true);
     try { await resolve(); } finally { setPending(false); }
   };
-  const status = edit.reverted ? "已撤销" : edit.status === "conflict" ? "草稿已保留，可以继续讨论。" :
+  const status = edit.reverted ? "已撤销" : edit.status === "conflict" ? "你刚也改了这里，正文先保留了你的修改，可直接接着聊" :
     edit.status === "kept" ? "未写入" : edit.title ? "标题已改为「" + edit.title.after + "」" : "已写入";
   const controls = canUndoEdit(edit) && <span class="miao-edit-controls" onClick={event => {
     event.preventDefault();
@@ -116,25 +117,28 @@ function QuoteChoices({ ui, id, draft, close }: { ui: CommentUI; id?: string; dr
             const body = answerText(m);
             return body && (m.role === "user" ? "我" : AGENT_LABELS[m.agent ?? "pi"]) + "：" + body;
           }).filter(Boolean).join("\n");
-          draft.quote(anchorHeading(t.anchor) + "\n" + text, { messageId: t.messages[0]?.id ?? t.id, threadId: t.id, excerpt: anchorHeading(t.anchor) });
+          const excerpt = (t.messages.map(m => answerText(m)).find(Boolean) ?? anchorHeading(t.anchor)).replace(/\s+/g, " ").trim().slice(0, 80);
+          draft.quote(anchorHeading(t.anchor) + "\n" + text, { messageId: t.messages[0]?.id ?? t.id, threadId: t.id, excerpt });
           close();
         }} />)}
   </>;
+}
+function defaultSendToAgent(ui: CommentUI, thread?: CommentThread): boolean {
+  if (!thread) return ui.sendToAgent;
+  return !thread.personal && !!(thread.runtimeChoice || thread.runtimeAgent);
 }
 function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id?: string; draft: Draft; autofocus?: boolean; busy?: boolean }) {
   const { comments } = ui;
   const thread = id ? comments.threads.find(t => t.id === id) : undefined;
   const [, refresh] = useState(0);
+  const [override, setOverride] = useState<boolean>();
+  useEffect(() => { setOverride(undefined); }, [thread?.id, thread?.personal, id]);
   let target = targets.get(draft);
   const preferred = thread?.runtimeChoice
     ?? (!thread?.personal && thread?.runtimeAgent && ui.runtime.agents.includes(thread.runtimeAgent)
       ? ui.runtime.choiceFor(thread.runtimeAgent)
       : ui.runtime.value);
   if (!target || target.thread !== thread) {
-    const enabled = thread
-      ? !thread.personal && !!(thread.runtimeChoice || thread.runtimeAgent)
-      : ui.sendToAgent;
-    // Disabled historical agent → fall back to entry default without wiping the draft.
     const choice = thread?.runtimeChoice && !ui.runtime.agents.includes(thread.runtimeChoice.agent)
       ? ui.runtime.value
       : preferred;
@@ -142,22 +146,22 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       if (thread) comments.rememberRuntime(thread, next);
     });
     picker.useScope(thread);
-    target = { thread, runtime: picker, enabled };
+    target = { thread, runtime: picker, enabled: defaultSendToAgent(ui, thread) };
     targets.set(draft, target);
   } else if (target.runtime.value.agent && !ui.runtime.agents.includes(target.runtime.value.agent)) {
     target.runtime.select(ui.runtime.value);
   }
-  const { runtime, enabled } = target;
+  const { runtime } = target;
+  const enabled = override ?? defaultSendToAgent(ui, thread);
   useObservable(draft);
   useObservable(runtime);
+  useObservable(comments);
   const delivery = (text: string) => commentDelivery({ runtime, sendToAgent: enabled }, text);
   const queue = id ? comments.queues?.get(id) : undefined;
   const active = id && comments.active.get(id);
+  const agentName = AGENT_LABELS[runtime.value.agent];
+  const toAgent = enabled || !!mentionedAgent(draft.text, runtime.agents);
   return <div class="miao-comment-footer">
-    {!!queue?.length && !active && thread && hasCommentConflict(thread) &&
-      <div style={{ color: "var(--text-muted)", fontSize: "12px", lineHeight: 1.5, marginBottom: "4px" }}>
-        待发送消息已暂停，可单独发送。
-      </div>}
     <Composer recall={thread ? () => {
       for (let i = thread.messages.length - 1; i >= 0; i--) {
         const last = thread.messages[i]!;
@@ -166,10 +170,11 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
         break;
       }
     } : undefined} draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
+      setOverride(value);
       target.enabled = value;
       refresh(n => n + 1);
-    } }} leading={!id && <QuoteThread ui={ui} draft={draft} />}
-      placeholder={busy ? "继续回复…" : id ? "回复评论…" : "写下评论…"} autofocus={autofocus}
+    }, sendHint: toAgent ? "发送给 " + agentName : "保存评论" }} leading={!id && <QuoteThread ui={ui} draft={draft} />}
+      placeholder={busy ? "继续回复…" : toAgent ? "和 " + agentName + " 聊聊…" : "写下评论，或 @ 搭档…"} autofocus={autofocus}
       queue={id && queue?.length ? {
         items: queue, action: key => comments.queuedAction(id, key), promote: key => comments.promoteQueued(id, key),
         edit: (key, text) => comments.editQueued(id, key, text), remove: key => comments.cancelQueued(id, key),
@@ -183,7 +188,7 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
         }
         const choice = delivery(text);
         await comments.send(text, files, id, choice, true, {
-          oneShot: !enabled, selector: runtime.value, choices: id ? undefined : runtime.choices
+          selector: runtime.value, choices: id ? undefined : runtime.choices
         });
       }} />
   </div>;
@@ -194,12 +199,15 @@ function MoreMenu({ ui, thread, canRebind }: { ui: CommentUI; thread: CommentThr
   const { comments, actions } = ui;
   const [quoting, setQuoting] = useState(false);
   const close = () => { setOpen(false); setQuoting(false); };
+  const [copied, setCopied] = useState(false);
   const copy = async () => {
     const path = comments.path, win = button.current?.ownerDocument.defaultView;
-    close();
     if (!path || !win) return;
-    try { await win.navigator.clipboard.writeText(commentPermalink(path, thread.id)); }
-    catch (error) { actions.report(error); }
+    try {
+      await win.navigator.clipboard.writeText(commentPermalink(path, thread.id));
+      setCopied(true);
+      win.setTimeout(() => { setCopied(false); close(); }, 1200);
+    } catch (error) { actions.report(error); }
   };
   const remove = () => {
     close();
@@ -212,7 +220,7 @@ function MoreMenu({ ui, thread, canRebind }: { ui: CommentUI; thread: CommentThr
     {open && <Popover anchor={button} close={close} label="评论操作" width={220}>
       {quoting ? <QuoteChoices ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} close={close} /> : <>
       {comments.threads.length > 1 && <MenuItem text="引用其他评论" next onClick={() => setQuoting(true)} />}
-      <MenuItem text="复制评论链接" onClick={() => void copy()} />
+      <MenuItem text={copied ? "已复制链接" : "复制评论链接"} onClick={() => void copy()} />
       {canRebind && <MenuItem text="重新绑定选区" onClick={() => { close(); try { comments.armRebind(thread.id); } catch (error) { actions.report(error); } }} />}
       <MenuItem text="定位到原文" onClick={() => { close(); ui.reveal(thread.id); }} />
       <MenuItem text="删除评论" onClick={remove} />
@@ -252,11 +260,12 @@ function MessageTools({ item, busy, toggle, edit, remove }: {
 
 // Messages are mutated in place. Snapshot visible fields, including nested edit state,
 // so stable rows survive streaming even when the host creates a fresh UI object.
-const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy, resolved, streaming, path }: {
+const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy, resolved, streaming, path, clamp }: {
   uiRef: { current: CommentUI }; thread: CommentThread; item: Message; busy: boolean;
   resolved: boolean; streaming: boolean; path?: string; text: string; status?: Message["status"];
   editedAt?: number; reactions?: Message["reactions"]; edit?: CommentEditRecord;
   editStatus?: CommentEditRecord["status"]; reverted?: boolean; error?: string; duration?: number;
+  clamp?: boolean;
 }) {
   const ui = uiRef.current;
   const { comments, actions } = ui;
@@ -266,12 +275,18 @@ const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy,
   const save = () => {
     void comments.editMessage(thread.id, item.id, text).then(() => setEditing(false), actions.report);
   };
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const remove = () => {
-    if (globalThis.confirm(thread.messages.length > 1 ? "确定要删除这条回复吗？" : "确定要将这条评论移入历史记录吗？")) {
-      void comments.removeMessage(thread.id, item.id).catch(actions.report);
-    }
+    if (!confirmRemove) { setConfirmRemove(true); return; }
+    void comments.removeMessage(thread.id, item.id).catch(actions.report);
   };
-  return <div class="miao-comment-message" data-miao-message={item.id}>
+  return <div class={"miao-comment-message" + (clamp ? " miao-reply-clamp" : "")} data-miao-message={item.id}>
+    {item.personal && <small class="miao-personal-note">仅自己可见</small>}
+    {confirmRemove && <div class="miao-inline-confirm">
+      <span>{thread.messages.length > 1 ? "删除这条回复？" : "移入历史？"}</span>
+      <button type="button" class="miao-text-button" onClick={remove}>确认</button>
+      <button type="button" class="miao-text-button" onClick={() => setConfirmRemove(false)}>取消</button>
+    </div>}
     {editing ? <div class="miao-comment-editor">
       <textarea value={text} aria-label="编辑评论" onInput={event => setText(event.currentTarget.value)}
         onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setEditing(false); setText(item.text); } }} />
@@ -317,19 +332,11 @@ export function CommentCard(props: CardProps) {
     if (anchorSource == null) return;
     return (compact && thread.anchor.target !== "title" ? comments.resolveBody(thread.anchor, anchorSource) : resolveAnchor(thread.anchor, anchorSource)).status;
   }, [thread.anchor, anchorSource, compact]);
-  const collapsed = compact && comments.selected !== thread.id && !comments.isHistorical(thread);
-  const last = thread.messages.at(-1);
-  const state = !collapsed ? undefined : comments.active.has(thread.id) ? "正在回复…" : hasCommentConflict(thread) ? "已保留草稿"
-    : last?.status === "error" ? "运行失败" : last?.status === "stopped" ? "已停止" : undefined;
-  // A stable preview skips all scrolling, quotation and menu work for offscreen cards.
-  const preview = useMemo(() => collapsed ? { ...compactCommentSummary(thread), state } : undefined,
-    [collapsed, thread.messages.length, root?.text, root?.agent, root?.at, root?.editedAt, thread.anchor, state, comments.rebindArmed === thread.id]);
-  return <CardContents {...props} preview={preview} status={status} onActivate={() => activate.current?.()} />;
+  return <CardContents {...props} status={status} onActivate={() => activate.current?.()} />;
 }
 
-const CardContents = memo(function CardContents({ ui, thread, compact = false, onActivate, navigation, status, preview }: CardProps & {
+const CardContents = memo(function CardContents({ ui, thread, compact = false, onActivate, navigation, status }: CardProps & {
   status?: keyof typeof labels;
-  preview?: ReturnType<typeof compactCommentSummary> & { state?: string };
 }) {
   const { comments, actions } = ui;
   const resolved = comments.isHistorical(thread);
@@ -341,27 +348,27 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
   const visible = thread.messages;
   const messages = useRef<HTMLDivElement>(null);
   const [large, setLarge] = useState(false);
-  const nearBottom = useRef(true);
+  const [folded, setFolded] = useState(true);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const nearBottom = useRef(false);
   const [away, setAway] = useState(false);
   const toggleSize = () => { focusReply.current = true; setLarge(value => !value); };
-  useLayoutEffect(() => {
-    if (!selected) setLarge(false);
-  }, [selected]);
   const focusReply = useRef(false);
   useLayoutEffect(() => { focusReply.current = false; });
   useLayoutEffect(() => {
     const el = messages.current;
-    if (compact && selected && el) { setAway(false); nearBottom.current = true; followBottom(el, nearBottom); }
-  }, [compact, selected, large]);
+    if (!selected || !el) return;
+    const rows = el.querySelectorAll<HTMLElement>(".miao-comment-message");
+    rows[rows.length - 1]?.scrollIntoView({ block: "start", inline: "nearest" });
+    setAway(false);
+  }, [selected, large, thread.messages.at(-1)?.id]);
   useLayoutEffect(() => {
     const el = messages.current;
     if (!compact || !el) return;
     const scrollEnd = () => {
-      if (!nearBottom.current && el.scrollHeight <= el.clientHeight) nearBottom.current = true;
-      followBottom(el, nearBottom);
-      setAway(!nearBottom.current);
+      trackScroll(el, nearBottom, 48);
+      setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 48);
     };
-    scrollEnd();
     const observer = new ResizeObserver(scrollEnd);
     observer.observe(el);
     for (const message of el.children) observer.observe(message);
@@ -369,66 +376,80 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
   }, [compact, selected, large, visible.length, visible.at(-1)?.id]);
   const select = () => { if (!selected) { focusReply.current = true; onActivate?.(); } comments.select(selected ? undefined : thread.id); };
   const open = () => { focusReply.current = true; onActivate?.(); comments.select(thread.id); };
+  const shown = folded && visible.length > 2 ? [visible[0]!, visible.at(-1)!] : visible;
+  const hiddenCount = folded && visible.length > 2 ? visible.length - 2 : 0;
   const selectionQuote = useQuote((text, source) => {
     if (resolved) return ui.quoteChat(text);
     if (compact && !selected) open();
     ui.draftFor(thread.id).quote(text, source);
   });
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const remove = () => {
-    if (globalThis.confirm("确定要永久删除这条评论及其记录吗？此操作无法撤销。")) void ui.remove(thread.id).catch(actions.report);
+    if (!confirmDelete) { setConfirmDelete(true); return; }
+    void ui.remove(thread.id).catch(actions.report);
   };
+  const [copied, setCopied] = useState(false);
   const copyLink = async (event: Event) => {
     const path = comments.path, win = (event.currentTarget as HTMLElement | null)?.ownerDocument.defaultView;
     if (!path || !win) return;
-    try { await win.navigator.clipboard.writeText(commentPermalink(path, thread.id)); }
-    catch (error) { actions.report(error); }
+    try {
+      await win.navigator.clipboard.writeText(commentPermalink(path, thread.id));
+      setCopied(true);
+      win.setTimeout(() => setCopied(false), 1200);
+    } catch (error) { actions.report(error); }
   };
-  const detached = (resolved && thread.resolvedAt == null) || status === "orphaned" || status === "ambiguous";
+  const detached = comments.isOrphaned(thread) || status === "orphaned" || status === "ambiguous";
+  const invite = () => {
+    open();
+    const draft = ui.draftFor(thread.id);
+    const name = AGENT_LABELS[thread.runtimeChoice?.agent ?? thread.runtimeAgent ?? ui.runtime.value.agent];
+    if (!draft.text.includes("@" + name)) draft.set((draft.text ? draft.text + " " : "") + "@" + name + " ");
+  };
+  const blurComposer = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest(".miao-comment-footer")) return;
+    event.preventDefault(); event.stopPropagation();
+    comments.select(undefined);
+    target.ownerDocument.querySelector<HTMLElement>(".cm-content, .markdown-preview-view")?.focus({ preventScroll: true });
+  };
   const tools = <div class="miao-comment-tools">
+    {!resolved && thread.personal && <IconButton icon="chat" className="miao-invite-agent" label="邀请搭档接手" disabled={busy} onClick={invite} />}
     {!resolved && <IconButton icon="check" label="标记为已解决" disabled={busy} onClick={() => void comments.setResolved(thread.id, true).catch(actions.report)} />}
     {!resolved && <MoreMenu ui={ui} thread={thread} canRebind={detached} />}
   </div>;
   const rebound = detached && <p class="miao-rebind-note">
-    {status === "ambiguous" ? "原文有多处匹配，未能自动定位。" : resolved ? "可在正文中重新选中片段以关联此评论。" : "找不到原文。评论已保留。"}
+    {status === "ambiguous" ? "原文有多处匹配，未能自动定位。" : comments.isOrphaned(thread) || status === "orphaned" ? "原文已改动，暂未定位到原位置。" : "可在正文中重新选中片段以关联此评论。"}
     {thread.resolvedAt == null && (comments.rebindArmed === thread.id
-      ? <>请在正文中选中目标片段，然后点击「重新绑定」。<button type="button" class="miao-text-button" onClick={() => comments.cancelRebind()}>取消</button></>
+      ? <button type="button" class="miao-text-button" onClick={() => comments.cancelRebind()}>取消</button>
       : <button type="button" class="miao-text-button" onClick={() => { try { comments.armRebind(thread.id); } catch (error) { actions.report(error); } }}>重新绑定</button>)}
   </p>;
-  const heading = <><strong>{quote}</strong>{status && labels[status] && <span class={"miao-anchor-status " + status}>{labels[status]}</span>}</>;
-  if (preview) {
-    const { agent, author, time, edited, text, replies, state } = preview;
-    return <article class="miao-comment-card is-compact">
-      <button type="button" class="miao-comment-summary" onClick={open}>
-        <span class="miao-comment-by">{agent && <AgentIcon agent={agent} size={16} />}<strong>{author}</strong><time>{time}</time>{edited && <em>已编辑</em>}</span>
-        <span class="miao-comment-excerpt">{text}</span>
-        <span class="miao-comment-replies">{state || (replies ? replies + " 条回复" : "暂无回复")}</span>
-      </button>
-      {rebound}
-      {tools}
-    </article>;
-  }
-  const owner = messages.current?.ownerDocument;
-  const card = <article data-comment-id={thread.id} class={"miao-comment-card" + (selected ? " is-selected" : "")} onClick={event => {
+  const heading = <><strong>{quote}</strong>{(comments.isOrphaned(thread) || (status && labels[status])) && <span class={"miao-anchor-status " + (status ?? "orphaned")}>{labels[status ?? "orphaned"]}</span>}</>;
+  const card = <article data-comment-id={thread.id} class={"miao-comment-card" + (selected ? " is-selected" : "") + (compact && !selected ? " is-compact" : "") + (large && selected ? " is-enlarged" : "")}
+    onKeyDown={blurComposer} onClick={event => {
     const selection = event.currentTarget.ownerDocument.getSelection();
     if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
-    if (compact && !selected && !(event.target as HTMLElement).closest("button, summary, a, input, textarea, .miao-edit-card")) select();
+    if (compact && !selected && !(event.target as HTMLElement).closest("button, summary, a, input, textarea, .miao-edit-card, .miao-comment-messages")) select();
   }}>
     <div class="miao-comment-head">
       {resolved ? <>
         <span class="miao-comment-title">{heading}</span>
         {thread.deleted && <small>已删除</small>}
         {thread.resolvedAt != null && <button type="button" class="miao-text-button" disabled={busy} onClick={() => void reopenComment(ui, thread.id).catch(actions.report)}>重新打开</button>}
-        <button type="button" class="miao-text-button" onClick={event => void copyLink(event)}>复制链接</button>
-        <button type="button" class="miao-text-button" onClick={remove}>永久删除</button>
+        <button type="button" class="miao-text-button" onClick={event => void copyLink(event)}>{copied ? "已复制" : "复制链接"}</button>
+        {confirmDelete ? <>
+          <button type="button" class="miao-text-button" onClick={remove}>确认删除</button>
+          <button type="button" class="miao-text-button" onClick={() => setConfirmDelete(false)}>取消</button>
+        </> : <button type="button" class="miao-text-button" onClick={remove}>永久删除</button>}
       </> : <>
-        <button type="button" class="miao-comment-title" onClick={select} title={quote} aria-pressed={selected}>{heading}</button>
-        {compact && away && <button type="button" class="miao-text-button miao-comment-jump" onClick={() => {
-          nearBottom.current = true;
+        <button type="button" class="miao-comment-title" onClick={() => ui.reveal(thread.id)} title={quote} aria-pressed={selected}>{heading}</button>
+        {compact && away && selected && <button type="button" class="miao-text-button miao-comment-jump" onClick={() => {
+          const rows = messages.current?.querySelectorAll<HTMLElement>(".miao-comment-message");
+          rows?.[rows.length - 1]?.scrollIntoView({ block: "start" });
           setAway(false);
-          if (messages.current) followBottom(messages.current, nearBottom);
-        }}>↓ 回到最新</button>}
+        }}>↓ 最新</button>}
         {selected && <IconButton icon={large ? "close" : "expand"} label={large ? "退出放大视图" : "放大查看"} onClick={toggleSize} />}
-        {selected && !large && navigation && <>
+        {selected && !large && navigation && compact && <>
           <IconButton icon="up" label="上一条评论" disabled={!navigation.previous} onClick={() => navigation.previous && navigation.jump(navigation.previous)} />
           <IconButton icon="down" label="下一条评论" disabled={!navigation.next} onClick={() => navigation.next && navigation.jump(navigation.next)} />
         </>}
@@ -436,26 +457,39 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
       </>}
     </div>
     {rebound}
-    <div class="miao-comment-messages" ref={messages} onClickCapture={event => preserveReadingPosition(event, nearBottom, 48)}
+    <div class="miao-comment-messages" ref={messages} onClickCapture={event => {
+      preserveReadingPosition(event, nearBottom, 48);
+      const clamp = (event.target as HTMLElement | null)?.closest<HTMLElement>(".miao-reply-clamp");
+      const id = clamp?.dataset.miaoMessage;
+      if (id) setExpandedIds(ids => ({ ...ids, [id]: true }));
+    }}
       onMouseUp={selectionQuote.onMouseUp} onKeyUp={selectionQuote.onKeyUp} onScroll={compact ? event => {
       const el = event.currentTarget;
       trackScroll(el, nearBottom, 48);
-      setAway(!nearBottom.current);
+      setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 48);
     } : undefined}>
       {selectionQuote.popup}
-      {thread.messages.map(item => {
+      {shown.map((item, index) => {
         const streaming = busy && item === visible.at(-1) && item.role === "assistant" && !item.status;
         const edit = item.editRecord;
-        return <CommentMessage key={item.id} uiRef={uiRef} thread={thread} item={streaming ? { ...item } : item}
-          path={comments.path} busy={busy} resolved={resolved}
-          streaming={streaming} text={item.text} status={item.status} editedAt={item.editedAt} reactions={item.reactions}
-          edit={edit} editStatus={edit?.status} reverted={edit?.reverted} error={item.error} duration={item.durationMs} />;
+        const long = !streaming && item.role === "assistant" && item.text.length > 220 && !expandedIds[item.id];
+        return <Fragment key={item.id}>
+          {index === 1 && hiddenCount > 0 && <button type="button" class="miao-text-button miao-fold-replies"
+            onClick={() => setFolded(false)}>查看之前的 {hiddenCount} 条回复</button>}
+          <CommentMessage uiRef={uiRef} thread={thread} item={streaming ? { ...item } : item}
+            path={comments.path} busy={busy} resolved={resolved}
+            streaming={streaming} text={item.text} status={item.status} editedAt={item.editedAt} reactions={item.reactions}
+            edit={edit} editStatus={edit?.status} reverted={edit?.reverted} error={item.error} duration={item.durationMs}
+            clamp={long} />
+        </Fragment>;
       })}
+      {!visible.length ? null : !visible.slice(1).length && !busy && ui.draftFor(thread.id).text.trim()
+        ? <p class="miao-unsent-draft">有未发出的草稿</p> : null}
     </div>
-    {!resolved && <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} autofocus={focusReply.current} busy={busy} />}
+    {!resolved && selected && <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} autofocus={focusReply.current} busy={busy} />}
   </article>;
-  if (!large || !selected || !owner) return card;
-  return createPortal(<div class="miao-docked-view miao-discussion" role="dialog" aria-label="评论详情"
+  if (!large || !selected) return card;
+  return <div class="miao-discussion miao-comment-enlarge" role="dialog" aria-label="评论详情"
     onMouseDown={event => { if (event.target === event.currentTarget) toggleSize(); }}
     onKeyDown={event => {
       if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) {
@@ -463,9 +497,8 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
       }
     }}>
     <div class="miao-floating-comment">{card}</div>
-  </div>, owner.body);
-}, (a, b) => !!a.preview && a.preview === b.preview && a.thread === b.thread &&
-  a.status === b.status && a.ui.comments === b.ui.comments);
+  </div>;
+});
 export function DraftCard({ ui }: { ui: CommentUI }) {
   const draft = ui.comments.draft;
   const quote = useQuote((text, source) => { if (draft) ui.draftFor(draft.key).quote(text, source); });
@@ -473,9 +506,9 @@ export function DraftCard({ ui }: { ui: CommentUI }) {
   const label = draft.anchor.target === "document" ? "评论整篇笔记" : draft.anchor.target === "title" ? "标题：" + draft.anchor.quote : draft.anchor.quote;
   return <article class="miao-comment-card is-selected" data-miao-draft onKeyDown={event => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-    if (commentDraftFilled(event.currentTarget)) { event.preventDefault(); event.stopPropagation(); return; }
     event.preventDefault(); event.stopPropagation();
     ui.comments.dismissDraft();
+    event.currentTarget.ownerDocument.querySelector<HTMLElement>(".cm-content, .markdown-preview-view")?.focus({ preventScroll: true });
   }}>
     <div class="miao-draft-title"><Icon name="chat" size={15} /><strong>添加评论</strong>
       <IconButton icon="close" label="收起评论草稿" onClick={() => ui.comments.dismissDraft()} /></div>

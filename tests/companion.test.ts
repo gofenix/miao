@@ -26,13 +26,16 @@ it("keeps attention above results and reading one does not hide another", () => 
   board.add({ kind:"comment", target:"a", title:"提问" });
   board.add({ kind:"comment", target:"a", title:"回复" });
   board.add({ kind:"chat", target:"b", title:"出错", attention:true });
-  expect(board.state).toBe("attention");
+  expect(board.state).toBe("writing");
+  expect(board.hasUnread).toBe(true);
   expect(board.unread).toHaveLength(2);
   board.seen(board.unread[0]!);
-  expect(board.state).toBe("done");
+  expect(board.state).toBe("writing");
   board.seen(board.unread[0]!);
   expect(board.state).toBe("writing");
   board.busy(false);
+  expect(board.state).toBe("done");
+  vi.advanceTimersByTime(3500);
   expect(board.state).toBe("idle");
 });
 it("no polling, save or note reads for unrelated changes; settles, throttles and caps checks", async () => {
@@ -80,7 +83,7 @@ it("does not respond to a cancelled, deleted, moved, or expired check", async ()
     await vi.advanceTimersByTimeAsync(1);
     if(mode==="pause") board.pause(w);
     if(mode==="cancel") board.cancel(w);
-    if(mode==="move") board.invalidate("folder","new");
+    if(mode==="move") board.invalidate("folder");
     if(mode==="expire") await vi.advanceTimersByTimeAsync(181000);
     if(mode==="dispose") board.dispose();
     expect(run.mock.calls[0]![1].aborted).toBe(true);
@@ -93,7 +96,7 @@ it("does not respond to a cancelled, deleted, moved, or expired check", async ()
 it("persists charges and never retries an interrupted run on restart", async () => {
   const {board} = setup();
   const w = board.create({...spec,trigger:"daily"});
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(24*hour);
   expect(w.used).toBe(1);
   w.running=true;
   const data = structuredClone(board.data);
@@ -106,9 +109,9 @@ it("persists charges and never retries an interrupted run on restart", async () 
 it("coalesces missed days and never runs beyond the deadline", async () => {
   const {board} = setup();
   board.create({...spec,trigger:"daily"});
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(24*hour);
   board.dispose();
-  vi.setSystemTime(Date.now()+49*hour);
+  vi.setSystemTime(Date.now()+25*hour);
   const next=setup(structuredClone(board.data));
   await vi.advanceTimersByTimeAsync(3*24*hour);
   expect(next.run).toHaveBeenCalledTimes(1);
@@ -181,7 +184,9 @@ it("starts directly and stops on move or deletion of the original thread", async
     name);
   start("one.md");
   board.invalidate("one.md","two.md");
-  expect(board.data.watches[0]?.paused).toBe(true);
+  expect(board.data.watches[0]?.paths).toEqual(["two.md"]);
+  expect(board.data.watches[0]?.paused).toBeFalsy();
+  expect(board.data.watches[0]?.invalid).toBeFalsy();
   start("two.md");
   board.forget("comment","t");
   await vi.advanceTimersByTimeAsync(hour);
@@ -222,8 +227,8 @@ it("remembers silent observations and the last delivered message across restarts
   const host = {run,deliver,save:vi.fn(),stamp:()=>"1",report:vi.fn()};
   const board = new Companion(host);
   board.start();
-  board.create({...spec,trigger:"daily",origin:{kind:"chat",target:"c"}});
-  await vi.advanceTimersByTimeAsync(1);
+  board.create({...spec,trigger:"daily",days:6,origin:{kind:"chat",target:"c"}});
+  await vi.advanceTimersByTimeAsync(24*hour);
   expect(board.state).toBe("idle");
   expect(board.data.watches[0]?.memory).toBe("18:30");
   await vi.advanceTimersByTimeAsync(24*hour);
@@ -242,7 +247,7 @@ it("invalidates a running result on update and rolls back failed storage",async(
   const {board,save,run}=setup(undefined,vi.fn((_w:Watch,_s:AbortSignal)=>new Promise<string>(r=>finish=r)));
   const origin = {kind:"chat",target:"c"} as const;
   const w=board.create({...spec,origin,trigger:"daily"});
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(24*hour);
   const change = {follow:"update",id:w.id,text:"新问题"} as const;
   save.mockImplementationOnce(()=>{throw new Error("full")});
   expect(()=>board.follow(origin,spec.paths[0]!,spec.runtime,change,"next")).toThrow("full");
@@ -295,6 +300,7 @@ it("reports the actual time-limited remaining checks",()=>{
 it("only a structured result can deliver or stay silent",()=>{
   expect(observation('{"reply":null,"memory":"原时间"}')).toEqual({reply:null,memory:"原时间"});
   expect(observation('```json\n{"reply":"没有变化","memory":"原时间"}\n```').reply).toBe("没有变化");
+  expect(observation('先说一句\n{"reply":null,"memory":null}')).toEqual({reply:null,memory:undefined});
   expect(()=>observation("没有变化")).toThrow();
 });
 
@@ -393,5 +399,39 @@ it("prioritizes attention in nextUnread, batches seenWhere, and skips visible ba
   expect(board.seenWhere(f => f.kind === "watch")).toBe(true);
   expect(board.nextUnread).toBeUndefined();
   expect(board.data.findings.some(f => f.kind === "watch" && f.read)).toBe(true);
+  board.dispose();
+});
+
+it("waits a full daily interval, defers while busy, and migrates renamed notes", async () => {
+  const { board, run } = setup();
+  board.create({ ...spec, trigger: "daily" });
+  await vi.advanceTimersByTimeAsync(hour);
+  expect(run).not.toHaveBeenCalled();
+  board.busy(true);
+  await vi.advanceTimersByTimeAsync(24 * hour);
+  expect(run).not.toHaveBeenCalled();
+  board.busy(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(run).toHaveBeenCalledTimes(1);
+  const watch = board.data.watches[0]!;
+  board.invalidate(spec.paths[0]!, "改名后.md");
+  expect(watch.paths).toEqual(["改名后.md"]);
+  expect(watch.paused).toBeFalsy();
+  expect(board.state).not.toBe("attention");
+  board.dispose();
+});
+
+it("counts only active watches toward the cap and drops old reviewed finished ones", () => {
+  const { board } = setup();
+  for (let i = 0; i < 16; i++) {
+    const w = board.create({ ...spec, question: "跟进 " + i, trigger: "once" });
+    w.used = 1;
+    w.expires = Date.now() - 1;
+  }
+  expect(board.data.watches).toHaveLength(16);
+  const next = board.create({ ...spec, question: "新的留意", trigger: "once" });
+  expect(next.question).toBe("新的留意");
+  expect(board.data.watches.length).toBeLessThanOrEqual(16);
+  expect(board.data.watches.some(w => w.question === "新的留意")).toBe(true);
   board.dispose();
 });

@@ -9,15 +9,15 @@ const eyes = "M137 129v49M238 115v52";
 // so the ribbon background shows through on hover and in custom themes.
 export const ribbonCat = `<g transform="translate(6 21) scale(.25)" stroke="none" fill="currentColor"><path fill-rule="evenodd" d="${head} M122 129a15 15 0 0 1 30 0v49a15 15 0 0 1 -30 0Z M223 115a15 15 0 0 1 30 0v52a15 15 0 0 1 -30 0Z"/><path fill="#00a497" d="${star}"/></g>`;
 
-export const Miao = memo(function Miao({ state, size = 20 }: {
-  state: import("../core/companion").CatState; size?: number;
+export const Miao = memo(function Miao({ state, size = 20, unread }: {
+  state: import("../core/companion").CatState; size?: number; unread?: boolean;
 }) {
-  return <svg class="miao-cat" data-state={state} aria-hidden="true" width={size} height={size} viewBox="-22 -86 392 396">
+  return <svg class="miao-cat" data-state={state} data-unread={unread ? "" : undefined} aria-hidden="true" width={size} height={size} viewBox="-22 -86 392 396">
     <g class="miao-cat-head">
       <path d={head} fill="currentColor" />
-      <path class="miao-cat-eyes" d={eyes} fill="none" stroke="var(--background-primary, white)" stroke-width={size > 32 ? 21 : 30} stroke-linecap="round" />
+      <path class="miao-cat-eyes" d={eyes} fill="none" stroke="var(--miao-panel, var(--background-primary, white))" stroke-width={size > 32 ? 21 : 30} stroke-linecap="round" />
     </g>
-    {state === "attention" && <path d="M318 -65v54m0 48v2" fill="none" stroke="currentColor" stroke-width="30" stroke-linecap="round" />}
+    {state === "attention" && <path class="miao-cat-bang" d="M318 -65v54m0 48v2" fill="none" stroke="var(--color-orange, #d97706)" stroke-width="30" stroke-linecap="round" />}
     <path class="miao-cat-star" d={star} fill="#00a497" />
   </svg>;
 });

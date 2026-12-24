@@ -23,8 +23,10 @@ export type Watch = WatchSpec & {
 };
 export type CompanionData = { watches: Watch[]; findings: Finding[] };
 export type CatState = "idle" | "curious" | "writing" | "done" | "attention";
+export const DONE_LINGER_MS = 3500;
 const hour = 3600_000, day = 24 * hour;
 const settle = 15 * 60_000;
+const WATCH_CAP = 16;
 type Snapshot = { digest: string; notes: { path: string; text: string }[] };
 export type Observation = { reply: string | null; memory?: string };
 type Host = {
@@ -67,6 +69,9 @@ export class Companion extends Observable {
   private working = false;
   private closed = false;
   private started = false;
+  private lingerUntil = 0;
+  private lingerTimer?: ReturnType<typeof setTimeout>;
+  private live = false;
   follow(origin: Origin, path: string, runtime: RuntimeChoice, action: import("../runtime/turnActions").CommentAction,
     sourceId?: string) {
     const watches = this.data.watches.filter(w => w.origin?.kind === origin.kind &&
@@ -84,7 +89,7 @@ export class Companion extends Observable {
         this.stop(w);
         return { stopped: true };
       }
-      if (w.invalid) throw new Error("原笔记已移动，请重新安排跟进。");
+      if (w.invalid) throw new Error("原笔记已移动，请重新安排这项跟进。");
       const key = JSON.stringify([sourceId, action.text, action.context, action.trigger, action.intervalHours, action.days, action.limit]);
       if (w.lastUpdate === key) return summary(w);
       const now = Date.now();
@@ -132,11 +137,11 @@ export class Companion extends Observable {
     for (const w of this.data.watches) {
       if (w.running) {
         w.running = false;
-        this.block(w, "上次检查被中断，未自动重试。");
+        this.block(w, "上次跟进被中断，没有自动重试。");
       } else if (!w.paused && w.expires > Date.now() && w.used < w.limit) {
         try {
           if (this.host.stamp(w.paths) !== w.stamp && w.trigger === "change") this.modified(w.paths[0]!);
-        } catch { w.invalid = true; this.block(w, "笔记已移动或删除，请重新选择范围。"); }
+        } catch { w.invalid = true; this.block(w, "笔记已移动或删除，需要重新选择跟进范围。"); }
       }
     }
     this.schedule();
@@ -146,15 +151,50 @@ export class Companion extends Observable {
   get nextUnread(): Finding | undefined {
     return this.data.findings.find(f => !f.read && f.attention) ?? this.data.findings.find(f => !f.read);
   }
+  get writing() { return this.working || !!this.current; }
+  /** True for a few seconds after live work finishes, so the cat can rest. */
+  get lingeringDone() { return !this.writing && Date.now() < this.lingerUntil; }
+  get hasUnread() { return this.data.findings.some(f => !f.read); }
   get state(): CatState {
+    if (this.writing) return "writing";
+    if (this.lingeringDone) return "done";
     if (this.data.findings.some(f => !f.read && f.attention)) return "attention";
-    if (this.data.findings.some(f => !f.read)) return "done";
-    return this.working || this.current ? "writing" : "idle";
+    return "idle";
   }
   busy(value: boolean) {
     if (value === this.working) return;
+    const wasLive = this.writing;
     this.working = value;
+    this.syncLinger(wasLive);
     this.publish();
+    if (value) { clearTimeout(this.timer); this.timer = undefined; }
+    else this.schedule();
+  }
+  private syncLinger(wasLive: boolean) {
+    if (this.writing) {
+      this.live = true;
+      this.clearLinger();
+      return;
+    }
+    if (wasLive || this.live) {
+      this.live = false;
+      this.beginLinger();
+    }
+  }
+  private beginLinger() {
+    this.lingerUntil = Date.now() + DONE_LINGER_MS;
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = setTimeout(() => {
+      this.lingerTimer = undefined;
+      if (this.closed) return;
+      this.lingerUntil = 0;
+      this.publish();
+    }, DONE_LINGER_MS);
+  }
+  private clearLinger() {
+    this.lingerUntil = 0;
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = undefined;
   }
   private persist() {
     if (this.closed) return;
@@ -219,22 +259,41 @@ export class Companion extends Observable {
     if (this.closed) throw new Error("插件已关闭。");
     if (!validScope(spec.paths)) throw new Error("请选择一到两篇不同的 Markdown 笔记。");
     if (!spec.question.trim() || spec.question.length > 1200) throw new Error("请写下要跟进的事，最多 1200 字。");
-    if (!["pi","claude","codex"].includes(spec.runtime.agent)) throw new Error("当前工具不支持只读跟进。");
-    if (!["change","daily","once"].includes(spec.trigger)) throw new Error("请指定检查方式。");
+    if (!["pi","claude","codex"].includes(spec.runtime.agent)) throw new Error("这位同事暂时不支持只读跟进。");
+    if (!["change","daily","once"].includes(spec.trigger)) throw new Error("请指定跟进方式。");
     if (spec.context != null && (typeof spec.context !== "string" || spec.context.length > 2000))
       throw new Error("跟进背景最多 2000 字。");
     if (!Number.isSafeInteger(spec.days) || spec.days < 1 || !Number.isSafeInteger(Date.now() + spec.days * day)
-      || !Number.isSafeInteger(spec.limit) || spec.limit < 1) throw new Error("请检查期限和次数。");
+      || !Number.isSafeInteger(spec.limit) || spec.limit < 1) throw new Error("请核对期限和次数。");
     if (spec.intervalHours != null && (spec.trigger !== "daily" || !Number.isSafeInteger(spec.intervalHours)
-      || spec.intervalHours < 1 || !Number.isSafeInteger(Date.now() + interval(spec)))) throw new Error("请检查跟进间隔。");
+      || spec.intervalHours < 1 || !Number.isSafeInteger(Date.now() + interval(spec)))) throw new Error("请核对跟进间隔。");
+  }
+  private settled(w: Watch, now = Date.now()) {
+    return !!w.invalid || w.expires <= now || w.used >= w.limit;
+  }
+  private unreadWatch(id: string) {
+    return this.data.findings.some(f => !f.read && f.kind === "watch" && f.target === id);
+  }
+  private pruneSettled() {
+    const now = Date.now();
+    const drop = this.data.watches
+      .filter(w => this.settled(w, now) && !this.unreadWatch(w.id))
+      .sort((a, b) => (a.last ?? a.expires) - (b.last ?? b.expires));
+    while (this.activeCount(now) >= WATCH_CAP && drop.length) this.cancel(drop.shift()!);
+    while (this.data.watches.length >= WATCH_CAP && drop.length) this.cancel(drop.shift()!);
+  }
+  private activeCount(now = Date.now()) {
+    return this.data.watches.filter(w => !this.settled(w, now)).length;
   }
   create(spec: WatchSpec) {
     this.validate(spec);
-    if (this.data.watches.length >= 16) throw new Error("请先移除已结束的关注。");
+    this.pruneSettled();
+    if (this.activeCount() >= WATCH_CAP) throw new Error("手头的跟进已经不少了，先收起几条已结束的吧。");
     const now = Date.now();
     const w: Watch = { ...spec, paths: [...spec.paths], runtime: { ...spec.runtime },
       id: uid(), used: 0, expires: now + spec.days * day,
-      stamp: this.host.stamp(spec.paths), next: spec.trigger === "change" ? undefined : now };
+      stamp: this.host.stamp(spec.paths),
+      next: spec.trigger === "change" ? undefined : spec.trigger === "daily" ? now + interval(spec) : now };
     this.data.watches.unshift(w);
     try { this.host.save(this.data); }
     catch (e) { this.data.watches.shift(); throw e; }
@@ -268,15 +327,25 @@ export class Companion extends Observable {
   invalidate(path: string, to?: string) {
     if (!this.data.watches.length && !this.data.findings.length) return;
     const match = (p: string) => p === path || p.startsWith(path + "/");
+    const remap = (p: string) => to ? to + p.slice(path.length) : p;
     let dirty = false;
     for (const w of this.data.watches) if (w.paths.some(match) && !w.invalid && (w.running || w.used < w.limit) && w.expires > Date.now()) {
+      const next = w.paths.map(p => match(p) ? remap(p) : p);
+      if (to && validScope(next)) {
+        try {
+          w.stamp = this.host.stamp(next);
+          w.paths = next;
+          dirty = true;
+          continue;
+        } catch { /* Fall through and pause if the new path cannot be read. */ }
+      }
       w.invalid = true;
-      this.block(w, "原笔记已移动或删除，请重新创建关注。");
+      this.block(w, "原笔记已移动或删除，需要重新安排跟进。");
     }
-    for (const f of this.data.findings) if (f.path && match(f.path) && f.kind !== "watch") {
+    for (const f of this.data.findings) if (f.path && match(f.path)) {
       dirty = true;
       if (to) f.path = to + f.path.slice(path.length);
-      else f.read = true;
+      else if (f.kind !== "watch") f.read = true;
     }
     if (dirty) this.persist();
     this.schedule();
@@ -289,7 +358,7 @@ export class Companion extends Observable {
   }
   resume(w: Watch) {
     if (w.used >= w.limit || w.expires <= Date.now() || w.running || !this.data.watches.includes(w)) return;
-    if (w.invalid) throw new Error("请重新创建关注。");
+    if (w.invalid) throw new Error("请重新安排这项跟进。");
     const stamp = this.host.stamp(w.paths);
     w.paused = false;
     delete w.reason;
@@ -317,7 +386,7 @@ export class Companion extends Observable {
   }
   private schedule() {
     clearTimeout(this.timer);
-    if (!this.started || this.closed) return;
+    if (!this.started || this.closed || this.working) return;
     const now = Date.now();
     let wake = Infinity;
     for (const w of this.data.watches) {
@@ -329,8 +398,10 @@ export class Companion extends Observable {
   }
   private async tick() {
     const now = Date.now();
+    if (this.working) { this.publish(); return; }
     const w = this.data.watches.find(t => !t.paused && t.expires > now && t.used < t.limit && t.next != null && t.next <= now);
     if (!w || this.current || this.closed) { this.publish(); this.schedule(); return; }
+    const wasLive = this.writing;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), Math.min(180_000, w.expires - now));
     this.current = { watch: w, controller };
@@ -358,12 +429,12 @@ export class Companion extends Observable {
       this.host.save(this.data);
       this.publish();
       const result = await this.host.run(w, controller.signal, snapshot?.notes);
-      if (controller.signal.aborted || Date.now() >= w.expires) throw new Error("检查超时或已到期。");
+      if (controller.signal.aborted || Date.now() >= w.expires) throw new Error("这次跟进超时或已经到期。");
       const { reply: answer, memory } = typeof result === "string" ? { reply: result } : result;
       if (memory != null) w.memory = memory.slice(0, 2000);
       if (!answer?.trim()) return;
       const stale = this.host.stamp(w.paths) !== stamp;
-      const text = (stale ? "检查期间笔记有更新，以下结果基于旧版本。\n\n" : "") + answer;
+      const text = (stale ? "跟进期间笔记有更新，以下内容基于当时的版本。\n\n" : "") + answer;
       if (w.origin && this.host.deliver) {
         const valid = () => !controller.signal.aborted && !this.closed && this.data.watches.includes(w);
         try {
@@ -379,11 +450,12 @@ export class Companion extends Observable {
       } else this.add({ kind: "watch", path: w.paths[0], target: w.id, title: w.question }, text);
     } catch (e) {
       if (!this.closed && !w.paused && this.data.watches.includes(w))
-        this.block(w, controller.signal.aborted ? "检查超时或已到期。" : errorText(e));
+        this.block(w, controller.signal.aborted ? "这次跟进超时或已经到期。" : errorText(e));
     } finally {
       clearTimeout(timeout);
       w.running = false;
       this.current = undefined;
+      this.syncLinger(wasLive);
       this.persist();
       this.schedule();
     }
@@ -391,6 +463,7 @@ export class Companion extends Observable {
   dispose() {
     this.closed = true;
     clearTimeout(this.timer);
+    this.clearLinger();
     this.current?.controller.abort();
   }
 }

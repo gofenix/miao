@@ -67,10 +67,12 @@ it("tracks the mapped copy through repeated paragraphs, deletion, and restoratio
     expect(resolveAnchor(structuredClone(anchor), updated).range?.from).toBe(updated.lastIndexOf("quote"));
     q.view.dispatch({ changes: { from: 0, to: updated.length, insert: "deleted" } });
     q.tick();
-    expect(q.comments.isHistorical(q.comments.threads[0]!)).toBe(true);
+    expect(q.comments.isHistorical(q.comments.threads[0]!)).toBe(false);
+    expect(q.comments.isOrphaned(q.comments.threads[0]!)).toBe(true);
     q.view.dispatch({ changes: { from: 0, to: 7, insert: body } });
     q.tick();
     expect(q.comments.isHistorical(q.comments.threads[0]!)).toBe(false);
+    expect(q.comments.isOrphaned(q.comments.threads[0]!)).toBe(false);
     expect(q.comments.resolveBody(anchor, body).range?.from).toBe(from);
   } finally { q.destroy(); }
 });

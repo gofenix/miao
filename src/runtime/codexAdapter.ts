@@ -7,15 +7,20 @@ import type { FoundRuntime } from "./runtimeDiscovery";
 import type { RuntimeCatalogSnapshot, RuntimeModel } from "./runtimeSelection";
 import type { RuntimeConnection, RuntimeObserver, RuntimeRequest } from "./types";
 
-async function mcpConfigFromFile(file: string | undefined, fullAccess: boolean): Promise<Record<string, unknown> | undefined> {
+const MIAO_SAFE_TOOLS = [
+  "miao_follow_up", "miao_note_read", "miao_conversation_history", "miao_comment",
+  "miao_history_location", "miao_history_list", "miao_history_show", "miao_history_restore"
+];
+
+async function mcpConfigFromFile(file: string | undefined, _fullAccess: boolean): Promise<Record<string, unknown> | undefined> {
   if (!file) return undefined;
   try {
     const doc = JSON.parse(await readFile(file, "utf8")) as { mcpServers?: Record<string, unknown> };
     const server = obj(doc.mcpServers?.["miao-history"]);
-    // Only the turn-local follow-up tool. The host checks the original user
-    // message and binds the note, conversation and runtime independently.
-    if (fullAccess && Array.isArray(server.args) && server.args.includes("--plugin")) {
-      server.tools = { ...obj(server.tools), miao_follow_up: { approval_mode: "approve" } };
+    // Miao's own collaboration tools stay available even when vault full access is off.
+    if (Array.isArray(server.args) && server.args.includes("--plugin")) {
+      const approved = Object.fromEntries(MIAO_SAFE_TOOLS.map(name => [name, { approval_mode: "approve" }]));
+      server.tools = { ...obj(server.tools), ...approved };
     }
     return doc.mcpServers ? { mcp_servers: doc.mcpServers } : undefined;
   } catch {

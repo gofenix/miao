@@ -4,9 +4,9 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { uid } from "../core/types";
 import { Icon } from "./shared";
 
-export function Popover({ anchor, close, label, width = 264, maxHeight = 420, className = "", children }: {
+export function Popover({ anchor, close, label, width = 264, maxHeight = 420, className = "", align = "end", children }: {
   anchor: RefObject<HTMLButtonElement>; close: () => void; label: string;
-  width?: number; maxHeight?: number; className?: string; children: ComponentChildren;
+  width?: number; maxHeight?: number; className?: string; align?: "start" | "end"; children: ComponentChildren;
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const [labelId] = useState(uid);
@@ -29,7 +29,8 @@ export function Popover({ anchor, close, label, width = 264, maxHeight = 420, cl
       const fitted = Math.max(160, Math.min(width, win.innerWidth - margin * 2));
       const heightCap = Math.max(160, Math.min(maxHeight, up ? above : below, win.innerHeight - margin * 2));
       el.style.width = fitted + "px";
-      el.style.left = Math.max(margin, Math.min(rect.right - fitted, win.innerWidth - fitted - margin)) + "px";
+      const preferred = align === "start" ? rect.left : rect.right - fitted;
+      el.style.left = Math.max(margin, Math.min(preferred, win.innerWidth - fitted - margin)) + "px";
       el.style.maxHeight = heightCap + "px";
       el.style.top = up ? "" : rect.bottom + gap + "px";
       el.style.bottom = up ? win.innerHeight - rect.top + gap + "px" : "";
@@ -57,7 +58,7 @@ export function Popover({ anchor, close, label, width = 264, maxHeight = 420, cl
       doc.removeEventListener("pointerdown", dismiss, true);
       doc.removeEventListener("keydown", key, true);
     };
-  }, [anchor, doc, width, maxHeight, close]);
+  }, [anchor, doc, width, maxHeight, close, align]);
   return doc ? createPortal(<div ref={menu} class={"miao-menu-host" + (className ? " " + className : "")}
     tabIndex={-1} role="dialog" aria-labelledby={labelId}>
     <span id={labelId} hidden>{label}</span>
@@ -71,7 +72,7 @@ export function MenuItem({ text, thumbnail, hint, subtext, wrap, title, checked,
 }) {
   const tip = title ?? (hint ? text + " · " + hint : text);
   return <button type="button" class={"miao-menu-item" + (subtext || wrap ? " is-stack" : "")}
-    aria-pressed={checked} aria-selected={active} aria-label={tip} disabled={disabled} title={tip} onClick={onClick}>
+    aria-pressed={checked} aria-selected={active} aria-label={tip} disabled={disabled} onClick={onClick}>
     {thumbnail && <img src={thumbnail} alt="" loading="lazy" width="32" height="32" style={{ objectFit: "cover", borderRadius: "4px" }} />}
     <span class="miao-menu-copy">
       <span class={wrap ? "is-wrap" : undefined}>{text}</span>

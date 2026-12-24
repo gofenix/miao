@@ -53,6 +53,7 @@ describe("native engine routing", () => {
       expect(mentionedAgent(literal + "\n@Codex 接着写", agents)).toBe("codex");
     }
     expect(mentionedAgent("a@codex.org", agents)).toBeUndefined();
+    expect(mentionedAgent("问一下@Claude", agents)).toBe("claude");
     expect(mentionedAgent("@cc", ["pi"])).toBeUndefined();
   });
   it("restores model and effort per engine across switches and reloads", async () => {

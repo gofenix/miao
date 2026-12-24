@@ -115,6 +115,7 @@ it("keeps comment controls separate and cancels a pending slash hover on input",
     const comment = q.view.dom.querySelector<HTMLElement>(".miao-applied-mark.is-ready")!;
     expect(comment.textContent).toBe("untouched");
     comment.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    vi.advanceTimersByTime(400);
     expect(q.bar()?.textContent).toContain("查看评论");
     expect(q.bar()?.classList.contains("miao-applied-tip")).toBe(true);
   } finally { q.destroy(); }

@@ -48,3 +48,11 @@ it("keeps draft removal separate from preview and handles missing files", async 
   expect(remove).toHaveBeenCalledWith(files[0]);
   expect(viewer()).toBeNull();
 });
+
+it("shows a +N badge for extra queue images and focuses the viewer dialog", async () => {
+  render(<Attachments files={files} preview={preview} size="queue" />, host);
+  expect(host.querySelector(".miao-thumb-more")?.textContent).toBe("+1");
+  host.querySelector<HTMLButtonElement>(".miao-thumbnail")!.click();
+  await tick();
+  expect(viewer()?.tabIndex).toBe(-1);
+});

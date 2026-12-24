@@ -45,7 +45,7 @@ describe("zero injection across engines", () => {
       request: { prompt: "what changed?", signal: new AbortController().signal, images: [] },
       onLive: vi.fn()
     });
-    expect(files).toEqual({ body: "body", source: "body", title: "n", draft: "partial", draftTitle: "old" });
+    expect(files).toEqual({ body: "body", source: "body", draft: "partial", draftTitle: "old" });
     expect(result).toMatchObject({ status: "done", proposed: "body", proposedTitle: undefined });
   });
 

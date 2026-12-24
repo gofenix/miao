@@ -41,7 +41,10 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   const doc = view.dom.ownerDocument;
   const scroll = view.scrollDOM.getBoundingClientRect();
   const actions: Action[] = [];
-  if (entry.actions.viewProcess) actions.push({ label: entry.source === "chat" ? "查看对话" : entry.source === "comment" ? "查看评论" : "查看过程", run: entry.actions.viewProcess });
+  if (entry.actions.viewProcess) actions.push({
+    label: entry.actions.viewLabel ?? (entry.source === "chat" ? "查看对话" : entry.source === "comment" ? "查看评论" : "查看过程"),
+    run: entry.actions.viewProcess
+  });
   if (jump) actions.unshift(jump);
   if (entry.actions.undo) actions.push({ label: jump ? "撤销本轮" : "撤销", run: entry.actions.undo });
   actions.push({ label: "继续调整", run: entry.actions.continueAdjust });
@@ -114,14 +117,14 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   launcher.setAttribute("aria-label", entry.author + " 修改操作");
   launcher.setAttribute("aria-haspopup", "menu");
   const y = Math.max(scroll.top + 3, Math.min(box.top, scroll.bottom - 25));
-  const side = Math.min(edge - 25, lineRight + 6);
-  const x = fits(side, y, 22, 22) ? side : edge - 25;
+  const side = Math.min(edge - 26, lineRight + 6);
+  const x = fits(side, y, 22, 22) ? side : edge - 26;
   // On narrow panes, try the gap immediately above or below the hunk.
   const top = [y, box.top - 25, box.bottom + 3].find(t => fits(x, t, 22, 22));
   if (top === undefined) {
-    // Keep the trigger in the gutter even with full-bleed lines.
+    // Keep a ≥20px hit target in the gutter even with full-bleed lines.
     launcher.classList.add("is-edge");
-    position(launcher, host, edge - 8, y);
+    position(launcher, host, edge - 22, y);
   } else position(launcher, host, x, top);
   bar.replaceWith(launcher);
   launcher.onclick = event => {
@@ -131,7 +134,7 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
     if (!event.detail) restoreEditorFocus(view);
     menu?.(event.detail ? event : new MouseEvent("click", { clientX: rect.left, clientY: rect.bottom }), actions);
   };
-  return { left: top === undefined ? edge - 8 : x, right: edge, top: top ?? y, bottom: (top ?? y) + 22 };
+  return { left: top === undefined ? edge - 22 : x, right: edge, top: top ?? y, bottom: (top ?? y) + 22 };
 }
 
 export function slashReceipt(view: EditorView, entry: AppliedEdit, anchor?: HTMLElement,

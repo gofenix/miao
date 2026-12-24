@@ -101,10 +101,13 @@ it("routes active cat clicks directly to highest-priority unread without stealin
     expect(composerFocus).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(outside);
 
-    // Clicking a FollowMenu item jumps without focusing the session trigger.
+    // Companion panel unread items jump without focusing the session trigger.
+    act(() => { board.seenWhere(() => true); });
+    draw("expanded");
+    act(() => host.querySelector<HTMLButtonElement>(".miao-companion-button")!.click());
+    act(() => { board.add({ kind: "comment", path: "a.md", target: "t1", message: "m1", title: "评论冲突", attention: true }); });
     const trigger = host.querySelector<HTMLButtonElement>(".miao-session-trigger")!;
     const triggerFocus = vi.spyOn(trigger, "focus");
-    act(() => trigger.click());
     const menuItem = [...document.querySelectorAll<HTMLButtonElement>(".miao-menu-item")]
       .find(b => b.textContent?.includes("评论冲突"))!;
     act(() => menuItem.click());
@@ -148,7 +151,8 @@ it("opens the follow-up watch report directly from both minimized and header cat
 
   try {
     draw();
-    expect(board.state).toBe("done");
+    expect(board.state).toBe("idle");
+    expect(board.hasUnread).toBe(true);
     act(() => host.querySelector<HTMLButtonElement>(".miao-capsule")!.click());
     expect(currentShape).toBe("expanded");
     expect(jump).not.toHaveBeenCalled();

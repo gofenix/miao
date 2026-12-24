@@ -1,5 +1,5 @@
 import type { LiveChatSegment, Message } from "../core/types";
-import { errorText } from "../core/types";
+import { errorText, isSessionMissing } from "../core/types";
 import { LiveChatTimeline } from "./liveChatTimeline";
 import type { RuntimeChoice } from "./runtimeSelection";
 import type { RuntimeObserver } from "./types";
@@ -21,14 +21,15 @@ export type TurnResult = {
   /** Resume was requested but the CLI never reattached a native session. */
   sessionLost?: boolean;
 };
-const RESUME_LOST = "无法继续上次原生会话，本次未自动开启新会话以免重复写入。请重新发送以开始新的原生会话。";
-const RESUME_BLOCKED = "无法继续上次原生会话，本次未自动开启新会话以免重复写入。";
+const RESUME_LOST = "无法接上上次的对话，本次没有自动重开，以免重复写入。请重新发送以开始新的一轮。";
+const RESUME_BLOCKED = "无法接上上次的对话，本次没有自动重开，以免重复写入。";
 function aborted(signal: AbortSignal, failure: unknown): boolean {
   return signal.aborted || (failure instanceof Error && failure.name === "AbortError");
 }
 function nativeSessionMissing(failure: unknown): boolean {
+  if (isSessionMissing(failure)) return true;
   return /\b(?:(?:session|thread|conversation)(?: (?:with id )?["']?[\w-]+["']?)? (?:not found|does not exist)|no (?:session|thread|conversation|rollout) found|(?:no such|unknown|invalid) (?:session|thread|conversation)\b(?! [a-z]+\b))/i
-    .test(errorText(failure));
+    .test(errorText(failure)) || /找不到上次的会话/.test(errorText(failure));
 }
 export async function runTurn(execute: TurnExecutor, request: TurnRequest,
   update: (segments: LiveChatSegment[], text: string, retrying?: boolean, label?: string) => void): Promise<TurnResult> {

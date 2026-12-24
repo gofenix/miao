@@ -57,7 +57,7 @@ describe.skipIf(process.platform === "win32")("PiAdapter real child lifecycle", 
     expect(events.session).toHaveBeenCalledWith("test-session");
     expect(events.event.mock.calls.map(([event]) => event.type)).toEqual(["tool-start", "tool-end", "text", "completed"]);
   });
-  it.each([["exit", "missing model"], ["incomplete", "未完成"], ["bad", "invalid JSON"], ["late failure", "9"]])("reports %s", async (prompt, error) => {
+  it.each([["exit", "missing model"], ["incomplete", "未完成"], ["bad", "不是有效数据"], ["late failure", "9"]])("reports %s", async (prompt, error) => {
     await expect(new PiAdapter(2000).run({ ...request, prompt }, observer())).rejects.toThrow(error);
   });
   it("enforces startup timeout before receiving any frames", async () => {
@@ -135,7 +135,7 @@ describe.skipIf(process.platform === "win32")("Pi first response", () => {
 
 it("restricts Pi tools on resumed JSON and RPC turns, including the plugin's explicit extension", async () => {
   const turn = { ...request, sessionId: "existing", fullAccess: false, piExtension: "/ext.js", steering: {} };
-  const options = ["--session", "existing", "--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls"];
+  const options = ["--session", "existing", "--tools", "read,grep,find,ls", "--extension", "/ext.js"];
   expect(piArguments(turn)).toEqual(["-p", "--mode", "json", ...options, "--", "ok"]);
   const exchange = vi.spyOn(Stdio.prototype, "exchange").mockResolvedValue(undefined);
   try {
@@ -189,6 +189,6 @@ describe.skipIf(process.platform === "win32")("Pi RPC missing session diagnostic
   it("ignores identical stderr from an unrelated transport", async () => {
     const io = new Stdio();
     await expect(io.exchange({ ...request, sessionId, env: { ...process.env, MIAO_TEST_STDERR: expected } },
-      [], {}, () => {})).rejects.toThrow("CLI 未完成回复");
+      [], {}, () => {})).rejects.toThrow("未完成回复");
   });
 });

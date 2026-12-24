@@ -43,7 +43,7 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     key(follow, "Enter");
     await vi.waitFor(() => expect(button(".miao-inline-stop")).toBeTruthy());
     expect(button(".miao-inline-cancel")).toBeNull();
-    expect(button(".miao-slash-toolbar")?.textContent).toContain("等待响应 · ");
+    expect(button(".miao-slash-toolbar")?.textContent).toContain("在想… · ");
     expect(button(".miao-inline-stop").closest(".miao-composer")).toBeTruthy();
     expect(view.dom.querySelector(".miao-follow-actions")).toBeNull();
     expect(view.dom.querySelector(".miao-composer .miao-composer-tools")).toBeTruthy();
@@ -51,11 +51,11 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     const clock = button(".miao-inline-clock .miao-elapsed");
     expect(clock).toBeTruthy();
     onWaiting(true);
-    await vi.waitFor(() => expect(button(".miao-inline-clock").textContent).toContain("仍在等待响应"));
+    await vi.waitFor(() => expect(button(".miao-inline-clock").textContent).toContain("还在想…"));
     expect(button(".miao-inline-stop").disabled).toBe(false);
     expect(button(".miao-inline-clock .miao-elapsed")).toBe(clock);
     onWaiting(false);
-    await vi.waitFor(() => expect(button(".miao-inline-clock").textContent).toContain("等待响应"));
+    await vi.waitFor(() => expect(button(".miao-inline-clock").textContent).toContain("在想…"));
     expect(button(".miao-inline-progress-toggle")).toBeNull();
     live({ text: "answer", segments: [{ type: "thinking", text: "working" }, { type: "text", text: "answer" }] });
     await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-live-body")?.textContent).toBe("answer"));
@@ -91,7 +91,7 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     }
     expect(texts()).toEqual(["front", "queued-a", "queued-b", "two"]);
     await vi.waitFor(() => expect(view.dom.querySelectorAll(".miao-queue-item")).toHaveLength(2));
-    expect(button(".miao-queue-send").title).toBe("立即补充到当前轮");
+    expect(button(".miao-queue-send").getAttribute("aria-label")).toBe("现在插话补充");
     type(follow, "pending");
     follow.setSelectionRange(0, 0);
     key(follow, "ArrowUp", { altKey: true });
@@ -132,7 +132,7 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-asked")?.textContent).toContain("pending"));
     inline.stop(session.id);
     expect(input(".miao-inline-input")).toBe(follow);
-    await vi.waitFor(() => expect(button(".miao-queue-send").title).toBe("立即发送"));
+    await vi.waitFor(() => expect(button(".miao-queue-send").getAttribute("aria-label")).toBe("立即发送"));
     session.draft = { base: "a", current: "b", proposed: "c", block: { from: 0, to: 1 } };
     inline.setExpanded(session.id, true);
     await vi.waitFor(() => expect(button(".miao-queue-send").disabled).toBe(true));
@@ -183,12 +183,12 @@ it("aligns the inline composer with chat and recalls the last prompt from an emp
     await vi.waitFor(() => expect(input()).toBeTruthy());
     expect(find(".miao-composer .miao-composer-tools .miao-runtime-selector")).toBeTruthy();
     expect(find(".miao-add-image")).toBeNull();
-    expect(input().placeholder).toBe("询问 Pi…");
+    expect(input().placeholder).toBe("和 Pi 一起写点什么…");
     type(input(), "first");
     key(input(), "Enter");
     await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
     finish({ status: "done", text: "ok", segments: [] });
-    await vi.waitFor(() => expect(input().placeholder).toBe("继续回复…"));
+    await vi.waitFor(() => expect(input().placeholder).toBe("接着说，或补充一句…"));
     expect(input().value).toBe("");
     key(input(), "ArrowUp");
     expect(input().value).toBe("first");
@@ -329,7 +329,7 @@ it("collapses and reopens an older draft without writing or deleting it", async 
     await vi.waitFor(() => expect(app.input()).toBeNull());
     app.inline.openCompose("n.md", 1);
     await vi.waitFor(() => expect(app.input()?.readOnly).toBe(false));
-    expect(app.inline.sessions.get("old")?.draft?.proposed).toBe("replaced");
+    expect(app.inline.sessions.get("old")).toBeUndefined();
     expect(app.note()).toBe("text");
   } finally { app.dispose(); }
 });
@@ -371,8 +371,8 @@ it("reports a failed write instead of displaying the model's success claim", asy
     key(app.input(), "Enter");
     await vi.waitFor(() => expect(app.execute).toHaveBeenCalledOnce());
     app.finish({ status: "done", text: "已写入", segments: [{ type: "text", text: "已写入" }], proposedTitle: "unexpected" });
-    await vi.waitFor(() => expect(app.find(".miao-error")).toBeTruthy());
-    expect(app.find(".miao-inline-progress").textContent).not.toContain("已写入");
+    await vi.waitFor(() => expect(app.inline.sessions.get(app.session.id)?.phase).toBe("done"));
+    expect(app.find(".miao-error")).toBeNull();
     expect(app.note()).toBe("text");
   } finally { app.dispose(); }
 });

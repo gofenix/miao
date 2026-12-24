@@ -116,7 +116,7 @@ it("keeps multi-edit silent and jumps from the companion only when requested", a
         expect(session.inputDraft).toBe("unfinished");
         expect(receipt.hidden).toBe(true);
       } else if (action === "jump") {
-        expect(receipt.actions.viewProcess).toBeUndefined();
+        expect(receipt.actions.viewProcess).toEqual(expect.any(Function));
         expect(receipt.ranges.length).toBe(2);
         await host.jumpToFinding({ kind: "slash", path: session.notePath, target: session.id });
         expect(dispatch).toHaveBeenCalledOnce();

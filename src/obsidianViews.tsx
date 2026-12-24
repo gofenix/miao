@@ -13,7 +13,7 @@ export function unmount(host: HTMLElement): void { render(null, host); }
 export class VaultChatView extends ItemView {
   constructor(leaf: WorkspaceLeaf, private readonly props: () => ChatProps, private readonly closed: () => void) { super(leaf); }
   override getViewType(): string { return CHAT_VIEW; }
-  override getDisplayText(): string { return "Miao · Vault Agent"; }
+  override getDisplayText(): string { return "Miao · 对话"; }
   override getIcon(): string { return MIAO_ICON; }
   override async onOpen(): Promise<void> { this.contentEl.classList.add("miao-docked-view"); this.refresh(); }
   override async onClose(): Promise<void> { unmount(this.contentEl); this.closed(); }

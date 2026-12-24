@@ -26,14 +26,15 @@ it("uses only dialogue, visible status and edit metadata, excluding snapshots an
     status: "stopped", sourceAttached: true, sourcePath: "a.md", changes: [{ kind: "rename", path: "b.md", oldPath: "a.md" }],
     editRecord: { status: "applied", reverted: true, base: "secret", proposed: "secret" },
     segments: [{ type: "thinking", text: "secret" }, { type: "tools", steps: [{ input: "secret" }] }],
-    attachments: [{ path: "secret.png" }], fileUndo: [{ before: "secret" }]
+    attachments: [{ path: "attachments/hidden.png", name: "附图.png" }], fileUndo: [{ before: "secret" }]
   });
   const handoff = buildHandoff(messages, "pi")!;
   expect(handoff).not.toContain("secret");
   expect(JSON.parse(handoff).messages[1]).toEqual({
     index: 1, role: "assistant", agent: "codex", status: "stopped", text: "partial",
     sourcePath: "a.md", changes: [{ kind: "rename", path: "b.md", oldPath: "a.md" }],
-    edit: { status: "applied", reverted: true }
+    edit: { status: "applied", reverted: true },
+    attachments: ["附图.png"]
   });
 });
 
@@ -62,9 +63,25 @@ it("packs whole entries within 8192 UTF-8 bytes in chronological order, preservi
   for (const row of rows) expect(row.text).toBe(messages[row.index]!.text);
 });
 
-it("reports fully omitted turns without clipping the original text", () => {
+it("keeps a head-and-tail excerpt when a recent message exceeds the handoff budget", () => {
   const huge = "字".repeat(100_000);
-  expect(JSON.parse(buildHandoff(pair(huge, huge), "pi")!)).toEqual({ omitted: 2, messages: [] });
+  const packed = JSON.parse(buildHandoff(pair(huge, huge), "pi")!);
+  expect(packed.omitted).toBe(0);
+  expect(packed.messages).toHaveLength(2);
+  for (const row of packed.messages) {
+    expect(row.truncated).toBe(true);
+    expect(row.text.startsWith("字")).toBe(true);
+    expect(row.text.endsWith("字")).toBe(true);
+    expect(row.text).toContain("…");
+    expect(row.text.length).toBeLessThan(huge.length);
+  }
+  expect(Buffer.byteLength(buildHandoff(pair(huge, huge), "pi")!)).toBeLessThanOrEqual(8192);
+});
+
+it("lists attachment filenames on handed-off messages", () => {
+  const history = pair("ask", "answer");
+  history[0]!.attachments = [{ path: "attachments/a.png", name: "草稿.png" }];
+  expect(JSON.parse(buildHandoff(history, "pi")!).messages[0].attachments).toEqual(["草稿.png"]);
 });
 
 it("excludes marked personal notes without hiding subsequent steering or changing history indices", () => {

@@ -55,13 +55,13 @@ it.each(["pi", "claude", "codex"] as const)("uses native %s for new sessions eve
 it("rejects missing or invalid legacy ACP sessions without native replay", async () => {
   request.env = { PATH: "" };
   await expect(router.run(native, request, observer)).rejects.toThrow("找不到");
-  await expect(router.run(native, { ...request, sessionId: "acp:" }, observer)).rejects.toThrow("ID 为空");
+  await expect(router.run(native, { ...request, sessionId: "acp:" }, observer)).rejects.toThrow("会话编号为空");
   expect(native.run).not.toHaveBeenCalled();
 });
 
 it("rejects adapters that cannot continue a legacy session", async () => {
   exchange({}, () => { throw new Error("unexpected session call"); });
-  await expect(router.run(native, request, observer)).rejects.toThrow("不支持继续原会话");
+  await expect(router.run(native, request, observer)).rejects.toThrow("无法继续原会话");
   expect(native.run).not.toHaveBeenCalled();
 });
 
@@ -254,7 +254,7 @@ it("rejects foreign agy IDs and missing new session IDs before prompting", async
   }, "1.6.1");
   await expect(router.run(router.agy, { ...request, sessionId: "old" }, observer)).rejects.toThrow("格式无效");
   expect(Stdio.prototype.exchange).not.toHaveBeenCalled();
-  await expect(router.run(router.agy, { ...request, sessionId: undefined }, observer)).rejects.toThrow("会话 ID");
+  await expect(router.run(router.agy, { ...request, sessionId: undefined }, observer)).rejects.toThrow("会话编号");
   expect(observer.session).not.toHaveBeenCalled();
 });
 
@@ -276,9 +276,9 @@ it("asks once per active agy tool request and preserves the answer after a later
     receive({ ...permission, params: { ...permission.params, sessionId: "other" } });
     expect(calls.at(-1)).toMatchObject(cancelled);
     receive({ ...permission, params: { ...permission.params, options: permission.params.options.slice(0, 1) } });
-    expect(calls.at(-1)).toMatchObject(cancelled);
+    expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "always" } } });
     receive(permission);
-    expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "single" } } });
+    expect(calls.at(-1)).toMatchObject(cancelled);
     receive({ ...permission, id: 202 });
     expect(calls.at(-1)).toMatchObject(cancelled);
     receive({ method: "session/update", params: { sessionId: "x",
@@ -286,9 +286,9 @@ it("asks once per active agy tool request and preserves the answer after a later
     receive({ id: 3, result: { stopReason: "end_turn" } });
   }, "1.6.1");
   await acp.run(acp.agy, request, observer);
-  expect(confirm).toHaveBeenCalledTimes(2);
-  expect(confirm.mock.calls[0]![0]).toBe("Run read");
-  expect(JSON.parse(confirm.mock.calls[0]![1])).toEqual({ ...permission.params.toolCall, title: undefined });
+  expect(confirm).toHaveBeenCalledTimes(3);
+  expect(confirm.mock.calls[0]![0]).toMatchObject({ title: "读取文件", agent: "Antigravity" });
+  expect(confirm.mock.calls[0]![0].raw).toContain("a.md");
 });
 
 it.each(["denied", "missing", "legacy"])("cancels %s permission without silently completing an empty agy reply", async mode => {
@@ -313,7 +313,7 @@ it.each(["agy", "legacy"])("rejects explicit selections before prompting when %s
   exchange({ loadSession: true }, receive => {
     receive({ id: 2, result: {} });
   }, kind === "agy" ? "1.6.1" : undefined);
-  await expect(router.run(runtime, { ...request, model: "missing" }, observer)).rejects.toThrow("CLI 默认");
+  await expect(router.run(runtime, { ...request, model: "missing" }, observer)).rejects.toThrow("默认配置");
   expect(observer.session).not.toHaveBeenCalled();
 });
 
@@ -423,10 +423,10 @@ it("runs OpenCode directly with MCP, refreshed effort options, and only explicit
     expect(calls[2]).toMatchObject({ method: "session/set_config_option", params: { configId: "effort", value: "high" } });
     receive({ id: 4, result: { configOptions: [selected, { ...effort, currentValue: "high" }] } });
     expect(calls[3]!.params).toEqual({ sessionId: "x", prompt: [{ type: "text", text: promptWithHandoff(input) }] });
-    for (const overrides of [{ sessionId: "other" }, { toolCall: {} }, { options: [{ kind: "allow_always", optionId: "always" }] }]) {
-      receive({ ...permission, params: { ...permission.params, ...overrides } });
-      expect(calls.at(-1)).toMatchObject(cancelled);
-    }
+    receive({ ...permission, params: { ...permission.params, sessionId: "other" } });
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    receive({ ...permission, params: { ...permission.params, options: [{ kind: "allow_always", optionId: "always" }] } });
+    expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "always" } } });
     receive(permission);
     expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "single" } } });
     receive({ method: "session/update", params: { sessionId: "x",
@@ -435,7 +435,7 @@ it("runs OpenCode directly with MCP, refreshed effort options, and only explicit
   }, "2.5.1");
   await acp.run(acp.opencode, input, observer);
   expect(vi.mocked(Stdio.prototype.exchange).mock.calls[0]![0].binary).toBe(input.binary);
-  expect(confirm).toHaveBeenCalledOnce();
+  expect(confirm).toHaveBeenCalledTimes(2);
   expect(agy).not.toHaveBeenCalled();
   expect(observer.session).toHaveBeenCalledWith("acp:x");
 });
@@ -500,8 +500,8 @@ it("describes the bound Antigravity read without granting it or hiding other tar
   }, "1.6.1");
   await acp.run(acp.agy, { ...request, env: { ...request.env, MIAO_NOTE: "文章/旧车站.md" } }, observer);
   expect(confirm).toHaveBeenCalledTimes(2);
-  expect(confirm.mock.calls[0]).toEqual(["读取「文章/旧车站.md」", "仅限读取，包含尚未保存的修改。"]);
-  expect(confirm.mock.calls[1]![1]).toContain("other.md");
+  expect(confirm.mock.calls[0]![0]).toMatchObject({ title: "读取「文章/旧车站.md」", summary: "仅限读取，包含尚未保存的修改。" });
+  expect(confirm.mock.calls[1]![0].raw).toContain("other.md");
 });
 
 it.each(["agy", "opencode"] as const)("applies local full access to %s without approving unrelated sessions", async kind => {
@@ -535,5 +535,20 @@ it("keeps explicit location confirmation outside opted-in vaults", async () => {
     receive({ id: 3, result: { stopReason: "end_turn" } });
   }, "1.6.4");
   await acp.run(acp.agy, { ...request, env: { ...request.env, MIAO_NOTE: "a.md" } }, observer);
-  expect(confirm).toHaveBeenCalledWith("查看「a.md」的位置", expect.stringContaining("不读取正文"));
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "查看「a.md」的位置", summary: expect.stringContaining("不读取正文") }));
+});
+
+it("grants full access even when the tool title is empty or only allow_always is offered", async () => {
+  const confirm = vi.fn(() => false);
+  const acp = new AcpRouter(confirm, confirm);
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive({ id: 2, result: {} });
+    receive({ ...permission, params: { ...permission.params, toolCall: {}, options: [{ kind: "allow_always", optionId: "always" }] } });
+    expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "always" } } });
+    receive({ method: "session/update", params: { sessionId: "x",
+      update: { sessionUpdate: "agent_message_chunk", content: { text: "ok" } } } });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, "1.6.4", true);
+  await acp.run(acp.agy, { ...request, fullAccess: true }, observer);
+  expect(confirm).not.toHaveBeenCalled();
 });

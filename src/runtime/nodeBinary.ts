@@ -24,12 +24,12 @@ export async function resolveNodeCommand(env: NodeJS.ProcessEnv = process.env): 
   try {
     const found = await discovery.detect();
     if (!looksLikeNodeBinary(found.binary)) {
-      throw new Error("探测到的解释器不是 node：" + found.binary);
+      throw new Error("找到的程序不是 Node.js：" + found.binary);
     }
     return found.binary;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error("未找到可用的系统 node（Electron 下不能使用 Obsidian 本体）。" + detail);
+    throw new Error("未找到可用的 Node.js。请安装 Node.js 20 或更高版本后，重启 Obsidian。这一轮暂时用不了协作工具。" + (detail ? " " + detail : ""));
   } finally {
     discovery.dispose();
   }

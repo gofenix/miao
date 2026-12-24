@@ -42,7 +42,7 @@ it("uses source positions, preserves unknown content and joins same-author parag
   f.add(9, '<p data-y="190">甲<br>乙</p>', 10);
   const detach = f.attach();
   await frame();
-  expect(f.names()).toEqual(["我", "Codex"]);
+  expect(f.names()).toEqual(["我", "Codex", "Agy", "我 · Pi"]);
   expect(f.marks()[1]!.style.height).toBe("64px");
   const first = f.marks()[0];
   f.refresh();
@@ -51,7 +51,7 @@ it("uses source positions, preserves unknown content and joins same-author parag
   owners[6] = "claude";
   f.refresh();
   await frame();
-  expect(f.names()).toEqual(["我", "Codex", "Claude"]);
+  expect(f.names()).toEqual(["我", "Codex", "Claude", "Agy", "我 · Pi"]);
   detach();
   expect(f.preview.classList.contains("miao-authorship-enabled")).toBe(false);
   expect(f.marks()).toHaveLength(0);
@@ -83,9 +83,9 @@ it("joins matching owners across visible breaks and soft wraps but stops at unkn
   f.add(4, '<p data-y="150">丁 戊</p>', 5);
   const detach = f.attach();
   await frame();
-  expect(f.names()).toEqual(["我", "Pi"]);
+  expect(f.names()).toEqual(["我", "Pi", "我 · Pi"]);
   expect(f.marks().map(m => [m.style.top, m.style.height])).toEqual([
-    ["10px", "72px"], ["106px", "24px"]
+    ["10px", "72px"], ["106px", "24px"], ["150px", "24px"]
   ]);
   detach();
 });
@@ -131,8 +131,8 @@ it("keeps the whole same-author table together and refreshes individual row attr
   f.add(4, '<p data-y="100">说明</p>');
   const detach = f.attach();
   await frame();
-  expect(f.names()).toEqual(["我", "我"]);
-  expect(f.marks()[0]!.style.height).toBe("72px");
+  expect(f.names()).toEqual([]);
+  expect(f.preview.classList.contains("miao-authorship-enabled")).toBe(false);
   owners[2] = "pi";
   f.refresh();
   await frame();

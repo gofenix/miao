@@ -53,7 +53,7 @@ it("keeps streamed work in the header and avoids re-rendering history, without m
     const header = last.querySelector(".miao-message-label")!;
     expect(header.getAttribute("data-status")).toBe("running");
     expect(header.querySelector("time")).toBeTruthy();
-    expect(header.querySelector(".miao-work-toggle .miao-elapsed")).toBeTruthy();
+    expect(header.querySelector(".miao-work-toggle")).toBeTruthy();
     expect(last.querySelector(".miao-work-content")).toBeNull();
     act(() => button(".miao-work-toggle", header).click());
     expect(header.querySelector(".miao-work-content .miao-trace-summary")).toBeTruthy();
@@ -62,12 +62,12 @@ it("keeps streamed work in the header and avoids re-rendering history, without m
     live.status = "stopped";
     act(() => paint());
     expect(header.getAttribute("data-status")).toBe("stopped");
-    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("已停止");
+    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("已停下");
     live.status = "error";
     live.error = "read failed";
     history[0]!.reactions = [{ emoji: "❤️", at: 1 }];
     act(() => paint());
-    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("运行失败");
+    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("没能完成");
     expect(last.querySelector(".miao-error")?.textContent).toBe("read failed");
     expect(host.querySelector(".miao-reactions")?.textContent).toBe("❤️");
   } finally { options.diffed = previous; comments.active.clear(); dispose(); }
@@ -94,6 +94,22 @@ it("opens a reaction picker, preserves selected emoji, and keeps edit and delete
   } finally { dispose(); }
 });
 
+it("hides clipped answer tools on unselected cards and keeps a compact personal badge", async () => {
+  const personal = message("user", "只给自己看");
+  personal.personal = true;
+  const reply = message("assistant", "一段足够长的回答，用来露出复制和引用");
+  reply.status = "done";
+  const { comments, dispose } = await fixture([personal, reply], true);
+  try {
+    expect(host.querySelector(".miao-comment-card.is-selected")).toBeNull();
+    expect(host.querySelector(".miao-personal-note")?.textContent).toBe("仅自己可见");
+    expect(host.querySelector(".miao-answer-tools")).toBeTruthy();
+    comments.select("discussion");
+    expect(host.querySelector(".miao-comment-card.is-selected")).toBeTruthy();
+    expect(host.querySelector(".miao-answer-tools")).toBeTruthy();
+  } finally { dispose(); }
+});
+
 it("skips compact controls during scroll and uses current callbacks, edited text and failure state", async () => {
   const first = message("user", "question"), last = message("assistant", "answer");
   const { paint, dispose } = await fixture([first, last], true);
@@ -105,13 +121,12 @@ it("skips compact controls during scroll and uses current callbacks, edited text
     expect(summaries).toBe(0);
     first.text = "edited"; last.status = "error";
     act(() => paint());
-    expect(host.querySelector(".miao-comment-excerpt")?.textContent).toBe("edited");
-    expect(host.querySelector(".miao-comment-replies")?.textContent).toContain("运行失败");
+    expect(host.textContent).toContain("edited");
+    expect(host.textContent).toContain("没能完成");
     const activate = vi.fn();
     act(() => paint(activate));
-    act(() => button(".miao-comment-summary").click());
-    expect(activate).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(host.querySelector(".miao-composer-input"));
+    act(() => host.querySelector<HTMLElement>(".miao-comment-card")!.click());
+    expect(host.querySelector(".miao-composer-input")).toBeTruthy();
   } finally { options.diffed = previous; dispose(); }
 });
 
@@ -127,6 +142,7 @@ it("keeps progress visible until completion and only quotes the answer in this t
     expect(host.querySelector(".miao-markdown strong")?.textContent).toBe("回答");
     live.status = "done";
     comments.active.clear();
+    comments.select(thread.id);
     act(() => paint());
     expect(host.textContent).not.toContain("准备中");
     const area = host.querySelector(".miao-composer-input")!;

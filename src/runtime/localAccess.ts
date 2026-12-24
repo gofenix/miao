@@ -5,12 +5,19 @@ import path from "node:path";
 import { Serial } from "../core/storage";
 import { AGENT_ORDER, type AgentKind } from "./runtimeSelection";
 
-export type AccessByAgent = Record<AgentKind, boolean>;
+/** Vault-level grant stored outside the synced plugin folder. */
+export type LocalGrant = { fullAccess: boolean };
 
-function permissions(value: unknown): AccessByAgent {
-  // A legacy boolean applies to all engines. Invalid stored values fail closed.
-  const entries = value && typeof value === "object" ? value as Partial<AccessByAgent> : undefined;
-  return Object.fromEntries(AGENT_ORDER.map(agent => [agent, value === true || entries?.[agent] === true])) as AccessByAgent;
+function asGrant(value: unknown): boolean {
+  if (value === true) return true;
+  if (value === false) return false;
+  // Legacy per-agent object: stay on unless any recorded engine was opted out.
+  if (value && typeof value === "object") {
+    const entries = value as Partial<Record<AgentKind, unknown>>;
+    return AGENT_ORDER.every(agent => entries[agent] !== false);
+  }
+  // Unreadable or invalid stored values fail closed.
+  return false;
 }
 
 // Never derive a grant from the synced vault or plugin data.json.
@@ -19,28 +26,31 @@ export function localAccess(vault: string, home = homedir()) {
   const key = createHash("sha256").update(path.resolve(vault)).digest("hex");
   const file = path.join(directory, key + ".json");
   const writes = new Serial();
-  async function read(): Promise<AccessByAgent> {
-    try { return permissions(JSON.parse(await readFile(file, "utf8")).fullAccess); }
-    catch (error) {
-      // The old global switch also removed this file when switched off.
-      return permissions((error as NodeJS.ErrnoException).code === "ENOENT");
+  async function read(): Promise<LocalGrant> {
+    try {
+      const raw = JSON.parse(await readFile(file, "utf8")) as { fullAccess?: unknown };
+      return { fullAccess: asGrant(raw.fullAccess) };
+    } catch (error) {
+      // Missing files default on. Corrupt files fail closed.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { fullAccess: true };
+      return { fullAccess: false };
     }
   }
   return {
     read,
-    set(agent: AgentKind, enabled: boolean): Promise<AccessByAgent> {
+    set(enabled: boolean): Promise<LocalGrant> {
       return writes.run(async () => {
-        const fullAccess = await read();
-        fullAccess[agent] = enabled;
+        const grant: LocalGrant = { fullAccess: enabled };
         await mkdir(directory, { recursive: true, mode: 0o700 });
         const temp = file + "." + randomUUID();
         try {
-          await writeFile(temp, JSON.stringify({ fullAccess }), { mode: 0o600, flag: "wx" });
+          // Persist an explicit boolean, including false, so upgrades never flip the grant.
+          await writeFile(temp, JSON.stringify(grant), { mode: 0o600, flag: "wx" });
           await rename(temp, file);
         } finally {
           await rm(temp, { force: true });
         }
-        return fullAccess;
+        return grant;
       });
     }
   };

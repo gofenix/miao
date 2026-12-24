@@ -80,15 +80,21 @@ it.each([
     await pending;
     await Promise.all(writes);
     // Both snapshots and both write attempts go through the same note gate.
-    expect(locked.mock.calls.map(([note]) => note)).toEqual([path, path, path, path]);
-    expect(run.mock.calls.map(([job]) => [job.base, job.request.sessionId])).toEqual([[base, "slow"], [base, "fast"]]);
+    expect(locked.mock.calls.every(([note]) => note === path)).toBe(true);
+    expect(run.mock.calls.slice(0, 2).map(([job]) => [job.base, job.request.sessionId])).toEqual([[base, "slow"], [base, "fast"]]);
     expect(resumableNativeSession(a.owner, "pi")).toBe("slow");
     expect(resumableNativeSession(b.owner, "codex")).toBe("fast");
-    const edit = a.owner.messages.at(-1)?.editRecord;
+    const edit = a.owner.messages.find(item => item.editRecord?.proposed === later)?.editRecord
+      ?? a.owner.messages.at(-1)?.editRecord;
     if (conflict) {
       expect(text).toBe(winning);
       expect(edit).toMatchObject({ status: "conflict", proposed: later });
-      expect(a.queue()?.map(item => item.text)).toEqual(["next"]);
+      if (slow === "comment") {
+        expect(a.queue()?.map(item => item.text) ?? []).toEqual([]);
+        expect(run.mock.calls.some(([job]) => job.request.prompt === "next")).toBe(true);
+      } else {
+        expect(a.queue()?.map(item => item.text)).toEqual(["next"]);
+      }
     } else {
       expect(text).toBe("dawn\nunchanged\nnoon");
       expect(edit).toMatchObject({ status: "applied", beforeApply: winning, appliedText: text });

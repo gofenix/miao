@@ -78,6 +78,7 @@ export function tableLayer(view: EditorView) {
         observer.observe(view.contentDOM, { subtree: true, childList: true });
         observer.observe(view.dom, { attributeFilter: ["class"] });
         resize.observe(view.scrollDOM);
+        view.contentDOM.addEventListener("scroll", schedule, true);
       }
       source = view.state.doc;
       owners = authors;
@@ -85,6 +86,12 @@ export function tableLayer(view: EditorView) {
       schedule();
     },
     schedule,
-    clear() { source = undefined; observer.disconnect(); resize.disconnect(); layer.remove(); }
+    clear() {
+      source = undefined;
+      observer.disconnect();
+      resize.disconnect();
+      view.contentDOM.removeEventListener("scroll", schedule, true);
+      layer.remove();
+    }
   };
 }

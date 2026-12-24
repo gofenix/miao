@@ -54,16 +54,16 @@ export function processLength(segments: LiveChatSegment[]): number {
 }
 
 export function statusLabel(state: Pick<InlineProgressState, "phase" | "nativeStatus" | "waiting" | "retrying" | "liveText" | "segments" | "editRecord" | "hasDraft" | "error">): string {
-  if (state.phase === "writing") return "写入中";
+  if (state.phase === "writing") return "正在落笔";
   if (state.phase === "done") {
-    if (state.hasDraft) return "已保留草稿";
+    if (state.hasDraft) return "正文保留了你的修改";
     if (state.editRecord?.reverted) return "已撤销";
     if (state.editRecord?.status === "kept") return "已保留原文";
     return state.editRecord?.status === "applied" ? "已写入" : "已完成";
   }
-  if (state.phase === "stopped") return "已停止";
-  if (state.phase === "error") return "运行失败";
-  if (state.phase === "conflict") return "已保留草稿";
+  if (state.phase === "stopped") return "已停下";
+  if (state.phase === "error") return "没能完成";
+  if (state.phase === "conflict") return "正文保留了你的修改";
   return state.phase === "running"
     ? liveStatus(state.segments, state.liveText, state.nativeStatus, state.waiting, state.retrying)
     : "";
@@ -301,7 +301,8 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
     toggle.disabled = !count;
     if (count) {
       toggle.setAttribute("aria-expanded", String(expanded));
-      toggle.title = expanded ? "收起工作过程" : "展开工作过程";
+      toggle.setAttribute("aria-label", expanded ? "收起思考与步骤" : "展开思考与步骤");
+      toggle.removeAttribute("title");
     } else {
       toggle.removeAttribute("aria-expanded");
       toggle.removeAttribute("title");
@@ -403,7 +404,15 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
     copy.onclick = event => {
       event.preventDefault();
       event.stopPropagation();
-      void copyText(prose, handlers.report);
+      void copyText(prose, handlers.report).then(() => {
+        copy.replaceChildren(svg("check", 14));
+        copy.title = "已复制";
+        setTimeout(() => {
+          if (!copy.isConnected) return;
+          copy.replaceChildren(svg("copy", 14));
+          copy.title = "复制回复";
+        }, 1500);
+      });
     };
     // Live prose is usually short; ratchet avoids a tall empty box.
     applyHeightLock(live, lockHeight, INLINE_LIVE_MAX_HEIGHT);

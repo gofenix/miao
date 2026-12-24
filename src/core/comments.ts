@@ -183,8 +183,7 @@ export class Comments extends Observable {
   }
   canResumeQueue(id: string): boolean {
     const thread = this.threads.find(item => item.id === id);
-    return !this.closed && this.queues.has(id) && !!thread && thread.resolvedAt == null && !this.active.has(id) && !this.edits.has(id)
-      && !hasCommentConflict(thread);
+    return !this.closed && this.queues.has(id) && !!thread && thread.resolvedAt == null && !this.active.has(id) && !this.edits.has(id);
   }
   resumeQueue(id: string): void {
     if (this.canResumeQueue(id)) this.sendQueueHead(id);
@@ -239,7 +238,10 @@ export class Comments extends Observable {
     return result;
   }
   isHistorical(thread: CommentThread): boolean {
-    return thread.resolvedAt != null || this.missing.has(thread);
+    return thread.resolvedAt != null;
+  }
+  isOrphaned(thread: CommentThread): boolean {
+    return this.missing.has(thread);
   }
   updateSource(source: string): void {
     let changed = false;
@@ -249,10 +251,8 @@ export class Comments extends Observable {
         !this.active.has(id) && !this.queues.has(id) && !this.edits.has(id) &&
         this.resolveBody(anchor, source).status === "orphaned" && !hasCommentConflict(thread);
       if (missing === this.missing.has(thread)) continue;
-      if (missing) {
-        this.missing.add(thread);
-        if (this.selected === id) this.selected = undefined;
-      } else this.missing.delete(thread);
+      if (missing) this.missing.add(thread);
+      else this.missing.delete(thread);
       changed = true;
     }
     if (changed) this.publish();
@@ -283,9 +283,18 @@ export class Comments extends Observable {
     const note = this.currentNote;
     if (note?.draft) {
       this.releaseDraft?.(note.draft.key);
-      note.draft = note.savedDrafts?.pop();
+      note.draft = undefined;
       this.publish();
     }
+  }
+  discardParked(key: string): void {
+    const note = this.currentNote;
+    if (!note?.savedDrafts?.length) return;
+    const index = note.savedDrafts.findIndex(item => item.key === key);
+    if (index < 0) return;
+    const [removed] = note.savedDrafts.splice(index, 1);
+    if (removed) this.releaseDraft?.(removed.key);
+    this.publish();
   }
   dismissDraft(): void {
     const note = this.currentNote;
@@ -390,10 +399,8 @@ export class Comments extends Observable {
       this.queues.set(thread.id, [...this.queues.get(thread.id) ?? [], {
         id: uid(), text, attachments, runtime: { ...runtime }
       }]);
-      if (!options?.oneShot) {
-        thread.personal = false;
-        this.rememberRuntime(thread, options?.selector ?? runtime);
-      }
+      thread.personal = false;
+      this.rememberRuntime(thread, options?.selector ?? runtime);
       this.publish();
       return;
     }
@@ -413,13 +420,9 @@ export class Comments extends Observable {
       await this.saveThread(note).catch(this.report);
       return;
     }
-    if (!options?.oneShot) {
-      thread.runtimeChoice = { ...(options?.selector ?? runtime) };
-      syncScopeChoice(thread, thread.runtimeChoice);
-      thread.personal = false;
-    } else {
-      thread.personal = true;
-    }
+    thread.runtimeChoice = { ...(options?.selector ?? runtime) };
+    syncScopeChoice(thread, thread.runtimeChoice);
+    thread.personal = false;
     const work = this.dispatch(note, thread, { ...runtime }, false, this.queues.has(thread.id));
     if (queue) void work.catch(this.report);
     else await work;
@@ -439,8 +442,6 @@ export class Comments extends Observable {
       await this.saveThread(note).catch(this.report);
       if (this.live(note, thread)) await this.run(note, thread, active, runtime, correction);
     } finally {
-      const head = this.queues.get(thread.id)?.[0];
-      if (head?.correction && thread.messages.at(-1)?.editRecord?.status === "conflict") delete head.correction;
       this.active.delete(thread.id);
       this.publish();
     }
@@ -449,7 +450,7 @@ export class Comments extends Observable {
     const failed = this.queues.get(thread.id)?.some(item => active.failedKeys?.has(item.id));
     // A successful one-off reply must not implicitly resume a queue paused by an older conflict.
     const advance = !keepPaused && !failed && !active.abort.signal.aborted && last?.status === "done";
-    if (head && this.live(note, thread) && (head.correction || (advance && !hasCommentConflict(thread)))) {
+    if (head && this.live(note, thread) && (head.correction || advance)) {
       await this.next(note, thread);
     }
   }
@@ -797,15 +798,16 @@ export class Comments extends Observable {
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
         draft: draft && { body: draft.proposed ?? draft.base, title: draft.title?.after },
-        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).filter(item => !item.personal).map(item => ({
-          id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
+        thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).map(item => ({
+          id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments,
+          personal: item.personal, reactions: item.reactions
         })) },
         request: {
           onWaiting: waiting.update,
           steering,
           prompt: user.text,
           followSource: () => active.steering.latestMessageId ?? user.id,
-          ...conversationContext(thread, runtime.agent),
+          ...conversationContext(thread, runtime.agent, true),
           sessionId: resumableNativeSession(thread, runtime.agent),
           signal: abort.signal, runtime,
           images: user.attachments?.map(item => item.path) ?? []

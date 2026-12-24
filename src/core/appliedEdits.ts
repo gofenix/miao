@@ -12,6 +12,7 @@ export type AppliedEditPhase = "flash" | "ready";
 
 export type AppliedEditActions = {
   viewProcess?: () => void;
+  viewLabel?: string;
   undo?: () => void | Promise<void>;
   continueAdjust: () => void;
 };
@@ -69,14 +70,6 @@ function mergeAdjacent(ranges: Range[]): Range[] {
   return out;
 }
 
-function reducedMotion(): boolean {
-  try {
-    return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch {
-    return false;
-  }
-}
-
 export class AppliedEditBoard extends Observable {
   private readonly entries = new Map<string, AppliedEdit>();
   private readonly flashTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -116,7 +109,7 @@ export class AppliedEditBoard extends Observable {
     const { written, ...fields } = input;
     this.clearTimers(input.id);
     const now = Date.now();
-    const flashMs = reducedMotion() ? 0 : FLASH_MS;
+    const flashMs = FLASH_MS;
     const entry: AppliedEdit = {
       ...fields,
       origin: written === undefined ? undefined : { text: written, ranges: input.ranges },
@@ -176,6 +169,8 @@ export class AppliedEditBoard extends Observable {
         }
         const mapped = mapRangeThrough(range, changes);
         if (!mapped) { lost = true; continue; }
+        // User undo can collapse an insertion back to a point. Drop that ghost.
+        if (mapped.from === mapped.to) continue;
         next.push(mapped);
       }
       if (!next.length && entry.ranges.length) {

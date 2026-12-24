@@ -17,19 +17,19 @@ afterEach(() => {
 });
 
 it("labels waiting until real events arrive, then tools / streaming / writing", () => {
-  expect(statusLabel({ phase: "running", liveText: "partial", waiting: true, retrying: true })).toBe("仍在等待响应");
-  expect(statusLabel({ phase: "stopped", liveText: "partial", waiting: true })).toBe("已停止");
-  expect(statusLabel({ phase: "running", liveText: "", segments: undefined })).toBe("等待响应");
-  expect(statusLabel({ phase: "running", liveText: "", segments: [], retrying: true })).toBe("重试中");
+  expect(statusLabel({ phase: "running", liveText: "partial", waiting: true, retrying: true })).toBe("还在想…");
+  expect(statusLabel({ phase: "stopped", liveText: "partial", waiting: true })).toBe("已停下");
+  expect(statusLabel({ phase: "running", liveText: "", segments: undefined })).toBe("在想…");
+  expect(statusLabel({ phase: "running", liveText: "", segments: [], retrying: true })).toBe("重新连一下…");
   expect(statusLabel({
     phase: "running", liveText: "",
     segments: [{ type: "tools", steps: [{ id: "1", name: "Read", input: "a.md", target: "a.md", output: undefined }] }]
-  })).toBe("Read");
+  })).toBe("阅读");
   expect(statusLabel({
     phase: "running", liveText: "hello",
     segments: [{ type: "text", text: "hello" }]
   })).toBe("");
-  expect(statusLabel({ phase: "writing", liveText: "done" })).toBe("写入中");
+  expect(statusLabel({ phase: "writing", liveText: "done" })).toBe("正在落笔");
 });
 
 it("summarizes activity without repeating prose or raw commands", () => {
@@ -42,7 +42,7 @@ it("summarizes activity without repeating prose or raw commands", () => {
   ];
   const state = { phase: "running" as const, liveText: "", segments };
   expect(statusLabel(state)).toBe("");
-  expect(statusLabel({ ...state, segments: segments.slice(0, 1) })).toBe("mcp__vault__search");
+  expect(statusLabel({ ...state, segments: segments.slice(0, 1) })).toBe("搜索");
   expect(statusLabel({ ...state, nativeStatus: "compacting" })).toBe("compacting");
   expect(processLength(segments)).toBe(1);
 });
@@ -85,7 +85,7 @@ it("ticks elapsed locally and only offers expansion once work exists", () => {
   expect(toggle).toBeTruthy();
   expect(toggle.disabled).toBe(true);
   expect(toggle.hasAttribute("aria-expanded")).toBe(false);
-  expect(host.textContent).toContain("等待响应");
+  expect(host.textContent).toContain("在想…");
   expect(host.querySelector(".miao-elapsed")?.textContent).toBe("0 秒");
   expect(host.querySelector(".miao-inline-work-content")).toBeNull();
 
@@ -119,7 +119,7 @@ it("ticks elapsed locally and only offers expansion once work exists", () => {
     segmentSig: "t:t1/Read/-1/0", expanded: false, turnStartedAt: Date.now() - 1000
   }, { setExpanded: () => {} });
   expect(host.querySelector(".miao-inline-work-content")).toBeNull();
-  expect(host.querySelector(".miao-inline-progress-label")?.textContent).toBe("Read");
+  expect(host.querySelector(".miao-inline-progress-label")?.textContent).toBe("阅读");
 
   destroyInlineProgress(host);
   vi.advanceTimersByTime(5000);
@@ -203,7 +203,7 @@ it("keeps the agent's last sentence visible after a conflict", () => {
     phase: "conflict", liveText: spoken, hasDraft: true, expanded: false, segmentSig: "",
     segments: [{ type: "text", text: spoken }], durationMs: 10000, turnStartedAt: Date.now() - 10000
   }, { setExpanded: () => {} });
-  expect(host.querySelector(".miao-inline-progress-label")?.textContent).toBe("已保留草稿");
+  expect(host.querySelector(".miao-inline-progress-label")?.textContent).toBe("正文保留了你的修改");
   expect(host.querySelector(".miao-inline-live-body")?.textContent).toBe(spoken);
   destroyInlineProgress(host);
 });
@@ -211,13 +211,13 @@ it("keeps the agent's last sentence visible after a conflict", () => {
 it("describes only actual writes as written, distinguishing drafts and conflict outcomes", () => {
   const state = { phase: "done" as const, liveText: "回答" };
   expect(statusLabel(state)).toBe("已完成");
-  expect(statusLabel({ ...state, hasDraft: true })).toBe("已保留草稿");
+  expect(statusLabel({ ...state, hasDraft: true })).toBe("正文保留了你的修改");
   expect(statusLabel({ ...state, editRecord: { status: "applied", reverted: false } })).toBe("已写入");
   expect(statusLabel({ ...state, editRecord: { status: "applied", reverted: true } })).toBe("已撤销");
   expect(statusLabel({ ...state, editRecord: { status: "kept", reverted: false } })).toBe("已保留原文");
-  expect(statusLabel({ ...state, phase: "conflict", hasDraft: true })).toBe("已保留草稿");
-  expect(statusLabel({ ...state, phase: "conflict", hasDraft: true, error: "已停止" })).toBe("已保留草稿");
-  expect(statusLabel({ ...state, phase: "stopped" })).toBe("已停止");
+  expect(statusLabel({ ...state, phase: "conflict", hasDraft: true })).toBe("正文保留了你的修改");
+  expect(statusLabel({ ...state, phase: "conflict", hasDraft: true, error: "已停止" })).toBe("正文保留了你的修改");
+  expect(statusLabel({ ...state, phase: "stopped" })).toBe("已停下");
 });
 
 it("keeps command details out of the collapsed row and freezes time across toggles", () => {
@@ -252,7 +252,7 @@ it("renders pre-tool narration only once when expanding a live command", () => {
       { type: "tools", steps: [{ id: "a", name: "commandExecution", input: "ls" }] }
     ] as LiveChatSegment[] };
   syncInlineProgress(host, state, { setExpanded: vi.fn() });
-  expect(host.textContent).toContain("commandExecution");
+  expect(host.textContent).toContain("命令");
   expect(host.textContent?.match(/核对中/g)).toHaveLength(1);
   syncInlineProgress(host, { ...state, expanded: true }, { setExpanded: vi.fn() });
   expect(host.textContent?.match(/核对中/g)).toHaveLength(1);

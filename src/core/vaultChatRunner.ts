@@ -3,7 +3,7 @@ import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
 import { VaultTurnEdits, preflightVaultEdit, undoVaultEdit, verifiedEdit, type VaultUndoAccess } from "./vaultUndo";
 import { syncScopeChoice, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
-import { editPending, finishSteering, liveAction, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { editPending, finishSteering, liveAction, liveBlockReason, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
@@ -101,12 +101,20 @@ export class VaultChat extends Observable {
     await this.store.save(session);
     return reply.id;
   }
-  newChat(runtimeChoice?: RuntimeChoice, runtimeChoices?: RuntimeDefaults): void {
+  newChat(runtimeChoice?: RuntimeChoice, runtimeChoices?: RuntimeDefaults, persist = true): void {
     this.generation++;
     const session: ChatSession = { id: uid(), title: "新对话", updatedAt: Date.now(), messages: [], runtimeChoice: runtimeChoice && { ...runtimeChoice }, runtimeChoices };
     if (session.runtimeChoice) syncScopeChoice(session, session.runtimeChoice);
     this.sessions.set(session.id, session);
     this.session = session;
+    this.touch(session);
+    if (persist) void this.store.save(session).catch(this.report);
+  }
+  renameCurrent(title: string): void {
+    const session = this.session;
+    const next = title.replace(/^\s*>\s*/, "").trim().slice(0, 32);
+    if (!session || !next || session.title === next) return;
+    session.title = next;
     this.touch(session);
     void this.store.save(session).catch(this.report);
   }
@@ -166,6 +174,21 @@ export class VaultChat extends Observable {
     const action = liveAction(active, active.item.runtime, item);
     if (action === "steer" && !this.matchesActiveNote(item.note)) return;
     return action;
+  }
+  queuedReason(key: string): string {
+    const item = this.queue.find(entry => entry.id === key);
+    if (!item) return "这条已经不在队列里";
+    const action = this.queuedAction(key);
+    if (action === "steer") return "现在插话补充";
+    if (action === "restart") return "先停下，改说这条";
+    if (action === "send") return this.paused.has(item.chatId) ? "优先发送这条并继续队列" : "立即发送";
+    if (action === "busy") return "正在发送，请稍候";
+    const active = this.active;
+    if (!active) return this.paused.has(item.chatId) ? "后续消息已暂停" : "可以发送";
+    if (active.chatId !== item.chatId) return "另一段对话还在回复";
+    if (liveAction(active, active.item.runtime, item) === "steer" && !this.matchesActiveNote(item.note))
+      return "附带笔记或选区变了，需等当前回复结束";
+    return liveBlockReason(active, active.item.runtime, item);
   }
   editQueued(key: string, text: string): void {
     const item = this.queue.find(entry => entry.id === key && entry.chatId === this.session?.id);
@@ -325,7 +348,10 @@ export class VaultChat extends Observable {
     });
   }
   private async run(session: ChatSession, item: QueueItem, active: ActiveChat): Promise<void> {
-    if (!session.messages.length) session.title = Array.from(item.text || (item.note ? item.note.title + " · 图片" : item.attachments[0]?.name) || "新对话").slice(0, 32).join("");
+    if (!session.messages.length) {
+      const seed = (item.text || (item.note ? item.note.title + " · 图片" : item.attachments[0]?.name) || "新对话").replace(/^\s*>\s*/, "");
+      session.title = Array.from(seed).slice(0, 32).join("");
+    }
     const reply = message("assistant", "");
     reply.agent = item.runtime?.agent ?? "pi";
     const ask = message("user", item.text, item.attachments);
@@ -440,6 +466,7 @@ export class VaultChat extends Observable {
           }
         } catch (error) {
           restoreApplied = undefined;
+          reply.notice = errorText(error);
           this.report(error);
         }
       }

@@ -135,11 +135,11 @@ export async function prepareHistoryBinding(
 // Reuse only the escaped prose of long messages. All metadata, visibility and
 // indices are read anew because an edit can be reverted or a file renamed.
 const encodedText = new WeakMap<Message, { text: string; json: string }>();
-function conversationJson(messages: readonly Message[]): string {
+function conversationJson(messages: readonly Message[], includePersonal = false): string {
   const rows: string[] = [];
   messages.forEach((message, index) => {
     const { personal, role, agent, text, status, editRecord, changes } = message;
-    if (personal) { encodedText.delete(message); return; }
+    if (personal && !includePersonal) { encodedText.delete(message); return; }
     const meta = JSON.stringify({
       index, role, agent, status,
       edit: editRecord && { status: editRecord.status, reverted: editRecord.reverted },
@@ -158,7 +158,7 @@ function conversationJson(messages: readonly Message[]): string {
 
 /** Snapshot only this conversation's earlier dialogue for one CLI invocation. */
 export async function bindConversation(
-  request: { mcpConfigFile?: string; env?: NodeJS.ProcessEnv; piExtension?: string },
+  request: { mcpConfigFile?: string; env?: NodeJS.ProcessEnv; piExtension?: string; commentThreadId?: string },
   messages: readonly Message[], historyTool: string, piExtension: string,
   readLatest?: () => Promise<string>,
   act?: (action: CommentAction) => Promise<unknown>
@@ -195,7 +195,7 @@ export async function bindConversation(
       }
     }
     server.args.push("--plugin", "--conversation", conversation);
-    await writeFile(conversation, conversationJson(messages));
+    await writeFile(conversation, conversationJson(messages, !!request.commentThreadId));
     await writeFile(mcpConfigFile, JSON.stringify(config));
     return {
       mcpConfigFile, piExtension: request.piExtension ?? piExtension,

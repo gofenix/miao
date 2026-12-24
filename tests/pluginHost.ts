@@ -13,7 +13,7 @@ export async function loadPlugin() {
     await writeFile(stub, `class MarkdownView {}
     class TFile {}
     module.exports = {
-      Plugin: class { static MarkdownView = MarkdownView; static TFile = TFile; }, MarkdownView, TFile, ItemView: class {}, PluginSettingTab: class {},
+      Plugin: class { static MarkdownView = MarkdownView; static TFile = TFile; }, MarkdownView, TFile, ItemView: class {}, PluginSettingTab: class {}, Modal: class { constructor() {} open() {} close() {} },
       Notice: class {
         constructor(message) {
           this.el = document.createElement("div");

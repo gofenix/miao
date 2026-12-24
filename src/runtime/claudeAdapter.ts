@@ -96,7 +96,14 @@ export function claudeStream(observer: RuntimeObserver) {
       }
     }
     if (frame.type !== "result") return false;
-    if (frame.is_error || frame.subtype !== "success") throw new Error(str(frame.result) || str(frame.subtype) || "Claude Code 未完成回复。");
+    if (frame.is_error || frame.subtype !== "success") {
+      const subtype = str(frame.subtype);
+      const mapped = subtype === "error_max_turns" ? "Claude Code 达到了本轮步数上限。"
+        : subtype === "error_during_execution" ? "Claude Code 执行过程中出错了。"
+        : subtype === "error_max_budget_usd" ? "Claude Code 达到了费用上限。"
+        : "";
+      throw new Error(mapped || str(frame.result) || "Claude Code 未完成回复。");
+    }
     if (!replied && str(frame.result)) observer.event({ type: "text", delta: str(frame.result) });
     return true;
   };

@@ -3,7 +3,6 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } fr
 import {
   type AppliedEdit, type AppliedEditBoard
 } from "../core/appliedEdits";
-import { AGENT_COLORS } from "../core/presence";
 import { restoreEditorFocus, slashReceipt, type Box, type SlashMenu } from "./slashReceipt";
 
 const setApplied = StateEffect.define<AppliedEdit[]>();
@@ -60,7 +59,7 @@ class AppliedDeleteMark extends WidgetType {
   override toDOM(): HTMLElement {
     const el = document.createElement("span");
     el.className = "miao-applied-delete" + (this.paint.phase === "flash" ? " is-flash" : " is-ready");
-    el.style.setProperty("--miao-agent", AGENT_COLORS[this.paint.agent]);
+    el.dataset.miaoAuthor = this.paint.agent;
     el.setAttribute("data-miao-applied", this.paint.id);
     el.setAttribute("aria-label", this.paint.author + " 的修改");
     return el;
@@ -88,7 +87,7 @@ const appliedField = StateField.define<DecorationSet>({
               class: "miao-applied-mark" + (entry.phase === "flash" ? " is-flash" : " is-ready"),
               attributes: {
                 "data-miao-applied": entry.id,
-                style: `--miao-agent:${AGENT_COLORS[entry.agent]}`,
+                "data-miao-author": entry.agent,
                 "aria-label": entry.author + " 的修改"
               }
             }).range(from, to));
@@ -238,12 +237,10 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         if (!mark) return;
         const id = mark.getAttribute("data-miao-applied");
         if (!id) return;
-        if (mark.dataset.miaoHunk && (tip?.id !== id || tip.hunk !== mark.dataset.miaoHunk)) {
-          clearTimeout(hover);
-          if (!event.buttons) hover = setTimeout(() => {
-            if (mark.isConnected && mark.dataset.miaoApplied === id) showTip(id, mark);
-          }, 250);
-        } else showTip(id, mark);
+        clearTimeout(hover);
+        if (!event.buttons) hover = setTimeout(() => {
+          if (mark.isConnected && mark.dataset.miaoApplied === id) showTip(id, mark);
+        }, mark.dataset.miaoHunk ? 250 : 400);
       };
       const touch = (event: PointerEvent) => {
         if (event.pointerType !== "touch" && event.pointerType !== "pen") return;

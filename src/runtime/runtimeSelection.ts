@@ -8,14 +8,20 @@ export function isAgentKind(value: unknown): value is AgentKind {
   return typeof value === "string" && Object.hasOwn(AGENT_LABELS, value);
 }
 export type RuntimeModel = { id: string; name: string; provider?: string; efforts: string[] };
-export type RuntimeCatalogSnapshot = { models: RuntimeModel[]; defaultEfforts: string[] };
+export type CatalogStatus = "ready" | "missing" | "error";
+export type RuntimeCatalogSnapshot = { models: RuntimeModel[]; defaultEfforts: string[]; status?: CatalogStatus };
 export type RuntimeChoice = { agent: AgentKind; model: string; thinking: string };
 export type RuntimeDefaults = Partial<Record<AgentKind, Pick<RuntimeChoice, "model" | "thinking">>>;
 export const PI_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const EMPTY_PI_CATALOG: RuntimeCatalogSnapshot = { models: [], defaultEfforts: PI_EFFORTS };
-export const effortLabel = (level: string) => ({ xhigh: "XHigh" }[level] ?? level.charAt(0).toUpperCase() + level.slice(1));
+const EFFORT_LABELS: Record<string, string> = { low: "低", medium: "中", high: "高", xhigh: "很高", max: "极高" };
+export const effortLabel = (level: string) => EFFORT_LABELS[level] ?? level;
 const EMPTY: RuntimeCatalogSnapshot = { models: [], defaultEfforts: [] };
 type CatalogLoader = (refresh: boolean) => Promise<RuntimeCatalogSnapshot>;
+function missingCli(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return /未找到 .+ CLI|指定路径的 CLI 不存在|CLI 不存在或无执行权限|ENOENT|not found/i.test(text);
+}
 
 export type RuntimeScope = { runtimeChoices?: RuntimeDefaults; runtimeChoice?: RuntimeChoice };
 
@@ -136,6 +142,13 @@ export class RuntimeSelection extends Observable {
   catalog(agent = this.choice.agent): RuntimeCatalogSnapshot {
     return this.catalogs.get(agent) ?? (agent === "pi" ? EMPTY_PI_CATALOG : EMPTY);
   }
+  catalogStatus(agent = this.choice.agent): CatalogStatus {
+    if (this.loading.has(agent) && !this.catalogs.has(agent)) return "ready";
+    const snapshot = this.catalogs.get(agent);
+    if (!snapshot) return "ready";
+    if (snapshot.status) return snapshot.status;
+    return snapshot.models.length ? "ready" : "error";
+  }
   hasCatalog(agent = this.choice.agent): boolean {
     return this.catalogs.has(agent);
   }
@@ -219,7 +232,13 @@ export class RuntimeSelection extends Observable {
     this.loading.add(agent);
     this.publish();
     try {
-      const catalog = await loader(refresh).catch(() => agent === "pi" ? EMPTY_PI_CATALOG : EMPTY);
+      let catalog: RuntimeCatalogSnapshot;
+      try {
+        catalog = await loader(refresh);
+        if (!catalog.status) catalog = { ...catalog, status: catalog.models.length ? "ready" : "error" };
+      } catch (error) {
+        catalog = { ...(agent === "pi" ? EMPTY_PI_CATALOG : EMPTY), status: missingCli(error) ? "missing" : "error" };
+      }
       if (this.requests.get(agent) !== token) return;
       this.catalogs.set(agent, catalog);
       const model = catalog.models.find(item => item.id === this.choice.model);
@@ -249,7 +268,7 @@ export function mentionText(text: string): string {
 }
 
 export function mentionedAgent(text: string, agents: AgentKind[]): AgentKind | undefined {
-  for (const match of mentionText(text).matchAll(/(?:^|[^\p{L}\p{N}_@])@([\p{L}\p{N}_]+)/giu)) {
+  for (const match of mentionText(text).matchAll(/(?:^|[^a-zA-Z0-9._%+-@])@([\p{L}\p{N}_]+)/giu)) {
     const name = match[1]?.toLowerCase();
     const agent = name === "cc" ? "claude" : name === "antigravity" ? "agy" : name as AgentKind;
     if (agents.includes(agent)) return agent;

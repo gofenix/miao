@@ -92,7 +92,8 @@ it("marks only known runs in CM, spanning blank lines but skipping front matter 
     await vi.waitFor(() => expect(labels()).toHaveLength(5));
     expect(view.dom.classList.contains("miao-authorship-enabled")).toBe(true);
     open("other.md", "mine");
-    await vi.waitFor(() => expect(labels()).toEqual(["我"]));
+    await vi.waitFor(() => expect(view.dom.classList.contains("miao-authorship-enabled")).toBe(true));
+    expect(labels()).toEqual(["我"]);
     expect(source.load).toHaveBeenLastCalledWith("other.md");
     open(undefined, "");
     expect(labels()).toEqual([]);

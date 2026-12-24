@@ -34,7 +34,7 @@ export function bundledHelpers(home = homedir(), sources = __MIAO_HELPERS__) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const info = await lstat(dir);
       if (!info.isDirectory() || (process.platform !== "win32" && (info.mode & 0o022))) {
-        throw new Error("Miao 工具目录路径或权限异常：" + dir);
+        throw new Error("Miao 工具目录路径或权限异常：" + dir + "。请在终端执行 chmod 700 " + dir + " 后重试。");
       }
     }
     await install(historyTool, sources.history, 0o700);

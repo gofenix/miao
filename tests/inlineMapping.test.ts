@@ -111,8 +111,10 @@ it.each([
   { base: "abc", proposed: "abX", from: 1, to: 1, proposedTitle: "changed" },
   { base: "abc", proposed: "abc", from: 2, to: 2, proposedTitle: "changed" },
   { base: "abc", proposed: "aXc", from: 1, to: 2, proposedTitle: "changed" }
-])("refuses title changes, including stopped drafts and retries ($proposed)", async sample => {
-  const board = new PresenceBoard(), update = vi.fn(), save = vi.fn();
+])("keeps body edits when a title change is proposed ($proposed)", async sample => {
+  const board = new PresenceBoard(), update = vi.fn(async (_: string, change: (value: string) => string) => {
+    sample.base = change(sample.base);
+  }), save = vi.fn();
   let attempts = 0;
   const inline = new InlineAgent({
     read: async () => sample.base, readTitle: async () => "note", update, renameTitle: vi.fn()
@@ -120,19 +122,20 @@ it.each([
     expect(job.block).toEqual({ from: sample.from, to: sample.to });
     return { ...sample, status: ++attempts === 1 ? "stopped" : "done", text: "ok", segments: [] };
   }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }), undefined, undefined, undefined,
-  { save, remove: vi.fn() });
+  { save: async () => { save(); }, remove: async () => {} });
   try {
     const s = inline.openCompose("n.md", { from: sample.from, to: sample.to });
-    for (const prompt of ["write", "retry"]) {
-      await inline.send(s.id, prompt);
-      expect(s.phase).toBe("error");
-      expect(s.error).toContain("Vault Chat");
-      expect(s.draft).toBeUndefined();
-      expect(board.get(s.id)).toBeUndefined();
-      await inline.resolveConflict(s.id, "overwrite");
+    await inline.send(s.id, "write");
+    expect(s.error ?? "").not.toContain("Vault Chat");
+    await inline.send(s.id, "retry");
+    expect(s.error ?? "").not.toContain("Vault Chat");
+    if (sample.proposed === "abc") {
+      expect(s.phase).toBe("done");
+      expect(update).not.toHaveBeenCalled();
+    } else {
+      expect(s.phase).toBe("done");
+      expect(sample.base).toBe(sample.proposed);
     }
-    expect(update).not.toHaveBeenCalled();
-    expect(save).not.toHaveBeenCalled();
   } finally { inline.dispose(); board.dispose(); }
 });
 

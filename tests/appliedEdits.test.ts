@@ -62,7 +62,8 @@ it("maps ranges through later human edits and clears per-note state", () => {
   board.dispose();
 });
 
-it("does not force a flash when reduced motion is preferred", () => {
+it("keeps the flash phase under reduced motion so CSS can show a static glow", () => {
+  vi.useFakeTimers();
   const original = window.matchMedia;
   window.matchMedia = ((query: string) => ({
     matches: query.includes("prefers-reduced-motion"),
@@ -80,7 +81,9 @@ it("does not force a flash when reduced motion is preferred", () => {
     ranges: [{ from: 0, to: 3 }], author: "Pi",
     actions: { viewProcess: () => {}, continueAdjust: () => {} }
   });
-  expect(entry.phase).toBe("ready");
+  expect(entry.phase).toBe("flash");
+  vi.advanceTimersByTime(1500);
+  expect(board.get("e1")?.phase).toBe("ready");
   board.dispose();
   window.matchMedia = original;
 });

@@ -3,6 +3,16 @@ import path from "node:path";
 import { access, readdir, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { OwnedProcess } from "./ownedProcess";
+import { AGENT_DISPLAY } from "./runtimeSelection";
+
+const COMMAND_LABEL: Record<string, string> = {
+  pi: AGENT_DISPLAY.pi, claude: AGENT_DISPLAY.claude, codex: AGENT_DISPLAY.codex,
+  agy: AGENT_DISPLAY.agy, opencode: AGENT_DISPLAY.opencode, node: "Node.js"
+};
+function partnerLabel(command: string): string {
+  return COMMAND_LABEL[command] ?? command;
+}
+
 export type FoundRuntime = { binary: string; version: string; env: NodeJS.ProcessEnv };
 type DiscoveryOptions = { command?: "pi" | "codex" | "claude" | "agy" | "opencode" | "node"; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
   executable?: (file: string) => Promise<boolean>; version?: (file: string, env: NodeJS.ProcessEnv) => Promise<string>;
@@ -25,11 +35,11 @@ function version(file: string, env: NodeJS.ProcessEnv, probes: Set<() => void>):
       if (failure) { owned.stop(); reject(failure); } else resolve(stdout.trim());
     };
     const cancel = () => finish(new DOMException("已停止", "AbortError"));
-    const timer = setTimeout(() => finish(new Error(path.basename(file) + " 版本检测超时，请稍后重试。")), 4000);
+    const timer = setTimeout(() => finish(new Error(path.basename(file) + " 启动后没有及时回应，请稍后重试。")), 4000);
     probes.add(cancel);
     owned.child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = (stdout + chunk).slice(0, 1024); });
     owned.child.on("error", error => finish(error));
-    owned.child.on("close", code => finish(code === 0 && stdout.trim() ? undefined : new Error(path.basename(file) + " 版本检测失败（退出码 " + code + "）。")));
+    owned.child.on("close", code => finish(code === 0 && stdout.trim() ? undefined : new Error(path.basename(file) + " 没能正常启动（退出码 " + (code ?? "未知") + "）。")));
   });
 }
 export class RuntimeDiscovery {
@@ -93,6 +103,9 @@ export class RuntimeDiscovery {
       try { return { binary, version: await (this.options.version?.(binary, launchEnv) ?? version(binary, launchEnv, this.probes)), env: launchEnv }; }
       catch (error) { failure = error; }
     }
-    throw failure ?? new Error(override ? "指定路径的 CLI 不存在或无执行权限，请检查路径。" : "未找到 " + command + " CLI，请确认已安装或手动指定绝对路径。");
+    const label = partnerLabel(command);
+    throw failure ?? new Error(override
+      ? "指定路径的 " + label + " 不存在或无法运行，请检查路径。"
+      : "未安装 " + label + "。");
   }
 }

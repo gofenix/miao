@@ -5,6 +5,16 @@ import { modelPathParts } from "./ui/modelLabels";
 
 export type EntryAgent = "inherit" | AgentKind;
 export type CommentEntryAgent = EntryAgent | "personal";
+export type ShapePref = "minimized" | "collapsed" | "expanded" | "docked";
+export type DefaultShape = "remember" | "minimized" | "expanded" | "docked";
+
+export function isDefaultShape(value: unknown): value is DefaultShape {
+  return value === "remember" || value === "minimized" || value === "expanded" || value === "docked";
+}
+
+export function isShapePref(value: unknown): value is ShapePref {
+  return value === "minimized" || value === "collapsed" || value === "expanded" || value === "docked";
+}
 
 export type Settings = {
   claudePath: string;
@@ -21,7 +31,8 @@ export type Settings = {
   /** Legacy mirror of defaults[agent] for downgrade safety. */
   model: string;
   thinking: string;
-  defaultShape: "expanded" | "docked";
+  defaultShape: DefaultShape;
+  lastShape: ShapePref;
   floatingThreshold: number;
   showAuthors: boolean;
 };
@@ -39,7 +50,8 @@ export const DEFAULT_SETTINGS: Settings = {
   commentToAgent: true,
   model: "",
   thinking: "",
-  defaultShape: "expanded",
+  defaultShape: "minimized",
+  lastShape: "minimized",
   showAuthors: true,
   floatingThreshold: 860
 };
@@ -63,7 +75,7 @@ export function resolveCommentAgent(entry: CommentEntryAgent, fallback: AgentKin
 }
 
 export function shortModelLabel(model: string): string {
-  return model ? modelPathParts(model).leaf : "CLI 默认";
+  return model ? modelPathParts(model).leaf : "默认";
 }
 
 export function agentConfigSummary(settings: Settings, agent: AgentKind): string {
@@ -202,7 +214,12 @@ export function normalizeSettings(data: unknown): Settings {
     commentToAgent: comment !== "personal",
     model: defaults[agent]?.model ?? legacyModel,
     thinking: defaults[agent]?.thinking ?? legacyThinking,
-    defaultShape: raw.defaultShape === "docked" ? "docked" : "expanded",
+    defaultShape: isDefaultShape(raw.defaultShape) ? raw.defaultShape
+      : data == null ? DEFAULT_SETTINGS.defaultShape : "expanded",
+    lastShape: isShapePref((raw as { lastShape?: unknown }).lastShape)
+      ? (raw as { lastShape: ShapePref }).lastShape
+      : isDefaultShape(raw.defaultShape) && raw.defaultShape !== "remember" ? raw.defaultShape
+      : data == null ? DEFAULT_SETTINGS.lastShape : "expanded",
     showAuthors: raw.showAuthors !== false,
     floatingThreshold: typeof raw.floatingThreshold === "number" && Number.isFinite(raw.floatingThreshold)
       ? Math.max(640, Math.min(1600, raw.floatingThreshold))

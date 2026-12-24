@@ -268,7 +268,7 @@ describe("non-overlapping floating card layout", () => {
     const targets = [40, 41, 42, 43].map((anchor, id) => ({ id: String(id), anchor }));
     const place = (selected: string) => layoutCards(targets.map(target => ({ ...target, selected: target.id === selected,
       height: Math.min(260, cardHeightLimit(target.id === selected, 8, 390)) })), 8, 390);
-    expect(cardHeightLimit(false, 8, 490)).toBe(220);
+    expect(cardHeightLimit(false, 8, 490)).toBe(320);
     expect(cardHeightLimit(true, 8, 490)).toBe(460);
     expect(cardHeightLimit(true, 8, 120)).toBe(112);
     expect(cardHeightLimit(false, 50, 0)).toBe(0);

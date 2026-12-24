@@ -54,11 +54,14 @@ describe("RuntimeSelector continuous panel", () => {
     const panel = open(host);
     expect(panel).toBeTruthy();
     expect(panel.classList.contains("is-narrow")).toBe(false);
+    expect(panel.querySelector(".miao-runtime-models .miao-runtime-partner")?.textContent).toBe("Pi");
+    expect(panel.querySelector(".miao-runtime-header .miao-runtime-partner")).toBeNull();
 
     const agents = [...panel.querySelectorAll(".miao-runtime-agent")] as HTMLButtonElement[];
     expect(agents.map(btn => btn.getAttribute("aria-label"))).toEqual(["Pi", "Claude Code", "Codex", "Antigravity", "OpenCode"]);
     act(() => { agents[3]!.click(); });
     expect(chat.value.agent).toBe("agy");
+    expect(document.querySelector(".miao-runtime-models .miao-runtime-partner")?.textContent).toBe("Antigravity");
     act(() => { agents[4]!.click(); });
     expect(chat.value.agent).toBe("opencode");
     expect(agents[4]!.getAttribute("aria-selected")).toBe("true");
@@ -132,14 +135,14 @@ describe("RuntimeSelector continuous panel", () => {
     const rows = [...document.querySelectorAll(".miao-runtime-models .miao-menu-item")] as HTMLButtonElement[];
     expect(document.querySelector(".miao-runtime-source")).toBeNull();
     expect(document.querySelector(".miao-runtime-models .miao-menu-subtext")?.textContent).toContain("relay");
-    expect(rows.some(row => row.getAttribute("title") === "super-relay/ark/kuka-t[1m]")).toBe(true);
+    expect(rows.some(row => row.getAttribute("aria-label") === "super-relay/ark/kuka-t[1m]")).toBe(true);
     expect(rows.every(row => {
-      const tip = row.getAttribute("title") ?? "";
-      return tip === "CLI 默认" || tip.toLowerCase().includes("kuka") || (row.textContent ?? "").toLowerCase().includes("kuka");
+      const tip = row.getAttribute("aria-label") ?? "";
+      return tip.toLowerCase().includes("kuka") || (row.textContent ?? "").toLowerCase().includes("kuka");
     })).toBe(true);
   });
 
-  it("selects a filtered model with arrows and Enter without closing the panel", async () => {
+  it("selects a filtered model with arrows and Enter, then closes and restores focus", async () => {
     const parent = new RuntimeSelection(
       { pi: async () => bigCatalog },
       { agent: "pi", model: "", thinking: "" },
@@ -155,12 +158,10 @@ describe("RuntimeSelector continuous panel", () => {
       search.dispatchEvent(new Event("input", { bubbles: true }));
     });
     act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
-    expect(document.querySelector('.miao-model-list [aria-selected="true"]')?.getAttribute("title")).toContain("kuka-t");
+    expect(document.querySelector('.miao-model-list [aria-selected="true"]')?.getAttribute("aria-label")).toContain("kuka-t");
     act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
     expect(chat.value.model).toBe("super-relay/ark/kuka-t[1m]");
-    expect(document.querySelector(".miao-runtime-panel")).toBeTruthy();
-    act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true })); });
-    expect(document.querySelector(".miao-runtime-panel")).toBeTruthy();
+    expect(document.querySelector(".miao-runtime-panel")).toBeNull();
   });
 
   it("toggling the trigger closes without changing the committed choice", async () => {
@@ -210,8 +211,7 @@ it.each(["", "relay/long-model"])("keeps comment selectors aligned with chat and
   const button = host.querySelector("button")!;
   expect(button.querySelector(".miao-agent-icon, svg")).toBeTruthy();
   expect(button.textContent).toMatch(model ? /Kuka-T|long-model|relay/ : /Pi/);
-  expect(button.title).toBe("Pi · " + (model || "CLI 默认") + " · High");
-  expect(button.getAttribute("aria-label")).toBe("Agent 与模型 · " + button.title);
+  expect(button.getAttribute("aria-label")).toBe("伙伴与模型 · Pi · " + (model || "默认") + " · 高");
   act(() => button.click());
   expect(document.querySelector('[aria-label="仅保存评论"]')).toBeTruthy();
   act(() => render(null, host));
@@ -230,16 +230,16 @@ it("shows one header per engine and compact provider details with distinct model
   expect(panel.classList.contains("is-narrow")).toBe(false);
   expect(panel.querySelector(".miao-runtime-agents")?.textContent).toBe("");
   expect(panel.querySelectorAll(".miao-runtime-agent svg")).toHaveLength(2);
-  expect(panel.querySelectorAll(".miao-model-list .miao-agent-icon")).toHaveLength(4);
+  expect(panel.querySelectorAll(".miao-model-list .miao-agent-icon")).toHaveLength(0);
   expect(panel.querySelector(".miao-model-search")).toBeTruthy();
-  expect(panel.style.width).toBe("552px");
+  expect(panel.style.width).toBe("440px");
   expect(panel.style.maxHeight).toBe("346px");
   expect(panel.querySelector(".miao-runtime-refresh")?.getAttribute("aria-label")).toBe("刷新模型列表");
   expect(panel.querySelector(".miao-runtime-refresh svg")).toBeTruthy();
   expect(panel.querySelector(".miao-runtime-source")).toBeNull();
-  expect(panel.querySelector(".miao-runtime-thinking .miao-menu-caption")?.textContent).toBe("思考强度");
-  expect(panel.querySelector('[title="auto/model"] .miao-menu-subtext')?.textContent).toBe("magpie");
-  expect(panel.querySelector('[title="auto/first"]')?.textContent).not.toBe(panel.querySelector('[title="auto/second"]')?.textContent);
+  expect(panel.querySelector(".miao-runtime-thinking .miao-menu-caption")?.textContent).toBe("思考深度");
+  expect(panel.querySelector('[aria-label="auto/model"] .miao-menu-subtext')?.textContent).toBe("magpie");
+  expect(panel.querySelector('[aria-label="auto/first"]')?.textContent).not.toBe(panel.querySelector('[aria-label="auto/second"]')?.textContent);
 });
 
 it("does not attribute a source to models missing provider information", async () => {
@@ -251,7 +251,7 @@ it("does not attribute a source to models missing provider information", async (
   await runtime.load();
   const panel = open(mount(runtime));
   expect(panel.querySelector(".miao-runtime-source")).toBeNull();
-  expect(panel.querySelector('[title="first"] .miao-menu-subtext')?.textContent).toBe("magpie");
+  expect(panel.querySelector('[aria-label="first"] .miao-menu-subtext')?.textContent).toBe("magpie");
 });
 
 it.each([1, 10])("shows the provider once above a shared catalog of %i models, independent of search", async count => {
@@ -270,7 +270,7 @@ it.each([1, 10])("shows the provider once above a shared catalog of %i models, i
     expect(panel.querySelector(".miao-menu-subtext")?.textContent).toBe("magpie");
     return;
   }
-  expect(source?.getAttribute("title")).toBe("magpie");
+  expect(source?.textContent).toBe("magpie");
   expect(source?.previousElementSibling?.classList.contains("miao-model-search")).toBe(true);
   expect(panel.querySelector(".miao-menu-subtext")).toBeNull();
   const input = panel.querySelector<HTMLInputElement>(".miao-model-search")!;
@@ -279,6 +279,36 @@ it.each([1, 10])("shows the provider once above a shared catalog of %i models, i
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   expect(panel.querySelector(".miao-runtime-source")).toBe(source);
-  expect(panel.querySelectorAll(".miao-model-list button")).toHaveLength(2);
-  expect(panel.querySelector('[title="auto/model-3"]')?.textContent).toBe("Model 3");
+  expect(panel.querySelectorAll(".miao-model-list button")).toHaveLength(1);
+  expect(panel.querySelector('[aria-label="auto/model-3"]')?.textContent).toBe("Model 3");
+});
+
+it("highlights the first real match while searching and distinguishes missing CLIs from fetch failures", async () => {
+  const missing = new RuntimeSelection({
+    pi: async () => { throw new Error("未找到 pi CLI，请确认已安装或手动指定绝对路径。"); }
+  }, { agent: "pi", model: "", thinking: "" }, vi.fn());
+  await missing.load();
+  expect(missing.catalogStatus()).toBe("missing");
+  const failed = new RuntimeSelection({
+    pi: async () => { throw new Error("timeout"); }
+  }, { agent: "pi", model: "", thinking: "" }, vi.fn());
+  await failed.load();
+  expect(failed.catalogStatus()).toBe("error");
+  const host = mount(missing.fork(missing.value));
+  open(host);
+  expect(document.querySelector(".miao-menu-empty")?.textContent).toContain("还没找到这位伙伴");
+  document.body.replaceChildren();
+  const parent = new RuntimeSelection({ pi: async () => bigCatalog }, { agent: "pi", model: "", thinking: "" }, vi.fn());
+  await parent.load();
+  const chat = parent.fork(parent.value);
+  const picker = mount(chat);
+  open(picker);
+  const search = document.querySelector(".miao-model-search") as HTMLInputElement;
+  act(() => {
+    search.value = "kuka";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(document.querySelector('.miao-model-list [aria-selected="true"]')?.getAttribute("aria-label")).toContain("kuka-t");
+  act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(chat.value.model).toBe("super-relay/ark/kuka-t[1m]");
 });

@@ -115,8 +115,8 @@ it("keeps personal notes out of a multi-agent thread and writes comments to the 
   expect(thread.messages.map(item => item.text)).toEqual(["先记一笔", "只是批注", "补一句"]);
   expect(thread.messages[1]?.personal).toBe(true);
   await comments.send("@Codex 继续", [], id, { agent: "codex", model: "", thinking: "" }, false, { oneShot: true });
-  expect(run.mock.calls[0]![0].request.handoff ?? "").not.toContain("只是批注");
-  expect(run.mock.calls[0]![0].thread.messages.map(item => item.text)).not.toContain("只是批注");
+  expect(run.mock.calls[0]![0].request.handoff ?? "").toContain("只是批注");
+  expect(run.mock.calls[0]![0].thread.messages.map(item => item.text)).toContain("只是批注");
   comments.dispose();
 });
 
@@ -215,11 +215,17 @@ it("limits Codex per-tool approval to the follow-up bridge for this turn", async
     handle({id:1},{send,done:vi.fn(),started:vi.fn()});
   });
   await codex.run({binary:"unused",cwd:root,prompt:"test",mcpConfigFile:file},{session:vi.fn(),event:vi.fn()});
+  const approved = {
+    miao_follow_up: { approval_mode: "approve" }, miao_note_read: { approval_mode: "approve" },
+    miao_conversation_history: { approval_mode: "approve" }, miao_comment: { approval_mode: "approve" },
+    miao_history_location: { approval_mode: "approve" }, miao_history_list: { approval_mode: "approve" },
+    miao_history_show: { approval_mode: "approve" }, miao_history_restore: { approval_mode: "approve" }
+  };
   expect(send.mock.calls[1]![0].params.config.mcp_servers).toEqual({
-    "miao-history":{...server,tools:{miao_follow_up:{approval_mode:"approve"}}},other:{command:"other"}
+    "miao-history":{...server,tools:approved},other:{command:"other"}
   });
   await codex.run({binary:"unused",cwd:root,prompt:"test",mcpConfigFile:file,fullAccess:false},{session:vi.fn(),event:vi.fn()});
-  expect(send.mock.calls[3]![0].params.config.mcp_servers["miao-history"]).toEqual(server);
+  expect(send.mock.calls[3]![0].params.config.mcp_servers["miao-history"]).toEqual({...server, tools: approved});
   expect(await readFile(file,"utf8")).not.toContain("approval_mode");
 });
 

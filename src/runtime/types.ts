@@ -16,6 +16,8 @@ export type RuntimeRequest = {
   steering?: Steering;
   scratch?: boolean; binary: string; cwd: string; prompt: string; handoff?: string; sessionId?: string; sessionDir?: string;
   model?: string; thinking?: string; instructions?: string; images?: string[];
+  /** Human-facing partner name used in runtime error copy. */
+  partner?: string;
   /** Ephemeral per-turn MCP config (Claude). Never writes user global config. */
   mcpConfigFile?: string;
   /** Ephemeral Pi extension that registers the history MCP server. */

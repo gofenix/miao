@@ -109,6 +109,13 @@ function chipNode(doc: Document, chip: QuoteChip): HTMLElement {
   label.className = "miao-quote-chip-label";
   label.textContent = chipLabel(chip.text);
   node.append(label);
+  const remove = doc.createElement("button");
+  remove.type = "button";
+  remove.className = "miao-quote-chip-remove";
+  remove.dataset.miaoQuoteRemove = chip.id;
+  remove.setAttribute("aria-label", "删除引用");
+  remove.textContent = "×";
+  node.append(remove);
   if (chip.comment.trim()) {
     const note = doc.createElement("span");
     note.className = "miao-quote-chip-comment";

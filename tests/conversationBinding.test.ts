@@ -121,7 +121,7 @@ it("provides Pi ACP the same paged search via the bound CLI without a path param
   expect(() => run([], {})).toThrow("未绑定当前对话历史");
 });
 
-it("keeps personal text and images out of the same thread's workspace and paged history across switches", async () => {
+it("includes same-thread personal notes after an invite, without copying private images", async () => {
   const personal = { name: "private.png", path: "attachments/private.png" };
   const shared = { name: "shared.png", path: "attachments/shared.png" };
   for (const file of [personal, shared]) await writeFile(path.join(root, file.name), file.name);
@@ -154,20 +154,24 @@ it("keeps personal text and images out of the same thread's workspace and paged 
     for (const turn of turns) {
       expect(turn.files).toContain(shared.name);
       expect(turn.files).not.toContain(personal.name);
-      expect(turn.context + turn.handoff + await readFile(turn.binding.env.MIAO_CONVERSATION, "utf8")).not.toContain("private");
+      expect(turn.context + turn.handoff + await readFile(turn.binding.env.MIAO_CONVERSATION, "utf8")).toContain("private");
     }
     const last = turns[2]!;
     expect(last.sessionId).toBe("pi");
-    expect(JSON.parse(last.handoff!).messages).toMatchObject([{ index: 4, text: "second" }, { index: 5, text: "reply second" }]);
+    expect(JSON.parse(last.handoff!).messages).toMatchObject([
+      { index: 3, text: "private again" }, { index: 4, text: "second" }, { index: 5, text: "reply second" }
+    ]);
     const { args } = await server(last.binding.mcpConfigFile);
     const [, newest, earlier, search] = ask(args, page({ limit: 2 }), page({ offset: 2 }), page({ query: "private" }));
     expect(JSON.parse(newest.result.content[0].text)).toMatchObject({
       messages: [{ index: 5, text: "reply second" }, { index: 4, text: "second" }], nextOffset: 2
     });
-    expect(JSON.parse(earlier.result.content[0].text)).toMatchObject({
-      messages: [{ index: 2, text: "reply first" }, { index: 1, text: "first" }], nextOffset: null
-    });
-    expect(JSON.parse(search.result.content[0].text).messages).toEqual([]);
+    expect(JSON.parse(earlier.result.content[0].text).messages.map((row: { text: string }) => row.text)).toEqual(
+      expect.arrayContaining(["private again", "reply first"])
+    );
+    expect(JSON.parse(search.result.content[0].text).messages.map((row: { text: string }) => row.text)).toEqual(
+      expect.arrayContaining(["private annotation", "private again"])
+    );
   } finally { comments.dispose(); }
 });
 

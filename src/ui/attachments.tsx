@@ -14,9 +14,10 @@ export function Attachments({ files, preview, size = "sent", remove }: Props) {
   const [open, setOpen] = useState<{ index: number; doc: Document }>();
   const urls = useMemo(() => files.map(file => preview?.(file.path)), [files, preview]);
   const shown = size === "queue" ? files.slice(0, 1) : files;
+  const extra = size === "queue" ? Math.max(0, files.length - 1) : 0;
   return <div class={"miao-thumbnails is-" + size}>
     {shown.map((file, i) => <div key={file.path}>
-      {urls[i] ? <button type="button" class="miao-thumbnail" title={file.name}
+      {urls[i] ? <button type="button" class="miao-thumbnail"
         aria-label={"查看图片 " + (i + 1) + " · " + file.name}
         onClick={event => {
           event.stopPropagation();
@@ -26,7 +27,8 @@ export function Attachments({ files, preview, size = "sent", remove }: Props) {
           onError={event => { event.currentTarget.hidden = true; }}
           onLoad={event => { event.currentTarget.hidden = false; }} />
         <span>{file.name}</span>
-      </button> : <span title={file.name}><Icon name="clip" /></span>}
+      </button> : <span aria-label={file.name}><Icon name="clip" /></span>}
+      {extra > 0 && i === 0 && <span class="miao-thumb-more" aria-label={"还有 " + extra + " 张"}>+{extra}</span>}
       {remove && <button type="button" class="miao-remove-image" aria-label={"移除 " + file.name}
         onClick={() => remove(file)}>×</button>}
     </div>)}
@@ -56,7 +58,7 @@ function Viewer({ files, urls, initial, close }: {
     setFailed(false);
     setIndex(index + delta);
   };
-  return <dialog class="miao-image-viewer" ref={ref} aria-label="图片预览"
+  return <dialog class="miao-image-viewer" ref={ref} tabIndex={-1} aria-label="图片预览"
     onCancel={event => { event.preventDefault(); close(); }}
     onKeyDown={event => {
       event.stopPropagation();
@@ -73,7 +75,7 @@ function Viewer({ files, urls, initial, close }: {
         <small aria-live="polite">{index + 1} / {files.length}</small>
         <button type="button" aria-label="下一张" disabled={index === files.length - 1} onClick={() => move(1)}><Icon name="chevron" /></button>
       </>}
-      <button type="button" aria-label="关闭预览" title="关闭预览 (Esc)" onClick={close}><Icon name="close" size={19} /></button>
+      <button type="button" aria-label="关闭预览" onClick={close}><Icon name="close" size={19} /></button>
     </div>
     <div key={file.path} class="miao-viewer-stage" onClick={event => { if (event.target === event.currentTarget) close(); }}>
       {failed || !urls[index] ? <p role="status">无法打开图片，附件可能已被移动或删除。</p> :

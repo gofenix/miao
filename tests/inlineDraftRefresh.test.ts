@@ -127,13 +127,14 @@ it("can discuss a restored draft without losing it or overwriting newer work", a
     expect(s.liveText).toBe("answer");
     expect(s.phase).toBe("done");
     expect(body).toBe("human\nkeep");
-    await inline.send(s.id, "unrelated");
-    expect(body).toBe("human\nKEEP");
-    expect(cleared).toHaveLength(0);
-    await inline.send(s.id, "finish");
-    expect(received).toEqual(Array(4).fill("draft\nkeep"));
-    expect(body).toBe("finished\nKEEP");
     expect(s.draft).toBeUndefined();
     expect(cleared).toEqual(["id"]);
+    await inline.send(s.id, "unrelated");
+    expect(body).toBe("human\nKEEP");
+    await inline.send(s.id, "finish");
+    expect(received.slice(0, 2)).toEqual(["draft\nkeep", "draft\nkeep"]);
+    expect(received.slice(2)).toEqual([undefined, undefined]);
+    expect(body).toBe("finished\nKEEP");
+    expect(s.draft).toBeUndefined();
   } finally { inline.dispose(); board.dispose(); }
 });

@@ -1,5 +1,5 @@
 import { insertionAnchor, makeAnchor, resolveAnchor } from "./anchorEngine";
-import { blockText, currentBlock, mapBlock, titleError, writtenRanges } from "./inlineBlock";
+import { blockText, currentBlock, mapBlock, writtenRanges } from "./inlineBlock";
 import type { DocExecutor, NoteAccess } from "./comments";
 import { lineDiff } from "./lineDiff";
 import { editPending, finishSteering, liveAction, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
@@ -7,7 +7,7 @@ import { Observable } from "./observable";
 import { rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
 import { NoteGate } from "./noteGate";
-import { conflictRegions, draftAddressed, resolvePrefer, threeWayMerge } from "./threeWayMerge";
+import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type LiveChatSegment, type Message, type Range, type TextAnchor } from "./types";
 import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, syncScopeChoice, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
@@ -102,6 +102,7 @@ export type InlineAppliedNotice = {
 export type InlineDraftStore = {
   save: (id: string, draft: {
     notePath: string; base: string; current: string; proposed: string; prompt: string; range: Range; at: number; wholeNote?: boolean;
+    agent?: AgentKind; runtime?: RuntimeChoice; replyText?: string;
   }) => Promise<void>;
   remove: (id: string) => Promise<void>;
 };
@@ -587,8 +588,22 @@ export class InlineAgent extends Observable {
     if (!session) return;
     if (session.phase === "running" || session.phase === "writing") return;
     // Closing the process view must not invalidate the applied block's actions.
-    if (this.holdsDraft(id) || (session.phase === "done" && session.editRecord?.status === "applied" &&
-      !session.editRecord.reverted && !this.queues.has(id))) {
+    if (session.phase === "done" && session.editRecord?.status === "applied" &&
+      !session.editRecord.reverted && !this.holdsDraft(id)) {
+      session.quiet = true;
+      session.expanded = false;
+      this.presence.remove(id);
+      this.publish();
+      return;
+    }
+    // × 真正收尾冲突草稿；未发出的跟进输入仍可收起后再打开。
+    if (session.draft) {
+      delete session.draft;
+      void this.clearDraft(id);
+      this.drop(id);
+      return;
+    }
+    if (this.holdsDraft(id) || session.phase === "compose") {
       session.quiet = true;
       session.expanded = false;
       this.presence.remove(id);
@@ -672,23 +687,56 @@ export class InlineAgent extends Observable {
   /** Rehydrate a conflict draft saved at a previous task boundary (plugin reload / dismiss). */
   restorePersisted(id: string, saved: {
     notePath: string; base: string; current: string; proposed: string; prompt: string; range: Range; wholeNote?: boolean;
+    agent?: AgentKind; runtime?: RuntimeChoice; replyText?: string;
   }): InlineSession | undefined {
     if (this.closed || this.sessions.has(id)) return this.sessions.get(id);
     const block = { ...saved.range };
     const invalid = !saved.wholeNote && blockText(saved.base, saved.proposed, block) === undefined;
     const range = currentBlock(saved.base, saved.current, block, true) ?? block;
+    const runtime = saved.runtime ?? (saved.agent ? this.choiceFor(saved.agent) : this.runtimeOf());
+    const messages: Message[] = [];
+    if (saved.replyText) {
+      const reply = message("assistant", saved.replyText);
+      reply.agent = runtime.agent;
+      reply.status = "done";
+      messages.push(reply);
+    }
     const session: InlineSession = {
       id, notePath: saved.notePath, range, approximate: false,
       anchor: inlineAnchor(saved.current, range),
-      phase: "conflict", prompt: saved.prompt, runtime: this.runtimeOf(),
+      phase: "conflict", prompt: saved.prompt, runtime,
       error: invalid ? "旧草稿已保留，可以继续讨论。" : undefined,
-      startedAt: Date.now(), liveText: "", messages: [], expanded: true,
+      startedAt: Date.now(), liveText: saved.replyText ?? "", messages, expanded: true,
       draft: { base: saved.base, current: saved.current, proposed: saved.proposed, block, readOnly: invalid },
       editRecord: editRecord(saved.base, saved.proposed, "conflict", saved.current, saved.proposed)
     };
+    syncScopeChoice(session, runtime);
     this.sessions.set(id, session);
     this.publish();
     return session;
+  }
+
+  forgetNote(notePath: string): void {
+    const match = (path: string) => path === notePath || path.startsWith(notePath + "/");
+    for (const session of [...this.sessions.values()]) {
+      if (!match(session.notePath)) continue;
+      this.stop(session.id);
+      this.drop(session.id);
+      void this.clearDraft(session.id);
+    }
+  }
+
+  canResumeQueue(id: string): boolean {
+    const session = this.sessions.get(id);
+    return !this.closed && this.queues.has(id) && !!session && !this.active.has(id) &&
+      session.phase !== "running" && session.phase !== "writing";
+  }
+
+  resumeQueue(id: string): void {
+    if (!this.canResumeQueue(id)) return;
+    const session = this.sessions.get(id)!;
+    session.quiet = false;
+    void this.next(session).catch(this.report);
   }
 
   private releaseMedia(session: InlineSession) {
@@ -836,10 +884,9 @@ export class InlineAgent extends Observable {
       if (this.sessions.get(session.id) !== session) this.sessions.set(session.id, session);
       const proposed = result.proposed ?? base;
       const text = blockText(base, proposed, block);
-      const rejected = result.proposedTitle !== undefined && result.proposedTitle !== title;
       const aborted = active.abort.signal.aborted;
       applyNativeSession(session, runtime.agent, {
-        ...result, status: rejected ? "error" : aborted ? "stopped" : result.status
+        ...result, status: aborted ? "stopped" : result.status
       }, session.messages.length);
       Object.assign(reply, {
         text: result.text, status: aborted ? "stopped" : result.status,
@@ -851,10 +898,7 @@ export class InlineAgent extends Observable {
       const hasDelta = proposed !== base;
       // Only a clean completion may auto-merge. Stop / error / length / abort keep a draft.
       const mayApply = !aborted && !incompleteAgentResult(reply.status, reply.error) && hasDelta;
-      if (rejected) {
-        session.phase = reply.status = "error";
-        session.error = reply.error = titleError;
-      } else if (mayApply) {
+      if (mayApply) {
         active.writing = true;
         session.phase = "writing";
         this.syncPresence(session);
@@ -869,12 +913,9 @@ export class InlineAgent extends Observable {
           } else if (reply.editRecord.status === "applied" && reply.editRecord.appliedText != null
               && reply.editRecord.appliedText !== (reply.editRecord.beforeApply ?? reply.editRecord.base)) {
             session.phase = "done";
-            const draft = session.draft;
-            if (!draft || draftAddressed(draft.base, draft.proposed, reply.editRecord.beforeApply ?? base, reply.editRecord.appliedText)) {
-              delete session.draft;
-              await this.clearDraft(session.id);
-              this.scheduleQuiet(session.id);
-            }
+            delete session.draft;
+            await this.clearDraft(session.id);
+            this.scheduleQuiet(session.id);
             this.onApplied?.({
               sessionId: session.id, notePath: session.notePath,
               edit: reply.editRecord, range: session.range,
@@ -916,8 +957,15 @@ export class InlineAgent extends Observable {
         reply.error = session.error;
         await this.persistDraft(session);
       } else if (session.draft) {
-        session.phase = reply.status === "done" ? "done" : "conflict";
-        session.error = reply.error;
+        if (reply.status === "done") {
+          session.phase = "done";
+          session.error = undefined;
+          delete session.draft;
+          await this.clearDraft(session.id);
+        } else {
+          session.phase = "conflict";
+          session.error = reply.error;
+        }
       } else if (reply.status === "done") {
         session.phase = "done";
         session.error = undefined;
@@ -942,9 +990,11 @@ export class InlineAgent extends Observable {
   private persistDraft(session: InlineSession): Promise<void> {
     const draft = session.draft;
     if (!draft || !this.drafts) return Promise.resolve();
+    const reply = [...session.messages].reverse().find(item => item.role === "assistant");
     return this.drafts.save(session.id, {
       notePath: session.notePath, base: draft.base, current: draft.current, proposed: draft.proposed,
-      prompt: session.prompt, range: draft.block, at: Date.now(), wholeNote: true
+      prompt: session.prompt, range: draft.block, at: Date.now(), wholeNote: true,
+      agent: session.runtime.agent, runtime: { ...session.runtime }, replyText: reply?.text || session.liveText
     }).catch(this.report);
   }
 

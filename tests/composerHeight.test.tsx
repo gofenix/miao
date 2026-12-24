@@ -21,7 +21,7 @@ it.each([true, false])("skips placeholder measurements and honors preserveHeight
       preserveHeightOnSubmit={preserve} placeholder="回复评论…" />, host));
     const area = host.querySelector<HTMLElement>(".miao-composer-input")!;
     const imageButton = host.querySelector(".miao-add-image[aria-label='添加图片']");
-    expect(imageButton?.getAttribute("title")).toBe("添加图片");
+    expect(imageButton?.getAttribute("aria-label")).toBe("添加图片");
     expect(imageButton?.textContent).toBe("");
     expect(imageButton?.querySelector("svg")).toBeTruthy();
     expect(area.style.height).toBe("0px");
@@ -93,7 +93,7 @@ it.each([
   try {
     act(() => runtime.select({ model, thinking }));
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="发送方式"]')!.click());
-    expect(document.querySelector<HTMLButtonElement>('[aria-label="补充"]')?.disabled).toBe(!immediate);
+    expect([...document.querySelectorAll<HTMLButtonElement>(".miao-menu-item")].find(el => el.textContent?.includes("现在插话补充"))?.disabled).toBe(!immediate);
     await act(async () => {
       host.querySelector(".miao-composer-input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
     });
@@ -109,9 +109,10 @@ it.each([true, false])("re-enables comment delivery with the thread selector, ig
     runtimeChoice: personal ? undefined : { agent: "codex" as const, model: "custom", thinking: "high" }
   };
   const comments = new Comments({
-    get: async () => ({ id: "n", threads: [thread] }), save: vi.fn(), rename: vi.fn(), delete: vi.fn()
+    get: async () => ({ id: "n", threads: [thread] }), save: async () => {}, rename: vi.fn(), delete: vi.fn()
   }, { read: vi.fn(), update: vi.fn(), readTitle: vi.fn(), renameTitle: vi.fn() }, vi.fn(), vi.fn(), vi.fn());
   await comments.open("n.md");
+  comments.select("t");
   const catalog = async () => ({ models: [], defaultEfforts: [] });
   const runtime = new RuntimeSelection({ pi: catalog, claude: catalog, codex: catalog, opencode: catalog },
     { agent: "pi", model: "", thinking: "" }, vi.fn());
@@ -123,21 +124,24 @@ it.each([true, false])("re-enables comment delivery with the thread selector, ig
   act(() => render(<CommentCard ui={ui} thread={thread} source="" />, host));
   try {
     const trigger = () => host.querySelector<HTMLButtonElement>(".miao-runtime-selector button")!;
-    expect(host.querySelector(".miao-comment-target")).toBeNull();
+    const sendTo = () => host.querySelector<HTMLInputElement>(".miao-comment-send input")!;
+    expect(host.querySelector(".miao-comment-target .miao-comment-send")).toBeTruthy();
+    expect(host.querySelector(".miao-comment-target .miao-runtime-selector")).toBeTruthy();
     if (!personal) {
-      act(() => trigger().click());
-      act(() => document.querySelector<HTMLButtonElement>('[aria-label="仅保存评论"]')!.click());
+      act(() => { sendTo().checked = false; sendTo().dispatchEvent(new Event("change", { bubbles: true })); });
     }
-    expect(trigger().textContent).toContain("仅保存评论");
+    expect(sendTo().checked).toBe(false);
     act(() => draft.set("@Claude 你好"));
-    expect(host.querySelector(".miao-recipient")?.textContent).toBe("本条发送给 Claude");
+    expect(sendTo().checked).toBe(true);
+    expect(host.querySelector(".miao-recipient")).toBeNull();
+    expect(trigger().textContent).toContain("Claude");
     act(() => draft.set("@opencode 你好"));
-    expect(host.querySelector(".miao-recipient")?.textContent).toBe("本条发送给 OpenCode");
+    expect(trigger().textContent).toContain("OpenCode");
     act(() => draft.set(""));
-    expect(trigger().textContent).toContain("仅保存评论");
+    expect(sendTo().checked).toBe(true);
     act(() => trigger().click());
     act(() => document.querySelector<HTMLButtonElement>(personal ? '[aria-label="Pi"]' : '[aria-label="Codex"]')!.click());
-    expect(trigger().getAttribute("title"))
-      .toBe(personal ? "Pi · CLI 默认" : "Codex · custom · High");
+    expect(trigger().getAttribute("aria-label"))
+      .toBe(personal ? "伙伴与模型 · Pi · 默认" : "伙伴与模型 · Codex · custom · 高");
   } finally { act(() => render(null, host)); host.remove(); comments.dispose(); }
 });

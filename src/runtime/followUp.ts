@@ -8,10 +8,12 @@ import type { FoundRuntime } from "./runtimeDiscovery";
 import { checkClaudeModel } from "./claudeAdapter";
 import { rejectAgyModel } from "./agyModel";
 
+const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+
 // Resolve the real file first. No symlinks, hidden folders, recursive discovery,
 // open editor buffers, conversation history or tool permissions for scheduled work.
 export async function savedNotes(root: string, paths: string[]) {
-  if (!validScope(paths)) throw new Error("关注范围无效。");
+  if (!validScope(paths)) throw new Error("跟进范围无效。");
   const base = await realpath(root);
   const notes = [];
   let remaining = 64 * 1024;
@@ -19,7 +21,7 @@ export async function savedNotes(root: string, paths: string[]) {
     const file = path.join(base, name);
     if (await realpath(file) !== file || !file.startsWith(base + path.sep)) throw new Error("不支持链接文件。");
     const info = await stat(file);
-    if (!info.isFile() || info.size > remaining) throw new Error("关注的笔记合计不能超过 64 KB。");
+    if (!info.isFile() || info.size > remaining) throw new Error("留意的笔记合计不能超过 64 KB。");
     const bytes = await readFile(file);
     remaining -= bytes.length;
     if (remaining < 0) throw new Error("笔记超过 64 KB。");
@@ -46,7 +48,7 @@ export function followArgs({ agent, model, thinking }: Watch["runtime"]) {
     if (thinking) args.push("-c", "model_reasoning_effort=" + JSON.stringify(thinking));
     return [...args, "-"];
   }
-  if (agent !== "pi" && agent !== "claude") throw new Error("该 Agent 不支持只读检查。");
+  if (agent !== "pi" && agent !== "claude") throw new Error("这位同事暂时不支持只读跟进。");
   const args = agent === "pi"
     ? ["-p", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-session"]
     : ["-p", "--bare", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--max-turns", "1", "--output-format", "text"];
@@ -55,16 +57,59 @@ export function followArgs({ agent, model, thinking }: Watch["runtime"]) {
   return args;
 }
 
+function extractJsonObject(raw: string): string | undefined {
+  const start = raw.indexOf("{");
+  if (start < 0) return;
+  let depth = 0, inString = false, escape = false;
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") { inString = true; continue; }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return raw.slice(start, i + 1);
+    }
+  }
+}
+
+function asObservation(data: unknown): Observation | undefined {
+  if (!data || typeof data !== "object" || !("reply" in data)) return;
+  const reply = (data as { reply: unknown }).reply;
+  if (reply !== null && typeof reply !== "string") return;
+  if ("memory" in data) {
+    const memory = (data as { memory: unknown }).memory;
+    if (memory != null && typeof memory !== "string") return;
+    return { reply, memory: memory == null ? undefined : memory };
+  }
+  return { reply, memory: undefined };
+}
+
 // A null reply is an explicit choice. No matching against phrases in model output.
 export function observation(output: string): Observation {
   const raw = output.trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
-  let data: unknown;
-  try { data = JSON.parse(raw.startsWith("{") ? raw : fenced?.[1] ?? raw); } catch { throw new Error("未收到有效的跟进结果。"); }
-  if (!data || typeof data !== "object" || !("reply" in data) ||
-      (data.reply !== null && typeof data.reply !== "string") ||
-      ("memory" in data && typeof data.memory !== "string")) throw new Error("跟进结果格式不完整。");
-  return { reply: data.reply, memory: "memory" in data ? data.memory as string : undefined };
+  const candidates = [raw.startsWith("{") ? raw : undefined, fenced?.[1], extractJsonObject(raw), raw]
+    .filter((value, index, all): value is string => !!value && all.indexOf(value) === index);
+  for (const candidate of candidates) {
+    try {
+      const parsed = asObservation(JSON.parse(candidate.trim()));
+      if (parsed) return parsed;
+    } catch { /* Try the next envelope. */ }
+  }
+  throw new Error("没有收到有效的跟进结果。");
+}
+
+function followFailure(stderr: string) {
+  const detail = stderr.replace(ANSI, "").replace(/\s+/g, " ").trim().slice(0, 500);
+  return new Error(detail
+    ? "这次跟进没有完成。" + detail
+    : "这次跟进没有完成。可以看看命令行版本、模型和登录是否正常。");
 }
 
 export async function followUp(root: string, w: Watch, found: FoundRuntime, signal: AbortSignal, prepared?: Awaited<ReturnType<typeof savedNotes>>) {
@@ -83,7 +128,7 @@ export async function followUp(root: string, w: Watch, found: FoundRuntime, sign
       await mkdir(home, { mode: 0o700 });
       const login = path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), ".codex"), "auth.json");
       if (!(await stat(login).catch(() => undefined))?.isFile())
-        throw new Error("请先使用 Codex CLI 登录。后台跟进需要本机文件登录。");
+        throw new Error("请先登录 Codex。后台跟进需要本机已经登录。");
       await symlink(login, path.join(home, "auth.json"), "file");
       env = { ...env, CODEX_HOME: home };
     }
@@ -93,18 +138,20 @@ export async function followUp(root: string, w: Watch, found: FoundRuntime, sign
       const proc = new OwnedProcess(found.binary, args, cwd, env, true);
       const stop = () => proc.stop();
       signal.addEventListener("abort", stop, { once: true });
-      let output = "", failed = false;
+      let output = "", stderr = "", failed = false;
       proc.child.stdout!.setEncoding("utf8").on("data", chunk => {
         if (output.length + chunk.length > 16000) { failed = true; stop(); }
         else output += chunk;
       });
-      proc.child.stderr!.resume();
+      proc.child.stderr!.setEncoding("utf8").on("data", chunk => {
+        if (stderr.length < 800) stderr += chunk;
+      });
       proc.child.on("error", reject);
       proc.child.stdin!.on("error", () => { failed = true; stop(); });
       proc.child.on("close", code => {
         signal.removeEventListener("abort", stop);
         if (failed || code !== 0 || !output.trim() || signal.aborted)
-          reject(new Error("只读检查未完成，请检查 CLI 版本、模型和登录状态。"));
+          reject(followFailure(stderr));
         else {
           try { resolve(observation(output)); } catch (error) { reject(error); }
         }

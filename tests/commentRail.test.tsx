@@ -103,8 +103,10 @@ describe("document comment rail", () => {
     comments.startDraft(thread("first").anchor);
     expect(comments.draft).toBe(first);
     comments.closeDraft();
-    expect(comments.draft).toBe(second);
+    expect(comments.draft).toBeUndefined();
+    expect(comments.parkedDrafts.map(item => item.key)).toEqual([second.key]);
     expect(releaseDraft).toHaveBeenCalledExactlyOnceWith(first.key);
+    comments.restoreParked(second.key);
     await comments.send("reply", []);
     expect(comments.threads[0]?.anchor.quote).toBe("second");
     expect(comments.draft).toBeUndefined();
@@ -145,7 +147,8 @@ describe("document comment rail", () => {
     expect(comments.isHistorical(comments.threads[0]!)).toBe(false);
     await comments.resolveEdit("原文", reply.id, "keep");
     comments.updateSource("我写的结尾");
-    expect(comments.isHistorical(comments.threads[0]!)).toBe(true);
+    expect(comments.isHistorical(comments.threads[0]!)).toBe(false);
+    expect(comments.isOrphaned(comments.threads[0]!)).toBe(true);
   });
 
   it("archives missing text reversibly and keeps ambiguous, title and document anchors", async () => {
@@ -156,9 +159,11 @@ describe("document comment rail", () => {
     await comments.open("note.md");
     comments.select("gone");
     comments.updateSource("a a open");
-    expect(comments.selected).toBeUndefined();
-    expect(resolvedCommentThreads(comments.threads, comments).map(t => t.id)).toEqual(["gone","done"]);
+    expect(comments.selected).toBe("gone");
+    expect(comments.isOrphaned(comments.threads.find(t => t.id === "gone")!)).toBe(true);
+    expect(resolvedCommentThreads(comments.threads, comments).map(t => t.id)).toEqual(["done"]);
     comments.updateSource("a a open gone done");
+    expect(comments.isOrphaned(comments.threads.find(t => t.id === "gone")!)).toBe(false);
     expect(resolvedCommentThreads(comments.threads, comments).map(t => t.id)).toEqual(["done"]);
     expect(save).not.toHaveBeenCalled();
   });
@@ -375,7 +380,7 @@ describe("document comment rail", () => {
     try {
       draw();
       expect(find(".miao-comment-rail")).toBeTruthy();
-      expect(find(current).textContent).toBe("评论 (2)");
+      expect(find(current).textContent).toContain("评论 (2)");
       expect(find(history).textContent).toBe("历史 (2)");
       expect(find(".miao-rail-history")).toBeNull();
       expect(find(".miao-rail-jump")).toBeTruthy();
@@ -385,9 +390,9 @@ describe("document comment rail", () => {
       const area = layer.querySelector<HTMLElement>(".miao-composer-input")!;
       act(() => { area.replaceChildren(document.createTextNode("unsaved edit")); area.dispatchEvent(new InputEvent("input")); });
       click(current);
-      expect(find(".miao-rail-index")).toBeTruthy();
+      expect(document.querySelector(".miao-rail-index")).toBeTruthy();
       click(history);
-      expect(find(".miao-rail-index")).toBeNull();
+      expect(document.querySelector(".miao-rail-index")).toBeNull();
       expect(find(history).getAttribute("aria-pressed")).toBe("true");
       expect(find(current).getAttribute("aria-pressed")).toBe("false");
       expect(scroll.getAttribute("aria-hidden")).toBe("true");
@@ -401,7 +406,9 @@ describe("document comment rail", () => {
       expect(find(".miao-rail-history")).toBe(list);
       expect(list.scrollTop).toBe(26);
       click(current);
-      expect(find(".miao-rail-index")).toBeNull();
+      expect(find(".miao-rail-history")).toBeNull();
+      if (document.querySelector(".miao-rail-index")) click(current);
+      expect(document.querySelector(".miao-rail-index")).toBeNull();
       expect(find(".miao-rail-scroll")).toBe(scroll);
       expect(scroll.scrollTop).toBe(52);
       expect(scroll.inert).toBe(false);
@@ -411,7 +418,7 @@ describe("document comment rail", () => {
       expect(jump).not.toHaveBeenCalled();
       expect(bridge.avoidChat).not.toHaveBeenCalled();
       click(current);
-      click(".miao-rail-index button");
+      act(() => document.querySelector<HTMLButtonElement>(".miao-rail-index button")!.click());
       expect(jump).toHaveBeenCalledWith("first");
 
       click(history);
@@ -470,7 +477,7 @@ describe("document comment rail", () => {
     };
     expect(commentRail(layer, bridge, "", { ...options, order: [] })).toEqual([]);
     const [toggle] = commentRail(layer, bridge, "", options);
-    expect(toggle?.props["aria-label"]).toBe("展开评论栏");
+    expect(toggle?.props["aria-label"]).toBe("展开评论栏，共 1 条评论");
     toggle?.props.onClick();
     expect(comments.railExpanded(false)).toBe(true);
     const [rail] = commentRail(layer, bridge, "", { ...options, expanded: comments.railExpanded(false) });
@@ -587,6 +594,8 @@ describe("feishu-style comment interactions", () => {
     expect(summary).toMatchObject({ author: "你", text: "发起内容", replies: 1, edited: false });
     expect(summary.time).toBe("2 分钟前");
     expect(commentWhen(Date.now() - 500)).toBe("刚刚");
+    expect(commentWhen(Number.NaN)).toBe("");
+    expect(commentWhen(Number.POSITIVE_INFINITY)).toBe("");
   });
 });
 

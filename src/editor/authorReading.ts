@@ -7,7 +7,11 @@ import { AGENT_LABELS } from "../runtime/runtimeSelection";
 // uses for list checkboxes. Without them we can't safely attribute repeated text.
 type Section = { el: HTMLElement; start: { line: number }; end: { line: number; col?: number } };
 type Renderer = { sections?: Section[]; lastText?: string | null };
-type Mark = { author: Author; top: number; bottom: number };
+type Mark = { author: Author; first: Author; last: Author; top: number; bottom: number };
+
+function authorLabel(author: Author): string {
+  return author === "me" ? "我" : AGENT_LABELS[author];
+}
 
 export function attachReadingAuthors(view: MarkdownView, preview: HTMLElement,
   authorship: Pick<Authorship, "authors" | "load" | "subscribe">): () => void {
@@ -17,7 +21,6 @@ export function attachReadingAuthors(view: MarkdownView, preview: HTMLElement,
   const layer = preview.ownerDocument.createElement("div");
   layer.className = "miao-reading-authors";
   layer.ariaHidden = "true";
-  preview.classList.add("miao-authorship-enabled");
   preview.append(layer);
   let frame: number | undefined, disposed = false;
   let source: string | undefined, authors: readonly (Author | undefined)[] | undefined;
@@ -49,6 +52,13 @@ export function attachReadingAuthors(view: MarkdownView, preview: HTMLElement,
       source = text;
     }
     const owners = authors ??= authorship.authors(path, text);
+    const collaborative = owners.some(author => author && author !== "me");
+    preview.classList.toggle("miao-authorship-enabled", collaborative);
+    if (!collaborative) {
+      if (last.length) layer.replaceChildren();
+      last = [];
+      return;
+    }
     if (sections !== renderer.sections) {
       sections = renderer.sections;
       byElement.clear();
@@ -59,10 +69,10 @@ export function attachReadingAuthors(view: MarkdownView, preview: HTMLElement,
     const left = sizer.getBoundingClientRect().left - bounds.left - preview.clientLeft + preview.scrollLeft;
     const marks: Mark[] = [];
     let previous: Mark | undefined;
-    const mark = (author: Author | undefined, top: number, bottom: number) => {
-      if (!author || bottom <= top) { previous = undefined; return; }
-      if (previous?.author === author) previous.bottom = bottom - origin;
-      else marks.push(previous = { author, top: top - origin, bottom: bottom - origin });
+    const mark = (author: Author | undefined, top: number, bottom: number, first = author, lastAuthor = author) => {
+      if (!author || !first || !lastAuthor || bottom <= top) { previous = undefined; return; }
+      if (previous?.author === author && previous.first === first && previous.last === lastAuthor) previous.bottom = bottom - origin;
+      else marks.push(previous = { author, first, last: lastAuthor, top: top - origin, bottom: bottom - origin });
     };
     const add = (element: Element, line: number, end: number) => {
       const rect = element.getBoundingClientRect();
@@ -78,16 +88,17 @@ export function attachReadingAuthors(view: MarkdownView, preview: HTMLElement,
           }
         }
       }
-      let author: Author | undefined;
+      let first: Author | undefined, lastAuthor: Author | undefined;
       for (let i = line; i <= end; i++) {
         if (!rows[i]?.trim()) continue;
         const next = owners[i];
-        if (!next || (author && next !== author)) { previous = undefined; return; }
-        author = next;
+        if (!next) continue;
+        first ??= next;
+        lastAuthor = next;
       }
-      if (!author) { previous = undefined; return; }
+      if (!first || !lastAuthor) { previous = undefined; return; }
       const nested = element.matches("li") && element.querySelector(":scope > :is(ul, ol)");
-      mark(author, rect.top, nested && nested.getBoundingClientRect().top || rect.bottom);
+      mark(lastAuthor, rect.top, nested && nested.getBoundingClientRect().top || rect.bottom, first, lastAuthor);
     };
     for (const element of sizer.children) {
       const section = byElement.get(element);
@@ -120,14 +131,14 @@ export function attachReadingAuthors(view: MarkdownView, preview: HTMLElement,
     layer.style.left = left + "px";
     if (last.length === marks.length && marks.every((mark, i) => {
       const old = last[i]!;
-      return old.author === mark.author && old.top === mark.top && old.bottom === mark.bottom;
+      return old.author === mark.author && old.first === mark.first && old.last === mark.last && old.top === mark.top && old.bottom === mark.bottom;
     })) return;
     last = marks;
-    layer.replaceChildren(...marks.map(({ author, top, bottom }, index) => {
+    layer.replaceChildren(...marks.map(({ author, first, last: lastAuthor, top, bottom }, index) => {
       const mark = preview.ownerDocument.createElement("span");
       mark.className = "miao-authored-line";
       mark.dataset.miaoAuthor = author;
-      mark.dataset.miaoAuthorLabel = author === "me" ? "我" : AGENT_LABELS[author];
+      mark.dataset.miaoAuthorLabel = first === lastAuthor ? authorLabel(author) : authorLabel(first) + " · " + authorLabel(lastAuthor);
       mark.style.top = top + "px";
       mark.style.height = Math.min(bottom, marks[index + 1]?.top ?? Infinity) - top + "px";
       return mark;

@@ -118,7 +118,7 @@ it("does not promote busy or hidden items and keeps immediate steering for typed
   key("Enter", { metaKey: true, shiftKey: true });
   queue.action = () => "restart";
   draw();
-  expect(host.querySelector(".miao-queue-send")?.getAttribute("title")).toContain("停止当前轮并发送");
+  expect(host.querySelector(".miao-queue-send")?.getAttribute("aria-label")).toContain("先停下，改说这条");
   queue.hidden = true;
   draw();
   key("Enter", { ctrlKey: true, shiftKey: true });

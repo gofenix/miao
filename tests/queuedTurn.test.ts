@@ -121,7 +121,8 @@ describe.each(["chat", "comment", "inline"] as const)("%s queue", kind => {
     await expect(result).rejects.toThrow("lost receipt");
     await vi.waitFor(() => expect(q.action(key)).toBe("send"), { interval: 1 });
     expect(q.queue().map(x => x.text)).toEqual(["a", "b", "c"]);
-    expect(() => q.edit(key, "@Pi wrong")).toThrow();
+    q.edit(key, "@Pi later");
+    expect(q.queue().find(item => item.id === key)?.runtime?.agent).toBe("pi");
     expect(() => q.edit(key, "  ")).toThrow();
     q.edit(key, "@Codex edited");
     await q.promote(key);

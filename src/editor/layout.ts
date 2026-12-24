@@ -27,7 +27,7 @@ export function adjacentComment(ids: readonly string[], id: string, direction: -
 }
 
 export function cardHeightLimit(selected: boolean, min: number, max: number): number {
-  return Math.max(0, Math.min(selected ? 460 : 220, max - min));
+  return Math.max(0, Math.min(selected ? 460 : 320, max - min));
 }
 
 /** Layer-relative Y for an absolute comment box, matching floating/reading rail coords. */

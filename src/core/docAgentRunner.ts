@@ -1,4 +1,4 @@
-import { mkdir, copyFile, lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, copyFile, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { resolveAnchor } from "./anchorEngine";
@@ -15,14 +15,31 @@ function isExistError(error: unknown): boolean {
 }
 
 // The runtime sees the same selection as context.json. Do not decorate stored messages or steers.
-function commentPrompt(prompt: string, target: AnchorTarget | undefined, source: string, range?: Range): string {
-  if (target === "document") return `[评论于全文]\n\n${prompt}`;
-  if (!range || range.from >= range.to) return prompt;
-  const selected = source.slice(range.from, range.to).replace(/\s+/gu, " ").trim();
-  if (!selected) return prompt;
-  // Limit by code point without allocating an array for the entire selection.
+function compactQuote(text: string): string {
+  const selected = text.replace(/\s+/gu, " ").trim();
+  if (!selected) return "";
   const chars = Array.from(selected.slice(0, 162));
-  const quote = chars.length > 80 ? chars.slice(0, 80).join("") + "…" : selected;
+  return chars.length > 80 ? chars.slice(0, 80).join("") + "…" : selected;
+}
+
+function reactionHint(messages: { reactions?: { emoji: string }[] }[]): string {
+  const marks = messages.flatMap(item => item.reactions?.map(reaction => reaction.emoji) ?? []);
+  if (!marks.length) return "";
+  return `\n\n[表情回应] ${[...new Set(marks)].join(" ")}`;
+}
+
+function commentPrompt(prompt: string, target: AnchorTarget | undefined, source: string, range: Range | undefined, fallback?: string): string {
+  if (target === "document") return `[评论于全文]\n\n${prompt}`;
+  if (!range || range.from >= range.to) {
+    const quote = compactQuote(fallback ?? "");
+    return quote ? `[评论于原片段「${quote}」]\n\n${prompt}` : prompt;
+  }
+  const selected = source.slice(range.from, range.to).replace(/\s+/gu, " ").trim();
+  if (!selected) {
+    const quote = compactQuote(fallback ?? selected);
+    return quote ? `[评论于原片段「${quote}」]\n\n${prompt}` : prompt;
+  }
+  const quote = compactQuote(selected);
   if (target === "title") return `[评论于标题「${quote}」]\n\n${prompt}`;
   let first = 1, last = 1;
   // Half-open UTF-16 range. A selected trailing LF belongs to its preceding line.
@@ -50,7 +67,7 @@ export function docAgentRunner(
     // CLI resume is cwd-sensitive. Recreate only an empty, private directory, never reuse stale files.
     const stable = /^[a-f0-9-]{36}$/i.test(thread.id);
     const prefix = path.join(os.tmpdir(), "miao-obsidian-run-");
-    let cwd: string;
+    let cwd = "";
     let ownedStable = false;
     let fellBack = false;
     if (stable) {
@@ -62,22 +79,36 @@ export function docAgentRunner(
       } catch (error) {
         // Leave leftover / concurrent / symlink paths untouched; continue in a fresh temp dir.
         if (!isExistError(error)) throw error;
-        if (request.sessionId)
-          throw new Error("原会话的工作目录已被占用，未发送消息。请稍后重试。");
-        cwd = await mkdtemp(prefix);
-        fellBack = true;
+        try {
+          const leftover = await lstat(preferred);
+          if (leftover.isDirectory() && !leftover.isSymbolicLink() && !(await readdir(preferred)).length) {
+            await rm(preferred, { recursive: true, force: true });
+            await mkdir(preferred, { mode: 0o700 });
+            cwd = preferred;
+            ownedStable = true;
+          }
+        } catch { /* keep falling through */ }
+        if (!ownedStable) {
+          if (request.sessionId)
+            throw new Error("原会话的工作目录已被占用，未发送消息。请稍后重试。");
+          cwd = await mkdtemp(prefix);
+          fellBack = true;
+        }
       }
     } else cwd = await mkdtemp(prefix);
     try {
       const target = path.join(cwd, "target.md");
       const titleFile = path.join(cwd, "title.txt");
-      const originals = new Set([...thread.messages.flatMap(item => item.attachments?.map(image => image.path) ?? []), ...request.images]);
+      const originals = new Set([
+        ...thread.messages.flatMap(item => item.personal ? [] : item.attachments?.map(image => image.path) ?? []),
+        ...request.images
+      ]);
       const copies = new Map([...originals].map(relative => [relative, path.basename(relative)]));
       const source = thread.anchor.target === "title" ? beforeTitle : base;
       const range = block ?? resolveAnchor(thread.anchor, source).range;
       const location: AgentLocation = {
         note: note.path,
-        files: { body: "target.md", title: "title.txt", source: "before.md",
+        files: { body: "target.md", ...(block ? {} : { title: "title.txt" }), source: "before.md",
           ...(draft && { draft: "draft.md" }),
           ...(draft?.title != null && { draftTitle: "draft-title.txt" }) },
         anchor: { from: range?.from, to: range?.to, target: block ? "body" : thread.anchor.target ?? "body" },
@@ -90,7 +121,7 @@ export function docAgentRunner(
         // A previous attempt is reference material only. Never prefill the write target with it.
         draft && writeFile(path.join(cwd, "draft.md"), draft.body),
         draft?.title != null && writeFile(path.join(cwd, "draft-title.txt"), draft.title),
-        writeFile(titleFile, beforeTitle),
+        block ? Promise.resolve() : writeFile(titleFile, beforeTitle),
         // Neutral structured location only — no messages, edit outcomes, or instructions.
         writeFile(path.join(cwd, "context.json"), JSON.stringify(location, null, 2)),
         ...[...copies].map(([relative, name]) => copyFile(attachmentPath(relative), path.join(cwd, name)))
@@ -109,7 +140,8 @@ export function docAgentRunner(
             ...request,
             scratch: !ownedStable,
             sessionId: fellBack ? undefined : request.sessionId,
-            prompt: block ? request.prompt : commentPrompt(request.prompt, thread.anchor.target, source, range),
+            prompt: (block ? request.prompt : commentPrompt(request.prompt, thread.anchor.target, source, range, thread.anchor.quote))
+              + reactionHint(thread.messages),
             images,
             instructions: undefined,
             mcpConfigFile: binding?.mcpConfigFile,
@@ -123,14 +155,14 @@ export function docAgentRunner(
         // silently delete a successful target.md/title.txt mutation with no recovery path.
         const readOutput = async (name: string, limit: number) => {
           const file = await lstat(name);
-          if (!file.isFile() || file.size > limit) throw new Error("Agent 的 " + path.basename(name) + " 不再是有效的文本文件。");
+          if (!file.isFile() || file.size > limit) throw new Error("Agent 改过的笔记草稿不再是有效的文本文件。");
           return new TextDecoder("utf-8", { fatal: true }).decode(await readFile(name));
         };
         // Comments can recover each output independently. An inline block must
         // never expose an adoptable body if its out-of-scope title cannot be verified.
         const [body, title] = await Promise.allSettled([
           readOutput(target, 16 * 1024 * 1024),
-          readOutput(titleFile, 4096).then(value => value === beforeTitle ? undefined : proposedTitle(value, beforeTitle))
+          block ? Promise.resolve(undefined) : readOutput(titleFile, 4096).then(value => value === beforeTitle ? undefined : proposedTitle(value, beforeTitle))
         ]);
         const errors = [body, title].flatMap(output => output.status === "rejected" ? [errorText(output.reason)] : []);
         if (errors.length) {
@@ -139,8 +171,8 @@ export function docAgentRunner(
         }
         return {
           ...result,
-          proposed: body.status === "fulfilled" && (!block || title.status === "fulfilled") ? body.value : undefined,
-          proposedTitle: title.status === "fulfilled" ? title.value : undefined
+          proposed: body.status === "fulfilled" ? body.value : undefined,
+          proposedTitle: !block && title.status === "fulfilled" ? title.value : undefined
         };
       } finally {
         await binding?.dispose().catch(() => {});

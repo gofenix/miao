@@ -14,8 +14,8 @@ import {
 export * from "./settingsModel";
 
 export type SettingsTabHost = {
-  fullAccess: (agent: AgentKind) => boolean;
-  setFullAccess: (agent: AgentKind, enabled: boolean) => Promise<void>;
+  fullAccess: () => boolean;
+  setFullAccess: (enabled: boolean) => Promise<void>;
   preferences: Settings;
   runtime: RuntimeSelection;
   change: () => void;
@@ -30,14 +30,13 @@ export class MiaoSettingsTab extends PluginSettingTab {
   private disposed = false;
   private expanded?: AgentKind;
   private checks = new Map<AgentKind, symbol>();
+  private probed = false;
   constructor(app: App, plugin: Plugin, private readonly host: SettingsTabHost) {
     super(app, plugin);
   }
   override hide(): void {
     this.disposed = true;
     this.expanded = undefined;
-    for (const agent of this.checks.keys()) this.host.setAvailability(agent, { status: "unknown" });
-    this.checks.clear();
     if (this.hostEl) {
       render(null, this.hostEl);
       this.hostEl = undefined;
@@ -49,15 +48,46 @@ export class MiaoSettingsTab extends PluginSettingTab {
     this.containerEl.empty();
     this.hostEl = this.containerEl.createDiv({ cls: "miao-settings" });
     this.mountAgents();
+    this.probeEnabled();
+  }
+
+  private probeEnabled(): void {
+    if (this.probed) return;
+    this.probed = true;
+    const prefs = this.host.preferences;
+    for (const agent of enabledAgents(prefs.enabled)) {
+      const status = this.host.availability()[agent].status;
+      if (status === "unknown") void this.detectQuiet(agent);
+    }
+  }
+
+  private async detectQuiet(agent: AgentKind): Promise<void> {
+    const prefs = this.host.preferences;
+    if (!prefs.enabled[agent] || this.checks.has(agent)) return;
+    const token = Symbol();
+    this.checks.set(agent, token);
+    this.host.setAvailability(agent, { status: "checking" });
+    if (!this.disposed) this.mountAgents();
+    try {
+      const found = await this.host.detect(agent);
+      if (this.checks.get(agent) !== token) return;
+      this.host.setAvailability(agent, { status: "ready", version: found.version, binary: found.binary });
+    } catch (failure) {
+      if (this.checks.get(agent) !== token) return;
+      this.host.setAvailability(agent, classifyDetect(prefs[`${agent}Path`], failure));
+    }
+    this.checks.delete(agent);
+    if (!this.disposed) this.mountAgents();
   }
 
   private mountAgents(): void {
     if (!this.hostEl || this.disposed) return;
     const prefs = this.host.preferences;
     const api: SettingsAgentsHost = {
-      fullAccess: this.host.fullAccess,
-      setFullAccess: (agent, enabled) => {
-        void this.host.setFullAccess(agent, enabled).then(() => this.mountAgents()).catch(error => new Notice(errorText(error)));
+      fullAccess: this.host.fullAccess(),
+      setFullAccess: enabled => {
+        void this.host.setFullAccess(enabled).then(() => this.mountAgents()).catch(error =>
+          new Notice("无法保存权限设置：" + errorText(error)));
       },
       preferences: prefs,
       runtime: this.host.runtime,
@@ -110,21 +140,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
         this.mountAgents();
       },
       detect: async agent => {
-        if (!prefs.enabled[agent] || this.checks.has(agent)) return;
-        const token = Symbol();
-        this.checks.set(agent, token);
-        this.host.setAvailability(agent, { status: "checking" });
-        this.mountAgents();
-        try {
-          const found = await this.host.detect(agent);
-          if (this.checks.get(agent) !== token) return;
-          this.host.setAvailability(agent, { status: "ready", version: found.version, binary: found.binary });
-        } catch (failure) {
-          if (this.checks.get(agent) !== token) return;
-          this.host.setAvailability(agent, { status: "unavailable", detail: errorText(failure) });
-        }
-        this.checks.delete(agent);
-        this.mountAgents();
+        await this.detectQuiet(agent);
       },
       setDefault: (agent, patch) => {
         this.host.runtime.setDefault(agent, patch);
@@ -137,4 +153,10 @@ export class MiaoSettingsTab extends PluginSettingTab {
     };
     render(h(SettingsPage, { host: api }), this.hostEl);
   }
+}
+
+function classifyDetect(customPath: string, failure: unknown): AgentAvailability {
+  const detail = errorText(failure);
+  if (!customPath.trim() && /未安装/.test(detail)) return { status: "missing" };
+  return { status: "unavailable", detail };
 }

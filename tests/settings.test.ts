@@ -12,6 +12,15 @@ describe("normalizeSettings compatibility", () => {
     expect(normalizeSettings({ showAuthors: false }).showAuthors).toBe(false);
   });
 
+  it("defaults new installs to a minimized capsule and keeps legacy expanded windows", () => {
+    expect(normalizeSettings(undefined).defaultShape).toBe("minimized");
+    expect(normalizeSettings({ agent: "pi" }).defaultShape).toBe("expanded");
+    expect(normalizeSettings({ defaultShape: "remember", lastShape: "docked" })).toMatchObject({
+      defaultShape: "remember", lastShape: "docked"
+    });
+    expect(normalizeSettings({ defaultShape: "minimized" }).defaultShape).toBe("minimized");
+  });
+
   it("keeps an explicit CLI-default harness memory after reload", () => {
     const settings = normalizeSettings({
       agent: "pi",
@@ -179,10 +188,10 @@ describe("four-layer isolation", () => {
 });
 
 it.each([
-  ["", "", "CLI 默认"],
+  ["", "", "默认"],
   ["relay/model", "", "model"],
-  ["relay/model", "high", "model · High"],
-  ["", "high", "CLI 默认 · High"]
+  ["relay/model", "high", "model · 高"],
+  ["", "high", "默认 · 高"]
 ])("summarizes model '%s' and effort '%s' without duplicate defaults", (model, thinking, expected) => {
   const settings = normalizeSettings({ defaults: { pi: { model, thinking } } });
   expect(agentConfigSummary(settings, "pi")).toBe(expected);

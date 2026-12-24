@@ -15,9 +15,10 @@ function piOptions(request: RuntimeRequest): string[] {
   if (request.model?.trim()) args.push("--model", request.model.trim());
   if (request.thinking?.trim()) args.push("--thinking", request.thinking.trim());
   // Never append plugin system prompts. Optional instructions stay unused by callers.
-  // --tools alone leaves MCP enabled. Explicit extensions survive --no-extensions.
-  if (request.fullAccess === false) args.push("--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls");
-  else if (request.piExtension) args.push("--extension", request.piExtension);
+  // Restricted mode keeps Miao's own read/collab tools via the plugin extension.
+  // Built-in write/shell tools stay off. --tools alone leaves MCP enabled.
+  if (request.fullAccess === false) args.push("--tools", "read,grep,find,ls");
+  if (request.piExtension) args.push("--extension", request.piExtension);
   return args;
 }
 export function piArguments(request: RuntimeRequest): string[] {

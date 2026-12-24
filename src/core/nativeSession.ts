@@ -63,7 +63,7 @@ export function changeHistory(record: NativeSessionRecord & { messages: Message[
   }
 }
 
-export function conversationContext(record: NativeSessionRecord & { messages: Message[] }, agent: AgentKind):
+export function conversationContext(record: NativeSessionRecord & { messages: Message[] }, agent: AgentKind, includePersonal = false):
   Pick<TurnRequest, "history" | "handoff"> {
   const history = record.messages.slice(0, -2);
   const start = resumableNativeSession(record, agent) ? deliveryCursor(record, history, agent) : 0;
@@ -80,7 +80,7 @@ export function conversationContext(record: NativeSessionRecord & { messages: Me
   }
   if (cursor === history.length) return { history };
   // No confirmed delivery (including a new ID with no output): rebuild once from visible history.
-  const handoff = buildHandoff(history, agent, cursor || undefined, !start);
+  const handoff = buildHandoff(history, agent, cursor || undefined, !start, includePersonal);
   return handoff ? { history, handoff } : { history };
 }
 

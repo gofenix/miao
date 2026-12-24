@@ -308,12 +308,12 @@ it.each(["", "原文🌱"])("describes an inline block %j in full-note UTF-16 co
   expect(result).toMatchObject({ status: "done", proposed: prefix + "新文" + suffix });
 });
 
-it.each(["deleted", "invalid UTF-8", "invalid title"])("rejects a block edit without a recoverable body when title.txt is %s", async failure => {
+it.each(["deleted", "invalid UTF-8", "invalid title"])("keeps a block body edit when title.txt is %s", async failure => {
   const block = { from: 1, to: 2 };
   const run = docAgentRunner(async cwd => {
     await writeFile(path.join(cwd, "target.md"), "aBc");
     const title = path.join(cwd, "title.txt");
-    if (failure === "deleted") await rm(title);
+    if (failure === "deleted") await rm(title, { force: true });
     else await writeFile(title, failure === "invalid UTF-8" ? Buffer.from([0xff]) : "bad/title");
   }, file => file);
   const result = await run({
@@ -321,9 +321,8 @@ it.each(["deleted", "invalid UTF-8", "invalid title"])("rejects a block edit wit
     thread: { id: crypto.randomUUID(), anchor: makeAnchor("abc", block)!, messages: [message("user", "edit")] },
     request: { prompt: "edit", signal: new AbortController().signal, images: [] }, onLive: vi.fn()
   });
-  expect(result.status).toBe("error");
-  expect(result.error).toBeTruthy();
-  expect(result.proposed).toBeUndefined();
+  expect(result.status).toBe("done");
+  expect(result.proposed).toBe("aBc");
   expect(result.proposedTitle).toBeUndefined();
 });
 
@@ -370,5 +369,5 @@ it("uses half-open CRLF line spans and bounded Unicode previews, omitting unreso
       request: { prompt, signal: new AbortController().signal, images: [] }, onLive: vi.fn()
     });
   }
-  expect(seen).toEqual(["[评论于「来源 文献」· L2-L3]\n\n" + prompt, "[评论于「" + "🌱".repeat(80) + "…」· L2]\n\n" + prompt, prompt]);
+  expect(seen).toEqual(["[评论于「来源 文献」· L2-L3]\n\n" + prompt, "[评论于「" + "🌱".repeat(80) + "…」· L2]\n\n" + prompt, "[评论于原片段「旧文」]\n\n" + prompt]);
 });

@@ -177,18 +177,23 @@ describe("cross-engine handoff at dispatch", () => {
     await comments.removeMessage(id, comments.threads[0]!.messages[0]!.id);
     await comments.send("back", [], id, pi);
     await comments.send("repeat", [], id, pi);
-    expectSwitches(requests);
-    // Session cursors use the original history before bindConversation filters private rows.
-    expect(JSON.parse(requests[1]!.handoff!).messages.map((row: { index: number }) => row.index)).toEqual([1, 2]);
-    expect(requests[2]?.history?.map(m => m.text)).not.toContain("personal-note");
+    expect(requests.map(r => [r.prompt, r.sessionId])).toEqual([
+      ["origin", undefined], ["other", undefined], ["back", "pi-id"], ["repeat", "pi-id"]
+    ]);
+    expect(contexts[0]).toContain("personal-note");
+    expect(requests[1]?.handoff).toContain("answer-origin");
+    expect(requests[2]?.handoff).toContain("answer-other");
+    expect(requests[3]?.handoff).toBeUndefined();
+    expect(JSON.parse(requests[1]!.handoff!).messages.map((row: { index: number }) => row.index)).toEqual([0, 1, 2]);
+    expect(requests[0]?.history?.map(m => m.text)).toContain("personal-note");
+    expect(contexts[0]).toContain("personal-note");
+    expect(contexts[1]).toContain("personal-note");
     for (const context of contexts) {
-      expect(context).not.toContain("personal-note");
-      expect(context).not.toContain("note.png");
       expect(context).toContain("shared.png");
     }
     expect(requests[0]?.images).toEqual(["shared.png"]);
     expect(requests[1]?.images).toEqual([]);
-    expect(requests[1]?.handoff).not.toContain("personal-note");
+    expect(requests[1]?.handoff).toContain("personal-note");
   });
 
   it.each([true, false])("acknowledges stopped inline handoffs only with output (hasOutput=%s)", async hasOutput => {

@@ -33,7 +33,9 @@ describe("PiProtocol", () => {
     for (const stopReason of ["error", "aborted", "length"]) {
       expect(parsePiEvent({ type: "turn_end", message: { stopReason, errorMessage: "bad" } })).toEqual([{ type: "error", message: "bad" }]);
     }
-    expect(parsePiEvent({ type: "error" })).toEqual([{ type: "error", message: "Pi reported an error." }]);
+    expect(parsePiEvent({ type: "error" })).toEqual([{ type: "error", message: "Pi 报告出错了。" }]);
+    expect(parsePiEvent({ type: "turn_end", message: { stopReason: "length" } }))
+      .toEqual([{ type: "error", message: "Pi 本轮输出被截断。" }]);
   });
 });
 describe("NDJSONBuffer", () => {
@@ -50,8 +52,8 @@ describe("NDJSONBuffer", () => {
     const made = () => new NDJSONBuffer(() => {}, 8);
     const buffer = made();
     buffer.push(Buffer.from("aaaaaaaa"));
-    expect(() => buffer.push(Buffer.from("b"))).toThrow("8 bytes");
-    expect(() => made().push(Buffer.from("xx\n"))).toThrow("invalid JSON");
-    expect(() => made().push(Buffer.from("[1]\n"))).toThrow("JSON object");
+    expect(() => buffer.push(Buffer.from("b"))).toThrow("过长");
+    expect(() => made().push(Buffer.from("xx\n"))).toThrow("不是有效数据");
+    expect(() => made().push(Buffer.from("[1]\n"))).toThrow("格式不对");
   });
 });

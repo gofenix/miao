@@ -1,6 +1,6 @@
 import { Attachments } from "./attachments";
 import { memo } from "preact/compat";
-import { elapsedText, liveStatus, toolSummary } from "./toolSummary";
+import { elapsedText, liveStatus, toolLabel, toolSummary } from "./toolSummary";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { agentStatus, waitingForResponse } from "../core/types";
@@ -8,7 +8,7 @@ import type { FileChange, FileUndo, LiveChatSegment, Message, ToolStep } from ".
 import { AGENT_LABELS } from "../runtime/runtimeSelection";
 import { AgentIcon } from "./agentIcon";
 import { Icon, type UIActions } from "./shared";
-import { revealQuoteSource, splitSent } from "./quoteDraft";
+import { splitSent } from "./quoteDraft";
 import { verifiedEdit } from "../core/vaultUndo";
 import { editLocations } from "../core/editLocations";
 
@@ -46,8 +46,15 @@ export function changeFileLabels(paths: string[]): string[] {
   return labels;
 }
 
+function splitLiveFence(text: string): { head: string; tail?: string } {
+  const marks = [...text.matchAll(/```/g)];
+  if (marks.length % 2 === 0) return { head: text };
+  const start = marks.at(-1)!.index!;
+  return { head: text.slice(0, start), tail: text.slice(start) };
+}
+
 // Preview-only Markdown: use text nodes, never interpret raw HTML or URL schemes.
-function PreviewMarkdown({ text, source, open }: { text: string; source: string; open?: UIActions["openLink"] }) {
+export function PreviewMarkdown({ text, source, open }: { text: string; source: string; open?: UIActions["openLink"] }) {
   const inline = (value: string): ComponentChildren[] => value.split(/(\[\[[^\]\n]+\]\]|\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60)/g).map((part, i) => {
     if (part.startsWith("[[") && part.endsWith("]]")) {
       const [link = "", alias] = part.slice(2, -2).split("|", 2);
@@ -68,15 +75,17 @@ function PreviewMarkdown({ text, source, open }: { text: string; source: string;
     });
   })}</div>;
 }
-// Reconcile completed paragraphs independently. Leave large or fenced tails literal
-// until Obsidian can render the complete Markdown once.
 const LiveParagraph = memo(PreviewMarkdown);
 const LiveText = memo(function LiveText({ text, source, actions }: { text: string; source: string; actions: UIActions }) {
-  if (text.length > 16384 || text.includes("```")) return <div class="miao-prose">{text}</div>;
-  return <>{text.split(/\n\n+/).map((part, i) => part &&
-    <LiveParagraph key={i} text={part} source={source} open={actions.openLink} />)}</>;
+  if (text.length > 16384) return <div class="miao-prose">{text}</div>;
+  const { head, tail } = splitLiveFence(text);
+  return <>
+    {head.split(/\n\n+/).map((part, i) => part &&
+      <LiveParagraph key={i} text={part} source={source} open={actions.openLink} />)}
+    {tail && <pre class="miao-prose">{tail.replace(/^```[^\n]*\n?/, "")}</pre>}
+  </>;
 });
-const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source, live = false }: { text: string; actions: UIActions; source: string; live?: boolean }) {
+export const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source, live = false }: { text: string; actions: UIActions; source: string; live?: boolean }) {
   const [preview, setPreview] = useState(live);
   const ref = useRef<HTMLDivElement>(null);
   const markdown = actions.markdown;
@@ -88,18 +97,12 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source, live 
     const dispose = markdown(text, segment, source, () => setPreview(false));
     return () => { dispose(); segment.remove(); };
   }, [markdown, text, source, live]);
-  // Keep the live layout until the asynchronous Obsidian renderer is ready.
   return <>
     {(live || (preview && markdown)) && <LiveText text={text} source={source} actions={actions} />}
     {!live && (markdown ? <div hidden={preview} class="miao-markdown markdown-rendered" ref={ref} />
       : <PreviewMarkdown text={text} source={source} open={actions.openLink} />)}
   </>;
 });
-function shortDuration(ms: number) {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds >= 3600) return Math.floor(seconds / 3600) + "h" + Math.floor((seconds % 3600) / 60) + "m";
-  return seconds < 60 ? seconds + "秒" : Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
-}
 export function Elapsed({ at, compact }: { at?: number; compact?: boolean }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -109,9 +112,10 @@ export function Elapsed({ at, compact }: { at?: number; compact?: boolean }) {
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [at]);
-  return <span class="miao-elapsed">{(compact ? shortDuration : elapsedText)(now - (at ?? now))}</span>;
+  return <span class="miao-elapsed">{elapsedText(now - (at ?? now))}</span>;
 }
 export function commentWhen(at: number, now = Date.now()): string {
+  if (!Number.isFinite(at)) return "";
   const delta = Math.max(0, now - at);
   if (delta < 60_000) return "刚刚";
   if (delta < 3_600_000) return Math.floor(delta / 60_000) + " 分钟前";
@@ -120,9 +124,19 @@ export function commentWhen(at: number, now = Date.now()): string {
   return (date.getMonth() + 1) + "月" + date.getDate() + "日";
 }
 
+export function dayLabel(at: number, now = Date.now()): string {
+  const date = new Date(at), today = new Date(now);
+  const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const delta = start(today) - start(date);
+  if (delta === 0) return "今天";
+  if (delta === 86_400_000) return "昨天";
+  return (date.getMonth() + 1) + "月" + date.getDate() + "日";
+}
+
 const MessageTime = memo(function MessageTime({ at }: { at: number }) {
+  if (!Number.isFinite(at)) return null;
   const date = new Date(at);
-  return <time class="miao-comment-when" title={date.toLocaleString()}>
+  return <time class="miao-comment-when" aria-label={date.toLocaleString()}>
     {String(date.getHours()).padStart(2, "0")}:{String(date.getMinutes()).padStart(2, "0")}
   </time>;
 });
@@ -133,7 +147,7 @@ export function CopyMessage({ text, actions }: { text: string; actions: UIAction
   useEffect(() => () => clearTimeout(timer.current), []);
   if (!text) return null;
   const label = copied ? "已复制" : "复制原文";
-  return <button type="button" class="miao-icon-button miao-copy-message" title={label} aria-label={label}
+  return <button type="button" class="miao-icon-button miao-copy-message" aria-label={label}
     onClick={async event => {
       try {
         const win = event.currentTarget.ownerDocument.defaultView!;
@@ -150,12 +164,12 @@ function ToolRow({ step, finished }: { step: ToolStep; finished: boolean }) {
   const status = step.failed ? "失败" : pending ? finished ? "未完成" : "运行中" : "已完成";
   return <details class="miao-tool-step" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
-      <span class={"miao-step-status" + (step.failed ? " is-failed" : "")} title={status}>
+      <span class={"miao-step-status" + (step.failed ? " is-failed" : "")} aria-label={status}>
         {pending && !finished ? <i class="miao-pulse" /> : <Icon name={step.failed || pending ? "close" : "check"} size={13} />}
       </span>
-      <span class="miao-step-name">{step.name}</span>
+      <span class="miao-step-name">{toolLabel(step.name)}</span>
       <span class="miao-step-input">{step.target || (step.input.length > 180 ? step.input.slice(0, 180) + "…" : step.input)}</span>
-      {step.durationMs != null && <small>{(step.durationMs / 1000).toFixed(1)}s</small>}
+      {step.durationMs != null && <small>{elapsedText(step.durationMs)}</small>}
       <Icon name="chevron" size={12} />
     </summary>
     {open && <div class="miao-step-detail">
@@ -169,7 +183,7 @@ const TraceGroup = memo(function TraceGroup({ segment, finished }: { segment: Ex
   const info = toolSummary(segment.steps, finished);
   const label = info.label;
   return <details class="miao-trace-summary" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary title={label} class={info.failed ? "is-failed" : ""}>
+    <summary aria-label={label} class={info.failed ? "is-failed" : ""}>
       {info.running ? <i class="miao-pulse" /> : <Icon name={info.icon} size={15} />}
       <span>{label}</span>
       <Icon name="chevron" size={12} />
@@ -179,27 +193,17 @@ const TraceGroup = memo(function TraceGroup({ segment, finished }: { segment: Ex
     </div>}
   </details>;
 });
-function UserText({ text, actions }: { text: string; actions: UIActions }) {
-  const jump = (el: HTMLElement, excerpt: string) => {
-    if (!el.ownerDocument.getSelection()?.isCollapsed) return;
-    if (!revealQuoteSource(el.ownerDocument, undefined, excerpt, el))
-      actions.report(new Error("无法唯一确定原文，已保留引用内容。"));
-  };
+function UserText({ text }: { text: string; actions: UIActions }) {
   const blocks = splitSent(text);
   if (!blocks.some(block => block.type === "quote")) return <div class="miao-prose">{text}</div>;
   return <div class="miao-prose">
-    {blocks.map((block, i) => block.type === "quote"
-      ? <blockquote class="miao-sent-quote" key={i} tabIndex={0} role="button" title="定位原文"
-          onClick={e => jump(e.currentTarget, block.text)}
-          onKeyDown={e => {
-            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); jump(e.currentTarget, block.text); }
-          }}>{block.text}</blockquote>
-      : block.text)}
+    {blocks.map((block, i) => {
+      if (block.type !== "quote") return block.text;
+      // Hand-typed Markdown quotes are ordinary prose. Only sourced chips jump.
+      return <blockquote class="miao-sent-quote is-typed" key={i}>{block.text}</blockquote>;
+    })}
   </div>;
 }
-// Manual disclosure changes the transcript height. Let layout settle before resuming auto-follow.
-// A scroll event from our own write can arrive after Markdown grew but before
-// ResizeObserver runs. Only a change of position should cancel following.
 export function followBottom(el: HTMLElement, follow: { current: boolean }) {
   if (!follow.current) return;
   const bottom = el.scrollHeight - el.clientHeight;
@@ -225,31 +229,60 @@ export function preserveReadingPosition(event: MouseEvent, nearBottom: { current
   });
 }
 
-export function processLength(segments: LiveChatSegment[]): number {
-  // The final response is the prose after the last activity, never an earlier progress update.
+export function lastActivity(segments: LiveChatSegment[]): number {
   for (let i = segments.length - 1; i >= 0; i--) {
+    if (segments[i]?.type !== "text") return i;
+  }
+  return -1;
+}
+
+export function processLength(segments: LiveChatSegment[]): number {
+  const last = lastActivity(segments);
+  if (last < 0) return 0;
+  if (segments.slice(last + 1).some(segment => segment.type === "text" && segment.text)) return last + 1;
+  let textAt = -1;
+  for (let i = last - 1; i >= 0; i--) {
+    const segment = segments[i];
+    if (segment?.type === "text" && segment.text) { textAt = i; break; }
+  }
+  if (textAt < 0) return last + 1;
+  for (let i = textAt; i >= 0; i--) {
     if (segments[i]?.type !== "text") return i + 1;
   }
   return 0;
 }
 
-export const WorkProcess = memo(function WorkProcess({ segments, count, finished, actions, source, children, showLiveText }: {
-  showLiveText?: boolean; segments: LiveChatSegment[]; count: number; finished: boolean; actions: UIActions; source: string; children: ComponentChildren;
+export function workLength(segments: LiveChatSegment[]): number {
+  const last = lastActivity(segments);
+  return last < 0 ? 0 : last + 1;
+}
+
+export const WorkProcess = memo(function WorkProcess({ segments, count, answerFrom, finished, actions, source, children, showLiveText, duration }: {
+  showLiveText?: boolean; segments: LiveChatSegment[]; count: number; answerFrom?: number; finished: boolean; actions: UIActions; source: string; children: ComponentChildren; duration?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const hideFrom = answerFrom ?? count;
   return <div class="miao-work">
     <button type="button" class="miao-work-toggle" aria-expanded={expanded}
-      title={expanded ? "收起工作过程" : "展开工作过程"} onClick={() => setExpanded(!expanded)}>
+      aria-label={(expanded ? "收起思考与步骤" : "展开思考与步骤") + (duration ? " · " + duration : "")}
+      onClick={() => setExpanded(!expanded)}>
       {children}<Icon name="chevron" size={14} />
     </button>
-    {expanded && <div class="miao-work-content">{segments.slice(0, count).map((segment, index) => {
-      if (!finished && showLiveText && segment.type === "text") return null;
-      if (segment.type === "tools") return <TraceGroup key={index} segment={segment} finished={finished} />;
-      if (segment.type === "text") return <div key={index} class="miao-reply-segment">
-        <MarkdownBlock text={segment.text} actions={actions} source={source} />
-      </div>;
-      return <div key={index} class="miao-trace-body miao-tool-track miao-prose">{segment.text}</div>;
-    })}</div>}
+    {expanded && <div class="miao-work-content">
+      {duration && <small class="miao-work-duration">{duration}</small>}
+      {segments.slice(0, count).map((segment, index) => {
+        if (!finished && showLiveText && segment.type === "text") return null;
+        if (segment.type === "text" && index >= hideFrom) return null;
+        if (segment.type === "tools") return <TraceGroup key={index} segment={segment} finished={finished} />;
+        if (segment.type === "text") return <div key={index} class="miao-reply-segment">
+          <MarkdownBlock text={segment.text} actions={actions} source={source} />
+        </div>;
+        return <div key={index} class="miao-thought">
+          <div class="miao-thought-title">思路</div>
+          <PreviewMarkdown text={segment.text} source={source} open={actions.openLink} />
+        </div>;
+      })}
+    </div>}
   </div>;
 });
 
@@ -263,8 +296,9 @@ function ChangeUndo({ reversible, undo, undoDisabled, multi }: {
   const partial = pending.length < reversible.length;
   const label = partial ? `已撤销 ${reversible.length - pending.length}/${reversible.length} · 重试`
     : multi ? `撤销 ${pending.length} 个文件` : "撤销";
+  const reason = undoDisabled ? "正在回复或撤销，稍后再试" : ["撤销对以下笔记的修改", ...pending.map(item => item.path)].join("\n");
   return <button class="miao-text-button miao-change-undo" type="button"
-    title={["仅撤销以下可核验的文件", ...pending.map(item => item.path)].join("\n")}
+    aria-label={reason}
     disabled={undoDisabled || !undo} onClick={undo}>{label}</button>;
 }
 
@@ -277,14 +311,14 @@ function ChangeFileButton({ file, label, edit, openFile }: {
   const next = (index + 1) % (count || 1);
   return <div class="miao-change-row">
     <button class="miao-change-file" type="button"
-      title={file.oldPath ? file.oldPath + " → " + file.path : file.path}
+      aria-label={file.oldPath ? file.oldPath + " → " + file.path : file.path}
       disabled={file.kind === "delete" || (edit?.before === null && !!edit.reverted) || !openFile}
       onClick={() => openFile?.(file.path)}>
       <Icon name="file" size={13} /><span>{label}</span>
       {(edit?.reverted || file.kind !== "modify") && <small>{edit?.reverted ? "已撤销" : CHANGE_KIND[file.kind]}</small>}
     </button>
     {edit && count > 0 && <button type="button" class="miao-text-button miao-change-jump"
-      title={`${file.path} · 查看第 ${next + 1}/${count} 处修改`}
+      aria-label={`${file.path} · 查看第 ${next + 1}/${count} 处修改`}
       onClick={() => { setIndex(next); openFile?.(file.path, edit, next); }}>
       {index < 0 ? `查看 ${count} 处` : `${index + 1}/${count} 处`}
     </button>}
@@ -294,11 +328,9 @@ function ChangeFileButton({ file, label, edit, openFile }: {
 const ChangeList = memo(function ChangeList({ changes, reversible, openFile, undo, undoDisabled }: {
   changes: FileChange[]; reversible: FileUndo[]; openFile?: OpenFile; undo?: () => void; undoDisabled?: boolean;
 }) {
-  // Per-message expand state: survives streaming / parent redraws without remounting this node.
   const [open, setOpen] = useState(false);
   const multi = changes.length > 1;
   const showFiles = !multi || open;
-  // Skip label work and file row DOM while a multi-file list stays collapsed.
   const labels = showFiles ? changeFileLabels(changes.map(file => file.path)) : undefined;
   const edits = showFiles && reversible.length ? new Map(reversible.map(item => [item.path, item])) : undefined;
   if (!multi) {
@@ -313,7 +345,7 @@ const ChangeList = memo(function ChangeList({ changes, reversible, openFile, und
   return <div class="miao-change-list">
     <div class="miao-change-head">
       <button type="button" class="miao-change-toggle" aria-expanded={open}
-        title={open ? "收起文件列表" : "展开文件列表"} onClick={() => setOpen(value => !value)}>
+        aria-label={open ? "收起文件列表" : "展开文件列表"} onClick={() => setOpen(value => !value)}>
         <Icon name="chevron" size={12} /><span>{changes.length} 个文件有改动</span>
       </button>
       <ChangeUndo multi reversible={reversible} undo={undo} undoDisabled={undoDisabled} />
@@ -326,17 +358,23 @@ const ChangeList = memo(function ChangeList({ changes, reversible, openFile, und
 export function answerText(message: Message): string {
   const segments = message.segments;
   if (message.role !== "assistant" || !segments?.length) return message.text;
-  return segments.slice(processLength(segments)).map(s => s.type === "text" ? s.text : "").join("");
+  const start = processLength(segments);
+  const end = workLength(segments);
+  const last = lastActivity(segments);
+  const visible = last >= 0 && !segments.slice(last + 1).some(segment => segment.type === "text" && segment.text)
+    ? segments.slice(start, last)
+    : segments.slice(start);
+  const text = visible.map(s => s.type === "text" ? s.text : "").join("");
+  return text || message.text;
 }
 
 export function ReplyBody({ chatRow, chatActions, message, source, actions, streaming = false, openFile, undo, undoDisabled, header, tools }: {
-  chatRow?: boolean; chatActions?: { quote: (text: string) => void; retry: () => void };
+  chatRow?: boolean; chatActions?: { quote: (text: string) => void; retry: () => void; resend?: () => void };
   header?: boolean; tools?: ComponentChildren;
   message: Message; source: string; actions: UIActions; streaming?: boolean; openFile?: OpenFile; undo?: () => void; undoDisabled?: boolean;
 }) {
   const segments = message.segments ?? [];
   const reversible = message.fileUndo?.filter(verifiedEdit) ?? [];
-  // A missing status also occurs on legacy transcripts. Only the active tail is mutable.
   const live = streaming && message.role === "assistant" && !message.status;
   const body = (text: string) => {
     if (message.role === "user") return <UserText text={text} actions={actions} />;
@@ -344,35 +382,43 @@ export function ReplyBody({ chatRow, chatActions, message, source, actions, stre
     return <MarkdownBlock live={live} text={text} source={message.sourcePath ?? source} actions={actions} />;
   };
   const count = message.role === "assistant" ? processLength(segments) : 0;
+  const work = message.role === "assistant" ? workLength(segments) : 0;
+  const last = lastActivity(segments);
+  const trailing = !live && last >= 0 && !segments.slice(last + 1).some(segment => segment.type === "text");
   const answer = !chatRow ? message.text : live ? "" : answerText(message);
   const progress = live ? liveStatus(segments, message.text, message[agentStatus], message[waitingForResponse], message.retrying) : "";
   const calls = chatRow && !live ? segments.reduce((n, segment) => n + (segment.type === "tools" ? segment.steps.length : 0), 0) : 0;
-  const status = live ? <>{progress && <span class="miao-progress-name" title={progress}>{progress}</span>}<Elapsed at={message.at} compact={header} /></> :
-    message.status === "stopped" ? "已停止" : message.status === "error" ? "运行失败" :
-    message.durationMs != null ? (header && message.durationMs >= 3600000 ? shortDuration(message.durationMs)
-      : "用时 " + (header ? shortDuration : elapsedText)(message.durationMs)) : count ? "工作过程" : null;
-  const activity = count ? <WorkProcess showLiveText={chatRow} segments={segments} count={count} actions={actions} source={message.sourcePath ?? source}
-      finished={!live}>{status}{calls > 0 && <span class="miao-progress-name"> · {calls} 次工具调用</span>}</WorkProcess> :
-      message.role === "assistant" && status && <div class="miao-run-status" title={!live ? "本次未记录可展开的工作过程" : undefined}>{status}</div>;
+  const duration = message.durationMs != null ? elapsedText(message.durationMs) : "";
+  const status = live ? <>{progress && <span class="miao-progress-name" aria-label={progress}>{progress}</span>}</> :
+    message.status === "stopped" ? "已停下" : message.status === "error" ? "没能完成" :
+    work ? "思考与步骤" : null;
+  const activity = work ? <WorkProcess showLiveText={chatRow} segments={segments} count={work} answerFrom={count} actions={actions} source={message.sourcePath ?? source}
+      finished={!live} duration={duration && !live ? "用时 " + duration : undefined}>{status}{calls > 0 && <span class="miao-progress-name"> · {calls} 步</span>}</WorkProcess> :
+      message.role === "assistant" && status && <div class="miao-run-status">{status}</div>;
+  const visible = live && chatRow ? segments : trailing ? segments.slice(count, last) : segments.slice(count);
   return <>
     {header ? <div class="miao-message-label" data-status={live ? "running" : message.status}>
       <strong>{message.role === "user" ? "你" : <><AgentIcon agent={message.agent ?? "pi"} size={16} />{AGENT_LABELS[message.agent ?? "pi"]}</>}</strong>
       <MessageTime at={message.at} />
-      {message.editedAt != null && <time class="miao-comment-edited" title={new Date(message.editedAt).toLocaleString()}>已编辑</time>}
+      {message.background && <span class="miao-follow-badge">主动跟进</span>}
+      {message.editedAt != null && <time class="miao-comment-edited" aria-label={new Date(message.editedAt).toLocaleString()}>已编辑</time>}
       {activity}
       <span class="miao-message-actions">{!chatActions && <CopyMessage text={answer} actions={actions} />}{tools}</span>
     </div> : activity}
-    {segments.length ? segments.slice(live && chatRow ? 0 : count).map((segment, index) => segment.type === "text" &&
+    {segments.length ? visible.map((segment, index) => segment.type === "text" &&
       <div class="miao-reply-segment" key={index + (live && chatRow ? 0 : count)}>{body(segment.text)}</div>
     ) : message.text ? body(message.text) : null}
     {!!message.attachments?.length && <Attachments files={message.attachments} preview={actions.preview} />}
+    {(message.error || message.notice) && <div class="miao-error" role="status">{message.error || message.notice}</div>}
+    {message.notice && message.error && <div class="miao-notice" role="status">{message.notice}</div>}
     {chatActions && <div class="miao-answer-tools">
       {answer && <><CopyMessage text={answer} actions={actions} />
-        <button type="button" class="miao-icon-button" title="引用回答" aria-label="引用回答" onClick={() => chatActions.quote(answer)}><Icon name="quote" size={14} /></button></>}
-      {(message.status === "error" || message.status === "stopped") &&
-        <button type="button" class="miao-text-button" onClick={chatActions.retry}>重新编辑问题</button>}
+        <button type="button" class="miao-icon-button" aria-label="引用回答" onClick={() => chatActions.quote(answer)}><Icon name="quote" size={14} /></button></>}
+      {(message.status === "error" || message.status === "stopped") && <>
+        {chatActions.resend && <button type="button" class="miao-text-button" aria-label="重试" onClick={chatActions.resend}>重试</button>}
+        <button type="button" class="miao-text-button" aria-label="编辑后重发" onClick={chatActions.retry}>编辑后重发</button>
+      </>}
     </div>}
-    {message.error && <div class="miao-error" role="status">{message.error}</div>}
     {!!message.changes?.length && <ChangeList changes={message.changes} reversible={reversible}
       openFile={openFile} undo={undo} undoDisabled={undoDisabled} />}
   </>;

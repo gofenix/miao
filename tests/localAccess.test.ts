@@ -1,39 +1,44 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { localAccess } from "../src/runtime/localAccess";
-import { AGENT_ORDER } from "../src/runtime/runtimeSelection";
 import { normalizeSettings } from "../src/settingsModel";
 
 let home: string;
 beforeEach(async () => { home = await mkdtemp(path.join(tmpdir(), "miao-access-")); });
 afterEach(() => rm(home, { recursive: true, force: true }));
 
-it("defaults all engines on and saves independent opt-outs outside synced vault settings", async () => {
+it("defaults the vault grant on and writes an explicit boolean outside synced settings", async () => {
   const access = localAccess("a", home);
-  const all = { pi: true, claude: true, codex: true, agy: true, opencode: true };
-  expect(await access.read()).toEqual(all);
-  await Promise.all([access.set("pi", false), access.set("codex", false)]);
-  expect(await localAccess("a", home).read()).toEqual({ ...all, pi: false, codex: false });
-  expect(await localAccess("b", home).read()).toEqual(all);
-  expect(await localAccess("a", path.join(home, "other")).read()).toEqual(all);
-  expect(normalizeSettings({ fullAccess: all })).not.toHaveProperty("fullAccess");
-  await Promise.all(AGENT_ORDER.map(agent => access.set(agent, false)));
-  expect(Object.values(await access.read())).toEqual(AGENT_ORDER.map(() => false));
-  expect((await access.set("pi", true)).codex).toBe(false);
+  expect(await access.read()).toEqual({ fullAccess: true });
+  await access.set(false);
+  expect(await localAccess("a", home).read()).toEqual({ fullAccess: false });
+  const dir = path.join(home, ".config/miao/permissions");
+  const [name] = await readdir(dir);
+  expect(JSON.parse(await readFile(path.join(dir, name!), "utf8"))).toEqual({ fullAccess: false });
+  expect(await localAccess("b", home).read()).toEqual({ fullAccess: true });
+  expect(await localAccess("a", path.join(home, "other")).read()).toEqual({ fullAccess: true });
+  expect(normalizeSettings({ fullAccess: false })).not.toHaveProperty("fullAccess");
+  expect(await access.set(true)).toEqual({ fullAccess: true });
 });
 
-it("respects legacy booleans and fails closed on unreadable settings", async () => {
+it("reads legacy booleans and per-agent objects, then writes the vault-level grant", async () => {
   const access = localAccess("a", home);
-  await access.set("agy", false);
+  await access.set(true);
   const dir = path.join(home, ".config/miao/permissions");
   const [name] = await readdir(dir);
   const file = path.join(dir, name!);
   for (const value of [true, false]) {
     await writeFile(file, JSON.stringify({ fullAccess: value }));
-    expect(Object.values(await access.read())).toEqual(AGENT_ORDER.map(() => value));
+    expect(await access.read()).toEqual({ fullAccess: value });
   }
+  await writeFile(file, JSON.stringify({ fullAccess: { pi: true, claude: true, codex: true, agy: true, opencode: true } }));
+  expect(await access.read()).toEqual({ fullAccess: true });
+  await writeFile(file, JSON.stringify({ fullAccess: { pi: false, claude: true, codex: true, agy: true, opencode: true } }));
+  expect(await access.read()).toEqual({ fullAccess: false });
+  await access.set(false);
+  expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ fullAccess: false });
   await writeFile(file, "{");
-  expect(Object.values(await access.read())).toEqual(AGENT_ORDER.map(() => false));
+  expect(await access.read()).toEqual({ fullAccess: false });
 });

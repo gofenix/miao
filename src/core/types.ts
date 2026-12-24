@@ -41,6 +41,8 @@ export type Message = {
   attachments?: Attachment[]; segments?: LiveChatSegment[]; changes?: FileChange[];
   agent?: AgentKind; sourcePath?: string; durationMs?: number; editRecord?: CommentEditRecord; fileUndo?: FileUndo[];
   status?: "done" | "stopped" | "error"; error?: string;
+  /** Persistent card hint, such as a history restore conflict. */
+  notice?: string;
 };
 export type ChatSession = RuntimeScope & {
   id: string; title: string; updatedAt: number; messages: Message[];
@@ -76,13 +78,30 @@ export function uid(): string { return globalThis.crypto.randomUUID(); }
 export function message(role: Message["role"], text: string, attachments?: Attachment[]): Message {
   return { id: uid(), role, text, at: Date.now(), attachments };
 }
+/** Structured runtime failure flags. Prefer these over parsing English error text. */
+export type RuntimeFailure = Error & { truncated?: true; sessionMissing?: true };
+
+export function runtimeFailure(message: string, flags?: { truncated?: true; sessionMissing?: true }): RuntimeFailure {
+  return Object.assign(new Error(message), flags);
+}
+
+export function isSessionMissing(failure: unknown): boolean {
+  return failure instanceof Error && (failure as RuntimeFailure).sessionMissing === true;
+}
+
+export function isTruncatedResult(failure: unknown): boolean {
+  return failure instanceof Error && (failure as RuntimeFailure).truncated === true;
+}
+
 /** Incomplete / truncated agent output must never auto-merge into the note. */
-export function incompleteAgentResult(status: string | undefined, error?: string): boolean {
+export function incompleteAgentResult(status: string | undefined, error?: string, failure?: unknown): boolean {
   if (status !== "done") return true;
-  const text = (error ?? "").toLowerCase();
-  return text.includes("stopreason") && text.includes("length")
-    || /\bpi turn ended with length\b/i.test(error ?? "")
-    || /\bwith length\b/i.test(error ?? "");
+  if (isTruncatedResult(failure)) return true;
+  const text = error ?? "";
+  return /输出被截断/.test(text)
+    || /stopReason.*length/i.test(text)
+    || /\bpi turn ended with length\b/i.test(text)
+    || /\bwith length\b/i.test(text);
 }
 
 export function errorText(error: unknown): string {
