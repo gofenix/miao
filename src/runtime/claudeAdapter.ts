@@ -108,7 +108,7 @@ export class ClaudeAdapter extends Stdio implements RuntimeConnection {
   async run(request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
     await checkClaudeModel(request);
     const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--include-partial-messages", "--permission-mode", "bypassPermissions"];
+      "--include-partial-messages", "--permission-mode", request.fullAccess === false ? "dontAsk" : "bypassPermissions"];
     if (request.scratch) args.push("--no-session-persistence");
     else if (request.sessionId) args.push("--resume", request.sessionId);
     if (request.model) args.push("--model", request.model);

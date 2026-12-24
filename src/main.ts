@@ -3,7 +3,8 @@ import { Companion, type Finding, type Signal } from "./core/companion";
 import { followUp, noteSnapshot } from "./runtime/followUp";
 import { MIAO_ICON, ribbonCat } from "./ui/miao";
 import path from "node:path";
-import { localAccess } from "./runtime/localAccess";
+import { bundledHelpers } from "./runtime/bundledHelpers";
+import { localAccess, type AccessByAgent } from "./runtime/localAccess";
 import { realpath } from "node:fs/promises";
 import {
   addIcon, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Notice, Plugin, TFile, TFolder, Vault, normalizePath, setIcon, type Editor, type TAbstractFile
@@ -76,7 +77,7 @@ export default class MiaoObsidian extends Plugin {
   private readonly codex = new RuntimeDiscovery({ command: "codex" });
   private readonly agy = new RuntimeDiscovery({ command: "agy" });
   private readonly opencode = new RuntimeDiscovery({ command: "opencode" });
-  private fullAccess = false;
+  private fullAccess!: AccessByAgent;
   private readonly acp = new AcpRouter(confirmOnce("agy"), confirmOnce("opencode"));
   private readonly codexAdapter = new CodexAdapter();
   private readonly piCatalog = new CliRuntimeCatalog("pi");
@@ -125,9 +126,8 @@ export default class MiaoObsidian extends Plugin {
   private authorship!: Authorship;
   private authorEditors!: ReturnType<typeof createAuthorExtension>;
   private readonly authorReaders = new Map<MarkdownView, { path: string; preview: HTMLElement; detach: () => void }>();
-  private historyTool = "";
+  private helpers!: ReturnType<typeof bundledHelpers>;
   private historyRoot = "";
-  private piHistoryExtension = "";
   private chat!: VaultChat;
   private comments!: Comments;
   private readonly presence = new PresenceBoard();
@@ -193,9 +193,16 @@ export default class MiaoObsidian extends Plugin {
   override async onload(): Promise<void> {
     const adapter = this.app.vault.adapter;
     if (!(adapter instanceof FileSystemAdapter)) throw new Error("Miao 仅支持桌面端笔记库。");
+    const plugins = normalizePath(this.app.vault.configDir + "/plugins");
+    if (this.manifest.id === "miao" && await adapter.exists(plugins + "/miao-obsidian/manifest.json")) {
+      const message = "检测到旧版 Miao。请先停用旧版，按升级指南迁移 miao-obsidian 目录后再启用新版。";
+      new Notice(message, 12000);
+      throw new Error(message);
+    }
+    this.helpers = bundledHelpers();
     this.adapter = adapter;
     const access = localAccess(adapter.getBasePath());
-    this.fullAccess = await access.enabled();
+    this.fullAccess = await access.read();
     const stored = await this.loadData();
     this.hadSettingsFile = stored != null;
     this.preferences = normalizeSettings(stored);
@@ -234,11 +241,9 @@ export default class MiaoObsidian extends Plugin {
       () => this.chatRuntime.value
     );
     this.commentRuntime = this.runtimeSelection.fork(this.commentDefaultChoice());
-    this.storage = new PluginStorage(adapter, normalizePath(this.app.vault.configDir + "/plugins/" + this.manifest.id));
+    this.storage = new PluginStorage(adapter, plugins + "/" + this.manifest.id);
     await this.storage.init();
-    this.historyTool = this.adapter.getFullPath(this.storage.path("miao-history.cjs"));
     this.historyRoot = this.adapter.getFullPath(this.storage.path(""));
-    this.piHistoryExtension = this.adapter.getFullPath(this.storage.path("miao-history-pi.js"));
     this.history = vaultHistory(this.storage);
     this.authorship = new Authorship(this.history, this.storage, this.report);
     // Obsidian local storage is device- and vault-specific. Never import automatic
@@ -304,7 +309,7 @@ export default class MiaoObsidian extends Plugin {
     const runDoc = docAgentRunner(
       (cwd, request, observer) => this.execute(cwd, request, observer),
       path => this.attachmentPath(path),
-      { historyTool: this.historyTool, historyRoot: this.historyRoot, piExtension: this.piHistoryExtension }
+      { historyTool: this.helpers.historyTool, historyRoot: this.historyRoot, piExtension: this.helpers.piExtension }
     );
     this.comments = new Comments(new CommentStore(this.storage), noteAccess, runDoc,
     this.actions.remove, this.report, key => this.dropCommentDraft(key), key => {
@@ -428,10 +433,9 @@ export default class MiaoObsidian extends Plugin {
       inline: this.inline, ui: this.actions, path: editorPath, report: this.report, runtime: this.runtimeSelection
     }));
     this.addSettingTab(new MiaoSettingsTab(this.app, this, {
-      fullAccess: () => this.fullAccess,
-      setFullAccess: async enabled => {
-        await access.set(enabled);
-        this.fullAccess = enabled;
+      fullAccess: agent => this.fullAccess[agent],
+      setFullAccess: async (agent, enabled) => {
+        this.fullAccess = await access.set(agent, enabled);
       },
       preferences: this.preferences,
       runtime: this.runtimeSelection,
@@ -576,7 +580,7 @@ export default class MiaoObsidian extends Plugin {
     this.codex.dispose();
     this.claude.dispose();
     if (this.float) { unmount(this.float); this.float.remove(); }
-    for (const type of [CHAT_VIEW, COMMENT_VIEW]) this.app.workspace.detachLeavesOfType(type);
+    if (this.storage) for (const type of [CHAT_VIEW, COMMENT_VIEW]) this.app.workspace.detachLeavesOfType(type);
     for (const draft of this.chatDrafts.values()) draft.dispose(this.actions);
     for (const key of this.commentDrafts.keys()) this.dropCommentDraft(key);
   }
@@ -774,7 +778,6 @@ export default class MiaoObsidian extends Plugin {
   }
   private async bindNoteHistory(note: NoteContext | undefined, gate: NoteGate) {
     if (!note) return;
-    if (!this.historyTool) throw new Error("无法准备笔记工具，请检查插件安装。");
     const current = await readChatNote(note, gate, path => this.app.vault.read(this.markdownFile(path)),
       path => this.findMarkdownView(path));
     const liveBody = this.adapter.getFullPath(current.path);
@@ -782,15 +785,16 @@ export default class MiaoObsidian extends Plugin {
       note: current.path,
       anchor: current.anchor,
       files: { body: liveBody },
-      tools: { history: this.historyTool },
+      tools: { history: this.helpers.historyTool },
       historyRoot: this.historyRoot
     };
     // Controlled staging body — tools never write the live vault path directly.
-    return prepareHistoryBinding(location, this.piHistoryExtension, undefined, { liveBody, snapshot: current.snapshot });
+    return prepareHistoryBinding(location, this.helpers.piExtension, undefined, { liveBody, snapshot: current.snapshot });
   }
   private async execute(cwd: string, input: TurnRequest, observer: RuntimeObserver): Promise<void> {
     const { history, followSource, ...request } = input;
     request.signal.throwIfAborted();
+    await this.helpers.ensure();
     const path = request.mcpConfigFile && request.env?.MIAO_NOTE;
     const file = path ? this.app.vault.getAbstractFileByPath(path) : undefined;
     const readLatest = path && file instanceof TFile ? async () => {
@@ -820,7 +824,7 @@ export default class MiaoObsidian extends Plugin {
       }
       return result;
     } : undefined;
-    const binding = await bindConversation(request, history ?? [], this.historyTool, this.piHistoryExtension, readLatest, act).catch(this.report);
+    const binding = await bindConversation(request, history ?? [], this.helpers.historyTool, this.helpers.piExtension, readLatest, act).catch(this.report);
     try {
       if (binding) {
         request.mcpConfigFile = binding.mcpConfigFile;
@@ -844,7 +848,7 @@ export default class MiaoObsidian extends Plugin {
     if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const images = request.images.map(image => image.startsWith("attachments/") ? this.attachmentPath(image) : image);
     await this.acp.run(runtime.adapter, {
-      ...request, ...found, fullAccess: this.fullAccess, cwd, images, model: selection.model, thinking: selection.thinking,
+      ...request, ...found, fullAccess: this.fullAccess[selection.agent] === true, cwd, images, model: selection.model, thinking: selection.thinking,
       sessionDir: this.adapter.getFullPath(this.storage.path("pi-sessions")),
       mcpConfigFile: request.mcpConfigFile, piExtension: request.piExtension,
       // found.env first so expanded CLI PATH wins; binding only adds MIAO_* keys.

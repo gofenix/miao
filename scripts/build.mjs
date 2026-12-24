@@ -1,7 +1,27 @@
 import { build } from "esbuild";
-import { cp, mkdir } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile } from "node:fs/promises";
 const preview = process.argv.includes("--preview");
+// The store distributes only main.js, manifest.json and styles.css.
+const define = {};
+if (!preview) {
+  await build({
+    entryPoints: ["src/cli/miao-history.ts"],
+    outfile: "miao-history.cjs",
+    bundle: true,
+    minify: true,
+    platform: "node",
+    format: "cjs",
+    target: "es2022",
+    logLevel: "info"
+  });
+  await chmod("miao-history.cjs", 0o755);
+  define.__MIAO_HELPERS__ = JSON.stringify({
+    history: await readFile("miao-history.cjs", "utf8"),
+    pi: await readFile("miao-history-pi.js", "utf8")
+  });
+}
 const { metafile } = await build({
+  define,
   entryPoints: [preview ? "preview/index.tsx" : "src/main.ts"],
   outfile: preview ? "preview/dist/app.js" : "main.js",
   bundle: true,
@@ -20,26 +40,7 @@ if (preview) {
   await mkdir("preview/dist", { recursive: true });
   await Promise.all([cp("preview/index.html", "preview/dist/index.html"), cp("src/styles.css", "preview/dist/styles.css"), cp("preview/workspace.css", "preview/dist/workspace.css")]);
 } else {
-  await Promise.all([
-    build({
-      entryPoints: ["src/cli/miao-history.ts"],
-      outfile: "miao-history.cjs",
-      bundle: true,
-      minify: true,
-      platform: "node",
-      format: "cjs",
-      target: "es2022",
-      logLevel: "info"
-    }).then(async () => {
-      const { readFile, writeFile, chmod } = await import("node:fs/promises");
-      const body = await readFile("miao-history.cjs", "utf8");
-      // Shebang must be the first bytes for exec; keep valid for `node miao-history.cjs` too.
-      if (!body.startsWith("#!")) await writeFile("miao-history.cjs", "#!/usr/bin/env node\n" + body);
-      await chmod("miao-history.cjs", 0o755);
-    }),
-    cp("src/styles.css", "styles.css")
-  ]);
-  // miao-history-pi.js ships from the repo root next to main.js (no copy).
+  await cp("src/styles.css", "styles.css");
   const imports = Object.values(metafile.outputs).flatMap(out => out.imports);
   const bundled = Object.keys(metafile.inputs).filter(file => /node_modules\/(?:obsidian|@codemirror|@lezer)\//.test(file));
   for (const module of ["obsidian", "@codemirror/state", "@codemirror/view"]) {

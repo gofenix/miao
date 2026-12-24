@@ -26,18 +26,16 @@ Miao 就是这样一个小插件。
 需要 Obsidian 桌面版 1.5.0 或更高版本。Miao 支持 Pi、Claude Code、Codex、Antigravity 和 OpenCode。安装前，先确认其中一个能在终端里正常对话。
 
 > [!IMPORTANT]
-> Miao 调用本机已登录的 AI 工具。它们可以执行命令，也可能读写笔记库以外的文件。原生 Claude Code 和 Codex 会跳过权限确认。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
+> Miao 使用本机已登录的 AI 工具。各引擎默认开启「完全访问权限」，可能执行命令或读写笔记库外的文件。可以在插件设置中展开对应引擎，单独关闭。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
 
 1. [下载 Miao](https://github.com/gofenix/MiaoObsidian/archive/refs/heads/main.zip)，解压后就能找到编译好的插件文件。
-2. 在笔记库的 `.obsidian/plugins/` 里新建 `miao-obsidian` 文件夹，把下面五个文件放进去。
+2. 在笔记库的 `.obsidian/plugins/` 里新建 `miao` 文件夹，把下面三个文件放进去。旧版用户请先[迁移原目录](docs/guide.md#从旧版升级)。
 
    ```text
-   miao-obsidian/
+   miao/
    ├── manifest.json
    ├── main.js
-   ├── styles.css
-   ├── miao-history.cjs
-   └── miao-history-pi.js
+   └── styles.css
    ```
 
 3. 重启 Obsidian，在「设置 → 第三方插件」里启用 Miao。打开「设置 → Miao」，点「检测已启用的 Agent」。

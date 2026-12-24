@@ -16,6 +16,7 @@ it("keeps the settings page lazy, preserves inputs and only inspects enabled age
   const root = document.body.appendChild(document.createElement("div"));
   const draw = () => render(<SettingsPage host={{ ...host }} />, root);
   const host: SettingsAgentsHost = {
+    fullAccess: () => true, setFullAccess: vi.fn(),
     runtime, preferences: prefs, enabledCount: 4,
     availability: { pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "ready", version: "codex-cli 0.179.0", binary: "/test/codex" },
       agy: { status: "disabled" }, opencode: { status: "unknown" } },
@@ -57,6 +58,7 @@ it("selects a settings model with arrows and Enter, and ignores Escape while com
   const root = document.body.appendChild(document.createElement("div"));
   const draw = () => render(<SettingsPage host={{ ...host }} />, root);
   const host: SettingsAgentsHost = {
+    fullAccess: () => true, setFullAccess: vi.fn(),
     runtime, preferences: prefs, enabledCount: 5,
     availability: { pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" },
       agy: { status: "unknown" }, opencode: { status: "unknown" } },
@@ -86,6 +88,41 @@ it("selects a settings model with arrows and Enter, and ignores Escape while com
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
   });
   expect(root.querySelector(".miao-settings-model-panel")).toBeTruthy();
+  act(() => render(null, root));
+  root.remove();
+});
+
+it("places one independent permission switch in each expanded engine and removes the global grant", () => {
+  const prefs = structuredClone(DEFAULT_SETTINGS);
+  const off = new Set<AgentKind>();
+  const root = document.body.appendChild(document.createElement("div"));
+  const draw = () => render(<SettingsPage host={{ ...host }} />, root);
+  const host: SettingsAgentsHost = {
+    runtime: new RuntimeSelection({}, { agent: "pi", model: "", thinking: "" }, vi.fn()),
+    preferences: prefs, enabledCount: 5,
+    fullAccess: agent => !off.has(agent),
+    setFullAccess: (agent, on) => { if (on) off.delete(agent); else off.add(agent); draw(); },
+    availability: { pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" },
+      agy: { status: "unknown" }, opencode: { status: "unknown" } },
+    change: vi.fn(), detect: vi.fn(), setDefault: vi.fn(), setShowAuthors: vi.fn(), setPath: vi.fn(), setEnabled: vi.fn(),
+    setExpanded: (agent, open) => { host.expanded = open ? agent : undefined; draw(); }
+  };
+  act(draw);
+  expect(root.querySelector(".miao-permissions [role=switch]")).toBeNull();
+  const rows = root.querySelectorAll<HTMLButtonElement>(".miao-agent-toggle");
+  for (const [i, agent] of AGENT_ORDER.entries()) {
+    act(() => rows[i]!.click());
+    const toggle = root.querySelector<HTMLElement>(".miao-agent-row-body [role=switch]")!;
+    const hint = root.querySelector(".miao-agent-row-body .setting-item-description")!;
+    const original = hint.textContent;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(hint.textContent).not.toEqual(original);
+    expect(off.has(agent)).toBe(true);
+  }
+  expect(off.size).toBe(5);
+  expect(host.change).not.toHaveBeenCalled();
   act(() => render(null, root));
   root.remove();
 });

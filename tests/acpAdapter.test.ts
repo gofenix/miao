@@ -537,15 +537,3 @@ it("keeps explicit location confirmation outside opted-in vaults", async () => {
   await acp.run(acp.agy, { ...request, env: { ...request.env, MIAO_NOTE: "a.md" } }, observer);
   expect(confirm).toHaveBeenCalledWith("查看「a.md」的位置", expect.stringContaining("不读取正文"));
 });
-
-it("stores access outside the vault and isolates it by vault and device", async () => {
-  const { localAccess } = await import("../src/runtime/localAccess");
-  const access = localAccess("a", cwd);
-  expect(await access.enabled()).toBe(false);
-  await access.set(true);
-  expect(await localAccess("a", cwd).enabled()).toBe(true);
-  expect(await localAccess("b", cwd).enabled()).toBe(false);
-  expect(await localAccess("a", cwd + "/other").enabled()).toBe(false);
-  await access.set(false);
-  expect(await access.enabled()).toBe(false);
-});

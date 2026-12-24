@@ -5,8 +5,14 @@
 ## 安装与检测
 
 1. 至少安装一个 CLI（`pi`、`claude`、`codex`、`agy` 或 `opencode`），在终端完成登录与模型配置。Antigravity 和 OpenCode 分别通过 `agy acp` 和 `opencode acp` 启动，其他引擎的新会话使用原生 CLI，权限范围见[数据与执行边界](#数据与执行边界)。仅在继续旧版 ACP 会话时，插件才从 `PATH` 查找对应适配器（`pi-acp`、`codex-acp`、`claude-agent-acp` 或 `claude-code-acp`）。无法恢复时会报错，不会改用原生 CLI 重发。
-2. 将 `manifest.json`、`main.js`、`styles.css`、`miao-history.cjs` 和 `miao-history-pi.js` 复制到 Vault 的 `.obsidian/plugins/miao-obsidian/`。如果 Vault 使用自定义配置目录，在对应目录下安装。
+2. 将 `manifest.json`、`main.js` 和 `styles.css` 复制到 Vault 的 `.obsidian/plugins/miao/`。如果 Vault 使用自定义配置目录，在对应目录下安装。
 3. 在 Obsidian 的「第三方插件」启用 Miao。设置页的「检测已启用的 Agent」会显示探测到的路径和版本。可以填写绝对路径覆盖自动探测。
+
+### 从旧版升级
+
+1. 等当前任务完成，在「第三方插件」停用旧版 Miao，退出 Obsidian。把 `.obsidian/plugins/miao-obsidian/` 整个目录备份到库外。
+2. 将原目录改名为 `miao`，只覆盖上面的三个发布文件。保留 `data.json`、聊天、评论、附件、历史和会话等所有数据。若已有 `miao` 目录，先将它单独备份并移出插件目录，以免覆盖另一份数据。
+3. 重新打开 Obsidian 并启用新版。核对原来的聊天、设置和笔记历史。旧目录中的两个辅助脚本无需更新，新版不会调用它们。
 
 ## 使用
 
@@ -51,7 +57,13 @@
 ## 数据与执行边界
 
 - Obsidian 插件目录中的 `data.json` 保存设置，`chats/` 和 `comments/` 保存会话与评论，`comments-index.json` 维护笔记路径映射，`attachments/` 保存图片，`pi-sessions/` 保存 Pi 的原生会话。笔记移动或改名不改变评论记录 ID，不与 MiaoDoc 的 `.miaodoc/` 共用存储。
-- Vault Agent 使用所选 CLI 的本机身份。在「权限与数据」开启「完全访问权限」后，Miao 自动允许当前会话的工具请求，包括命令和库外文件操作。设置只对这台设备上的当前库生效，从下一轮开始应用。默认关闭时，Antigravity 或 OpenCode 发起权限请求时，插件仅在引擎提供「仅允许一次」选项且你确认后授权本次操作。其他引擎的旧版 ACP 会话默认取消权限请求。使用原生 CLI 时，Pi 沿用本机工具配置，Claude Code 使用 bypassPermissions，Codex 使用 danger-full-access 和 never。插件不禁用 MCP。各引擎都可能执行命令，访问笔记库之外的文件和已登录服务，本机策略和服务端权限仍然有效。
+- **完全访问权限** 在插件设置中展开对应引擎即可单独切换。各引擎默认开启，设置只对这台设备上的当前库生效，从下一轮开始应用，续聊也一样。旧版关闭开关时未保存记录，升级后请重新确认各引擎的权限。后台自动跟进始终只读。
+- 开启时，Pi 沿用本机工具配置，原生 Claude Code 和 Codex 跳过权限确认，Miao 自动允许当前 ACP 会话的工具授权请求。引擎可执行命令、访问库外文件和已登录服务，仍受本机和服务端策略约束。
+- 关闭时，各引擎的限制不同，仍可能读取库外文件。
+  - **Pi** 仅启用 `read`、`grep`、`find`、`ls`，停用扩展和 MCP，包括 Miao 的历史工具。需要写入文件的任务无法执行。
+  - **Claude Code** 沿用已有授权，自动拒绝需要额外确认的操作。
+  - **Codex** 允许写入工作区和临时目录等沙箱可写位置，不批准额外权限。
+  - **Antigravity 和 OpenCode** 沿用本机权限策略。引擎请求授权时，只有提供「仅允许一次」选项并经你确认才放行。其他引擎的旧版 ACP 会话直接拒绝授权请求。
 - 悬浮对话、评论和行内任务各自按引擎保存原生会话 ID。切回某个引擎时，插件会尝试续接它在当前对话里的原生会话，不扫描 CLI 的私人会话。原生会话明确丢失时暂停队列，不自动重发。再次发送或继续队列时，即使是同一引擎，也会从当前对话有限重建上下文。
 - **跨引擎交接** 切换引擎时，插件从当前对话中选取提问和回复、文件路径及编辑结果，随本轮请求发送，不会额外调用原引擎。各引擎保留自己的原生会话，切回时只补充上次成功接收后其他引擎的轮次。同一引擎换模型不会触发交接。交接资料最多 8,192 个 UTF-8 字节，优先保留最新问答、首次提问和最近编辑，超长条目整条跳过。中止前已收到正文且确认会话 ID 的轮次不重复交接。已标记的个人批注和未附带笔记的本地来源路径不参与交接，实际文件变更仍会列出。
 - **按需查询** 引擎可通过 `miao_conversation_history` 按关键词或分页查询当前对话的历史文字、编辑状态和变更路径。标记为个人批注的消息不进入查询结果，附件也不会随同一讨论的后续请求复制到工作目录。旧版未标记的评论仍可能被查询。查询结果不包含图片、思考过程或原始工具输出。交接资料和查询结果可能保留在引擎会话中。
@@ -73,7 +85,7 @@ rtk npm run smoke:pi
 rtk npm run build:preview
 ```
 
-`npm run build` 生成根目录的 `main.js`、`styles.css`、`miao-history.cjs`（并保留同级的 `miao-history-pi.js`），并校验 Obsidian 和 CodeMirror 依赖未打入正式包。用 `npm run preview` 构建模拟工作区，完成后直接在浏览器打开 `preview/dist/index.html`，无需服务或模型凭证。
+`npm run build` 生成 `main.js` 和 `styles.css`，并校验 Obsidian 和 CodeMirror 依赖未打入正式包。`miao-history.cjs` 仍可用于开发测试。构建时它与 `miao-history-pi.js` 一起嵌入 `main.js`，首次调用 Agent 时释放到本机 `~/.config/miao/helpers/`，按内容版本隔离。用 `npm run preview` 构建模拟工作区，完成后直接在浏览器打开 `preview/dist/index.html`，无需服务或模型凭证。
 
 预览中可以点「模拟 Vault 对话」查看交错时间线、切换文件和撤销本轮笔记改动。点引擎菜单的「模型」可搜索模拟模型或 provider。选中一行并评论，切换到「发送给 Pi」后提交改写请求，可以看到改动直接写进正文。要看两人同时修改的效果，在模拟回复结束前编辑同一行。右上角可切换主题和停靠形态。
 

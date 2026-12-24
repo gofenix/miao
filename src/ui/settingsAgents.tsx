@@ -17,8 +17,8 @@ export type AgentAvailability =
   | { status: "disabled" };
 
 export type SettingsAgentsHost = {
-  fullAccess?: boolean;
-  setFullAccess?: (enabled: boolean) => void;
+  fullAccess: (agent: AgentKind) => boolean;
+  setFullAccess: (agent: AgentKind, enabled: boolean) => void;
   preferences: Settings;
   runtime: RuntimeSelection;
   availability: Record<AgentKind, AgentAvailability>;
@@ -155,6 +155,7 @@ function AgentRow({ agent, host, expanded, toggle }: {
     const catalog = host.runtime.catalog(agent);
     return (def.model ? catalog.models.find(item => item.id === def.model)?.efforts : undefined) ?? catalog.defaultEfforts;
   })();
+  const fullAccess = host.fullAccess(agent);
   const alone = enabled && host.enabledCount <= 1;
   const meta = agentConfigSummary(host.preferences, agent);
   return <div class={"miao-agent-row" + (enabled ? "" : " is-disabled") + (expanded ? " is-open" : "")}>
@@ -192,15 +193,23 @@ function AgentRow({ agent, host, expanded, toggle }: {
           : state.status === "unavailable" ? state.detail
             : "仅检测可执行文件与版本，不会验证登录状态。"}</small>
       </div>
-      <small>{permission(agent, host.fullAccess)}</small>
+      <Row name="完全访问权限" hint={permission(agent, fullAccess)}>
+        <Switch label={AGENT_DISPLAY[agent] + " 完全访问权限"} checked={fullAccess} change={on => host.setFullAccess(agent, on)} />
+      </Row>
     </div>}
   </div>;
 }
 
-function permission(agent: AgentKind, fullAccess = false) {
-  if (agent === "pi") return "Pi 沿用本机配置的工具和权限。";
-  if (!fullAccess && (agent === "agy" || agent === "opencode")) return "工具请求授权时，可允许本次操作。";
-  return "可直接执行命令和修改文件，无需逐次确认。";
+function permission(agent: AgentKind, fullAccess: boolean) {
+  if (fullAccess) return agent === "pi"
+    ? "沿用 Pi 本机配置，可使用命令和文件工具。"
+    : "可直接执行命令和修改库外文件，无需逐次确认。";
+  switch (agent) {
+    case "pi": return "仅启用只读工具，停用 MCP 和扩展，仍可读取库外文件。";
+    case "codex": return "仅允许在工作区和临时目录等沙箱可写位置修改文件，不批准额外权限。";
+    case "claude": return "沿用 Claude Code 已有授权，自动拒绝需要额外确认的请求。";
+    default: return "沿用本机权限设置。工具请求授权时，可允许本次操作。";
+  }
 }
 
 function Switch({ label, checked, disabled, change }: {
@@ -287,10 +296,8 @@ export function SettingsPage({ host }: { host: SettingsAgentsHost }) {
         expanded={host.expanded === agent} toggle={() => host.setExpanded(agent, host.expanded !== agent)} />)}
     </div>
     <details class="miao-permissions"><summary>权限与数据</summary>
-      {host.setFullAccess && <Row name="完全访问权限" hint="仅限此设备上的当前笔记库。从下一次发送起，Miao 将自动允许 Agent 的工具请求，包括执行命令和修改库外文件。">
-        <Switch label="完全访问权限" checked={!!host.fullAccess} change={host.setFullAccess} />
-      </Row>}
-      <p>Pi 沿用本机配置。原生 Claude Code 和 Codex 始终可直接执行命令。关闭完全访问权限后，Antigravity 和 OpenCode 的工具请求需逐次确认。</p>
+      <p>各 Agent 的完全访问权限默认开启。展开对应 Agent 可单独关闭，仅对本机当前笔记库生效，从下一次发送起使用新设置。</p>
+      <p>旧版关闭权限后未保留记录。如曾关闭，请在升级后重新关闭。</p>
       <p>插件将对话、评论、附件和编辑历史保存在当前笔记库的插件目录。评论和 AI 写作使用临时笔记副本，任务结束后清理。</p>
       <p>切换 Agent 时，会向新 Agent 发送部分问答和修改记录。仅保存的个人评论不参与交接。</p>
     </details>

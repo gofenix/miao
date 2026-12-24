@@ -134,6 +134,34 @@ describe("CLI event mapping", () => {
 });
 
 describe("native full access", () => {
+  it.each([undefined, "previous"])("enforces restricted permissions on start and resume (%s)", async sessionId => {
+    const request = { binary: "unused", cwd: process.cwd(), prompt: "test", sessionId, fullAccess: false };
+    const claude = new ClaudeAdapter();
+    const exchange = vi.spyOn(claude, "exchange").mockResolvedValue(undefined);
+    await claude.run(request, recorder());
+    const args = exchange.mock.calls[0]![1];
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+    expect(args).not.toContain("bypassPermissions");
+    if (sessionId) expect(args[args.indexOf("--resume") + 1]).toBe(sessionId);
+
+    const codex = new CodexAdapter(), send = vi.fn();
+    vi.spyOn(codex, "exchange").mockImplementation(async (_, __, ___, handle) => {
+      const channel = { send, done: vi.fn(), started: vi.fn() };
+      handle({ id: 1 }, channel);
+      handle({ id: 2, result: { thread: { id: "t" } } }, channel);
+      handle({ id: 1, method: "item/fileChange/requestApproval" }, channel);
+      handle({ id: 2, method: "item/permissions/requestApproval" }, channel);
+      handle({ id: 3, method: "mcpServer/elicitation/request" }, channel);
+    });
+    await codex.run(request, recorder());
+    expect(send.mock.calls.map(([frame]) => frame)).toMatchObject([
+      { method: "initialized" },
+      { method: sessionId ? "thread/resume" : "thread/start",
+        params: { threadId: sessionId, sandbox: "workspace-write", approvalPolicy: "on-request" } },
+      { method: "turn/start", params: { sandboxPolicy: { type: "workspaceWrite", networkAccess: false }, approvalPolicy: "on-request" } },
+      { id: 1, result: { decision: "decline" } }, { id: 2, result: { permissions: {} } }, { id: 3, result: { action: "decline" } }
+    ]);
+  });
   it.each([{ scratch: true }, { sessionId: "previous", handoff: "prior dialogue" }, {}])("keeps CLI permissions and user input for %j", async options => {
     const request = { binary: "unused", cwd: process.cwd(), prompt: "test", model: "chosen", thinking: "high", ...options };
     const claude = new ClaudeAdapter();
@@ -216,6 +244,8 @@ it("targets the exact Codex turn and waits for steer acknowledgement", async () 
     expect(send).toHaveBeenLastCalledWith({ id: 4, method: "turn/steer", params: {
       threadId: "t", expectedTurnId: "active", input: [{ type: "text", text: "keep", text_elements: [] }]
     } });
+    handle({ id: 4, method: "item/commandExecution/requestApproval" }, channel);
+    expect(send).toHaveBeenLastCalledWith({ id: 4, result: { decision: "decline" } });
     handle({ id: 4, result: { turnId: "active" } }, channel);
     await pending;
   });

@@ -7,14 +7,14 @@ import type { FoundRuntime } from "./runtimeDiscovery";
 import type { RuntimeCatalogSnapshot, RuntimeModel } from "./runtimeSelection";
 import type { RuntimeConnection, RuntimeObserver, RuntimeRequest } from "./types";
 
-async function mcpConfigFromFile(file?: string): Promise<Record<string, unknown> | undefined> {
+async function mcpConfigFromFile(file: string | undefined, fullAccess: boolean): Promise<Record<string, unknown> | undefined> {
   if (!file) return undefined;
   try {
     const doc = JSON.parse(await readFile(file, "utf8")) as { mcpServers?: Record<string, unknown> };
     const server = obj(doc.mcpServers?.["miao-history"]);
     // Only the turn-local follow-up tool. The host checks the original user
     // message and binds the note, conversation and runtime independently.
-    if (Array.isArray(server.args) && server.args.includes("--plugin")) {
+    if (fullAccess && Array.isArray(server.args) && server.args.includes("--plugin")) {
       server.tools = { ...obj(server.tools), miao_follow_up: { approval_mode: "approve" } };
     }
     return doc.mcpServers ? { mcp_servers: doc.mcpServers } : undefined;
@@ -29,7 +29,12 @@ function check(frame: Frame, send: (frame: Frame) => void): boolean {
   if (frame.error) throw new Error(str(obj(frame.error).message) || "Codex 请求失败。");
   if (frame.method && frame.id != null) {
     // Never authorize extra file, network or tool permissions on behalf of the user.
-    send({ id: frame.id, error: { code: -32601, message: "Interactive approval unavailable" } });
+    const { method, id } = frame;
+    if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval")
+      send({ id, result: { decision: "decline" } });
+    else if (method === "item/permissions/requestApproval") send({ id, result: { permissions: {} } });
+    else if (method === "mcpServer/elicitation/request") send({ id, result: { action: "decline" } });
+    else send({ id, error: { code: -32601, message: "Interactive approval unavailable" } });
     return false;
   }
   if (frame.id === 1) send({ method: "initialized" });
@@ -111,10 +116,12 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
     let threadId = "";
     let pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
     const steering = request.steering;
-    const config = await mcpConfigFromFile(request.mcpConfigFile);
+    const fullAccess = request.fullAccess !== false;
+    const approvalPolicy = fullAccess ? "never" : "on-request";
+    const config = await mcpConfigFromFile(request.mcpConfigFile, fullAccess);
     try {
       await this.exchange<void>(request, args, init, (frame, { send, done, started }) => {
-        if (frame.id === 4 && pending) {
+        if (!frame.method && frame.id === 4 && pending) {
           if (frame.error) pending.reject(new Error(str(obj(frame.error).message) || "Codex 未接受补充说明。"));
           else pending.resolve();
           pending = undefined;
@@ -124,7 +131,8 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
         if (frame.id === 1) {
           // No developerInstructions from the plugin — tools arrive via ephemeral mcp_servers config.
           send({ id: 2, method: request.sessionId ? "thread/resume" : "thread/start", params: {
-            threadId: request.sessionId, ephemeral: request.scratch || undefined, cwd: request.cwd, sandbox: "danger-full-access", approvalPolicy: "never",
+            threadId: request.sessionId, ephemeral: request.scratch || undefined, cwd: request.cwd,
+            sandbox: fullAccess ? "danger-full-access" : "workspace-write", approvalPolicy,
             model: request.model || undefined, config
           } });
         } else if (frame.id === 2) {
@@ -135,7 +143,8 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
           // Persist the thread with turn/start before publishing the ID. A stop that
           // happens as soon as the ID appears can then resume; thread/start alone leaves no rollout.
           send({ id: 3, method: "turn/start", params: { threadId, cwd: request.cwd,
-            approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" }, model: request.model || undefined,
+            approvalPolicy, sandboxPolicy: fullAccess ? { type: "dangerFullAccess" } : { type: "workspaceWrite", networkAccess: false },
+            model: request.model || undefined,
             effort: request.thinking || undefined, input: [{ type: "text", text: promptWithHandoff(request), text_elements: [] },
               ...(request.images ?? []).map(path => ({ type: "localImage", path }))] } });
         } else if (frame.id === 3) {

@@ -133,6 +133,19 @@ describe.skipIf(process.platform === "win32")("Pi first response", () => {
   });
 });
 
+it("restricts Pi tools on resumed JSON and RPC turns, including the plugin's explicit extension", async () => {
+  const turn = { ...request, sessionId: "existing", fullAccess: false, piExtension: "/ext.js", steering: {} };
+  const options = ["--session", "existing", "--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls"];
+  expect(piArguments(turn)).toEqual(["-p", "--mode", "json", ...options, "--", "ok"]);
+  const exchange = vi.spyOn(Stdio.prototype, "exchange").mockResolvedValue(undefined);
+  try {
+    await new PiAdapter().run(turn, observer());
+    expect(exchange.mock.calls[0]![1]).toEqual(["--mode", "rpc", ...options]);
+  } finally {
+    exchange.mockRestore();
+  }
+});
+
 it("sends the handoff once in Pi CLI and RPC user inputs only", async () => {
   const turn = { ...request, handoff: "prior dialogue", steering: {} };
   const text = promptWithHandoff(turn);

@@ -15,7 +15,9 @@ function piOptions(request: RuntimeRequest): string[] {
   if (request.model?.trim()) args.push("--model", request.model.trim());
   if (request.thinking?.trim()) args.push("--thinking", request.thinking.trim());
   // Never append plugin system prompts. Optional instructions stay unused by callers.
-  if (request.piExtension) args.push("--extension", request.piExtension);
+  // --tools alone leaves MCP enabled. Explicit extensions survive --no-extensions.
+  if (request.fullAccess === false) args.push("--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls");
+  else if (request.piExtension) args.push("--extension", request.piExtension);
   return args;
 }
 export function piArguments(request: RuntimeRequest): string[] {

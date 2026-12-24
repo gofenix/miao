@@ -218,6 +218,8 @@ it("limits Codex per-tool approval to the follow-up bridge for this turn", async
   expect(send.mock.calls[1]![0].params.config.mcp_servers).toEqual({
     "miao-history":{...server,tools:{miao_follow_up:{approval_mode:"approve"}}},other:{command:"other"}
   });
+  await codex.run({binary:"unused",cwd:root,prompt:"test",mcpConfigFile:file,fullAccess:false},{session:vi.fn(),event:vi.fn()});
+  expect(send.mock.calls[3]![0].params.config.mcp_servers["miao-history"]).toEqual(server);
   expect(await readFile(file,"utf8")).not.toContain("approval_mode");
 });
 
