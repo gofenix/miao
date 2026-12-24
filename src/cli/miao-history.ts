@@ -346,7 +346,9 @@ async function runMcp(flags: Args): Promise<void> {
         if (flags.plugin && name === readTool.name) {
           if (!conversation || !bound) throw new Error("当前对话未绑定笔记。");
           const offset = toolArgs.offset ?? 0;
-          if (Object.keys(toolArgs).some(k => k !== "offset") || typeof offset !== "number" ||
+          // Antigravity can forward its display-only summary alongside the MCP arguments.
+          if (Object.keys(toolArgs).some(k => k !== "offset" && !(k === "toolSummary" && typeof toolArgs[k] === "string")) ||
+              typeof offset !== "number" ||
               !Number.isSafeInteger(offset) || offset < 0) throw new Error("无效的读取范围。");
           text = JSON.stringify({ note: bound.note, ...await readCurrentNote(conversation, offset) });
         } else if (flags.plugin && name === followTool.name) {

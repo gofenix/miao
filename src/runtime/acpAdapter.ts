@@ -67,6 +67,16 @@ function configValues(option?: Frame): Frame[] {
     : [group]);
 }
 
+function noteReadPrompt(call: Frame, note?: string): boolean {
+  const name = "mcp_miao-history_miao_note_read";
+  if (!note || call.name !== name || (call.title && call.title !== "Run " + name && call.title !== name)) return false;
+  if (call.locations != null && (!Array.isArray(call.locations) || call.locations.length)) return false;
+  return [call.rawInput, call.args].every(input => input == null ||
+    (typeof input === "object" && !Array.isArray(input) && Object.entries(input).every(([key, value]) =>
+      (key === "toolSummary" && typeof value === "string") ||
+      (key === "offset" && Number.isSafeInteger(value) && value >= 0))));
+}
+
 type ConfirmTool = (title: string, details: string) => boolean;
 
 export class AcpRouter {
@@ -147,8 +157,12 @@ export class AcpRouter {
           const { title, name, rawInput, args, locations } = obj(params.toolCall);
           const confirm = kind === "opencode" ? this.confirmOpenCode : this.confirmAgy;
           const toolName = str(title) || str(name);
+          const note = request.env?.MIAO_NOTE;
+          const reading = kind === "agy" && noteReadPrompt(obj(params.toolCall), note);
           const allow = active && str(optionId).trim() && (kind !== "opencode" || toolName.trim()) &&
-            confirm?.(toolName || label, JSON.stringify({ name, rawInput, args, locations }, null, 2)) === true;
+            (reading
+              ? confirm?.("读取「" + note + "」", "仅限读取，包含尚未保存的修改。")
+              : confirm?.(toolName || label, JSON.stringify({ name, rawInput, args, locations }, null, 2))) === true;
           if (active && !allow) denied = true;
           const outcome = allow ? { outcome: "selected", optionId } : { outcome: "cancelled" };
           send({ jsonrpc: "2.0", id: frame.id, result: { outcome } });

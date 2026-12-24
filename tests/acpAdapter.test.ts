@@ -481,3 +481,25 @@ it("maps OpenCode cancellation to an abort and denies permission without its own
   await expect(acp.run(acp.opencode, request, observer)).rejects.toHaveProperty("name", "AbortError");
   expect(confirmAgy).not.toHaveBeenCalled();
 });
+
+it("describes the bound Antigravity read without granting it or hiding other targets", async () => {
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const acp = new AcpRouter(confirm);
+  const name = "mcp_miao-history_miao_note_read";
+  const args = { toolSummary: "Read bound Obsidian note" };
+  const toolCall = { title: "Run " + name, name, rawInput: args, args };
+  exchange({ loadSession: true }, (receive, calls) => {
+    receive({ id: 2, result: {} });
+    receive({ ...permission, params: { ...permission.params, toolCall } });
+    expect(calls.at(-1)).toMatchObject(cancelled);
+    receive({ ...permission, id: 202, params: { ...permission.params, toolCall: { ...toolCall, args: { path: "other.md" } } } });
+    expect(calls.at(-1)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "single" } } });
+    receive({ method: "session/update", params: { sessionId: "x",
+      update: { sessionUpdate: "agent_message_chunk", content: { text: "ok" } } } });
+    receive({ id: 3, result: { stopReason: "end_turn" } });
+  }, "1.6.1");
+  await acp.run(acp.agy, { ...request, env: { ...request.env, MIAO_NOTE: "文章/旧车站.md" } }, observer);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(confirm.mock.calls[0]).toEqual(["读取「文章/旧车站.md」", "仅限读取，包含尚未保存的修改。"]);
+  expect(confirm.mock.calls[1]![1]).toContain("other.md");
+});

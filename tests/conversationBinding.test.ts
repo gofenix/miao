@@ -245,10 +245,14 @@ it("reads only the current bound editor on demand, leaving the staged draft inta
   expect((await call({ path: "b.md" })).error).toBeDefined();
   live = "我刚刚写的开头";
   expect(JSON.parse((await call()).result.content[0].text)).toEqual({ note: "a.md", text: live, nextOffset: null });
+  expect(JSON.parse((await call({ toolSummary: "Read bound Obsidian note" })).result.content[0].text))
+    .toEqual({ note: "a.md", text: live, nextOffset: null });
+  expect((await call({ toolSummary: "read", path: "b.md" })).error).toBeDefined();
+  expect((await call({ toolSummary: { path: "b.md" } })).error).toBeDefined();
   live = "更新了";
   expect(JSON.parse((await call({ offset: 1 })).result.content[0].text).text).toBe("新了");
   expect(await readFile(body, "utf8")).toBe("agent draft");
   await binding.dispose();
   expect((await call()).error).toBeDefined();
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(3);
 });
