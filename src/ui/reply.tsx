@@ -1,8 +1,8 @@
 import { memo } from "preact/compat";
-import { elapsedText, toolSummary } from "./toolSummary";
+import { elapsedText, liveStatus, toolSummary } from "./toolSummary";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import { waitingForResponse } from "../core/types";
+import { agentStatus, waitingForResponse } from "../core/types";
 import type { FileChange, FileUndo, LiveChatSegment, Message, ToolStep } from "../core/types";
 import { AGENT_LABELS } from "../runtime/runtimeSelection";
 import { AgentIcon } from "./agentIcon";
@@ -217,7 +217,7 @@ export function trackScroll(el: HTMLElement, follow: { current: boolean }, thres
 
 export function preserveReadingPosition(event: MouseEvent, nearBottom: { current: boolean }, threshold: number) {
   const el = event.currentTarget as HTMLElement;
-  if (!(event.target as Element).closest(".miao-work-toggle, .miao-trace-summary summary, .miao-change-toggle, .miao-edit-diff summary")) return;
+  if (!(event.target as Element).closest(".miao-work-toggle, .miao-trace-summary summary, .miao-change-toggle")) return;
   nearBottom.current = false;
   el.ownerDocument.defaultView?.requestAnimationFrame(() => {
     if (el.isConnected) nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
@@ -344,13 +344,9 @@ export function ReplyBody({ chatRow, chatActions, message, source, actions, stre
   };
   const count = message.role === "assistant" ? processLength(segments) : 0;
   const answer = !chatRow ? message.text : live ? "" : answerText(message);
-  const latest = segments.at(-1);
-  const step = latest?.type === "tools" ? latest.steps.at(-1) : undefined;
-  const progress = step && step.output === undefined && !step.failed
-    ? step.name + (step.target ? " · " + step.target.split("/").pop() : "")
-    : latest?.type === "thinking" ? "思考中" : latest?.type === "text" ? "生成中" : "处理中";
+  const progress = live ? liveStatus(segments, message.text, message[agentStatus], message[waitingForResponse], message.retrying) : "";
   const calls = chatRow && !live ? segments.reduce((n, segment) => n + (segment.type === "tools" ? segment.steps.length : 0), 0) : 0;
-  const status = live ? <><i class="miao-pulse" />{message[waitingForResponse] ? "仍在等待响应" : message.retrying ? "重试中" : segments.length || message.text ? !chatRow ? "处理中" : <span class="miao-progress-name" title={progress}>{progress}</span> : "等待"}<Elapsed at={message.at} compact={header} /></> :
+  const status = live ? <>{progress && <span class="miao-progress-name" title={progress}>{progress}</span>}<Elapsed at={message.at} compact={header} /></> :
     message.status === "stopped" ? "已停止" : message.status === "error" ? "运行失败" :
     message.durationMs != null ? (header && message.durationMs >= 3600000 ? shortDuration(message.durationMs)
       : "用时 " + (header ? shortDuration : elapsedText)(message.durationMs)) : count ? "工作过程" : null;

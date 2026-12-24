@@ -1,5 +1,4 @@
 import type { ComponentChildren } from "preact";
-import { createPortal } from "preact/compat";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { uid, type Attachment } from "../core/types";
 import { AGENT_DISPLAY, AGENT_LABELS, mentionText, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
@@ -27,16 +26,13 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   const picker = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const painted = useRef(-1);
-  const openedComment = useRef<string>();
+  const keepFocus = useRef(false);
   const editPaint = useRef(0);
   const undo = useRef<History[]>([]);
   const redo = useRef<History[]>([]);
   const [menu, setMenu] = useState<{ from: number; query: string }>();
   const [highlighted, setHighlighted] = useState(0);
   const [sending, setSending] = useState(false);
-  const [chip, setChip] = useState<{ id: string; top: number; bottom: number; left: number }>();
-  const card = useRef<HTMLDivElement>(null);
-  const [note, setNote] = useState("");
   const [followOpen, setFollowOpen] = useState(false);
   const follow = useRef<HTMLButtonElement>(null);
   // Never borrow the live draft or mutate the queued attachments while editing.
@@ -107,11 +103,6 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
       draft.focusQuote = false;
       try { el.focus({ preventScroll: true }); setCaret(el, draft.caret); } catch { /* happy-dom selection */ }
     }
-    if (comment && draft.commentChip && !editing && openedComment.current !== draft.commentChip) {
-      openedComment.current = draft.commentChip;
-      openChip(draft.commentChip);
-    }
-    if (!draft.commentChip) openedComment.current = undefined;
   });
   useLayoutEffect(() => {
     if (!autofocus || disabled || !area.current) return;
@@ -158,14 +149,20 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     draft.restore({ ...entry, attachments: draft.attachments });
     painted.current = -1;
   }
+  function holdComposerFocus() {
+    const el = area.current;
+    keepFocus.current = !!el && (el.ownerDocument.activeElement === el || keepFocus.current);
+  }
   async function send(now = false) {
     if (!canSend) return;
+    const el = area.current;
+    keepFocus.current = !!el && (el.ownerDocument.activeElement === el || keepFocus.current);
     const saved = draft.snapshot(), outgoing = draft.messageText();
     if (now && steer && canSteer) {
       setSending(true);
       try { await steer.send(outgoing); undo.current = []; redo.current = []; draft.clear(); setMenu(undefined); painted.current = -1; }
       catch (failure) { actions.report(failure); }
-      finally { setSending(false); }
+      finally { setSending(false); restoreComposerFocus(); }
       return;
     }
     holdHeight.current = preserveHeightOnSubmit;
@@ -177,7 +174,18 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     catch (failure) {
       if (!draft.text && !draft.attachments.length && !draft.chips.length) draft.restore(saved);
       actions.report(failure);
-    } finally { setSending(false); }
+    } finally { setSending(false); restoreComposerFocus(); }
+  }
+  function restoreComposerFocus() {
+    const el = area.current;
+    if (!keepFocus.current || !el) { keepFocus.current = false; return; }
+    const active = el.ownerDocument.activeElement;
+    if (active && active !== el && active !== el.ownerDocument.body && !el.closest(".miao-composer")?.contains(active)) {
+      keepFocus.current = false;
+      return;
+    }
+    try { el.focus({ preventScroll: true }); setCaret(el, draft.caret); } catch { /* happy-dom selection */ }
+    keepFocus.current = false;
   }
   function detect(el: HTMLElement) {
     const start = caretOffset(el);
@@ -204,57 +212,6 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   function add(next: File[]) {
     if (!editing && next.length) void draft.attach(next, actions);
   }
-  function openChip(chipId: string, anchor?: HTMLElement) {
-    const current = (editing ? currentParts().chips : draft.chips).find(item => item.id === chipId);
-    if (!current) return;
-    const node = anchor ?? [...(area.current?.querySelectorAll<HTMLElement>("[data-miao-quote-id]") ?? [])]
-      .find(item => item.dataset.miaoQuoteId === chipId);
-    const rect = node?.getBoundingClientRect();
-    const win = (node ?? area.current)?.ownerDocument.defaultView;
-    setNote(current.comment);
-    setChip({
-      id: chipId,
-      top: rect?.top ?? 40, bottom: rect?.bottom ?? 40,
-      left: Math.max(8, Math.min(rect?.left ?? 8, (win?.innerWidth ?? 400) - 280))
-    });
-  }
-  function closeChip(save: boolean, focus = true) {
-    if (!chip) return;
-    if (save && !editing && activeChip && activeChip.comment !== note.trim()) {
-      remember();
-      draft.setComment(chip.id, note.trim());
-    }
-    setChip(undefined);
-    draft.commentChip = undefined;
-    openedComment.current = undefined;
-    if (focus && area.current) {
-      area.current.focus({ preventScroll: true });
-      setCaret(area.current, draft.caret);
-    }
-  }
-  useLayoutEffect(() => {
-    const el = card.current;
-    if (!el || !chip) return;
-    const doc = el.ownerDocument, win = doc.defaultView!;
-    const fit = () => {
-      const { width, height } = el.getBoundingClientRect();
-      const top = chip.top > height + 12 ? chip.top - height - 6 : chip.bottom + 6;
-      el.style.top = Math.max(8, Math.min(top, win.innerHeight - height - 8)) + "px";
-      el.style.left = Math.max(8, Math.min(chip.left, win.innerWidth - width - 8)) + "px";
-    };
-    fit();
-    el.querySelector("textarea")?.focus({ preventScroll: true });
-    const outside = (e: PointerEvent) => {
-      if (!el.contains(e.target as Node)) closeChip(false, false);
-    };
-    doc.addEventListener("pointerdown", outside, true);
-    win.addEventListener("resize", fit);
-    return () => {
-      doc.removeEventListener("pointerdown", outside, true);
-      win.removeEventListener("resize", fit);
-    };
-  }, [chip]);
-  const activeChip = chip && (editing ? currentParts().chips : draft.chips).find(item => item.id === chip.id);
   const personal = !!comment && !comment.toAgent && !target;
   const followLabel = steer?.runtime.agent === "claude" ? "停止并发送" : "补充";
   useLayoutEffect(() => { if (!canSend) setFollowOpen(false); }, [canSend]);
@@ -273,7 +230,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     <span id={inputLabelId} hidden>{placeholder}</span>
     <div aria-labelledby={inputLabelId} ref={area} className="miao-composer-input" role="textbox" aria-multiline="true"
       aria-placeholder={editing ? "编辑待发送消息" : placeholder} data-placeholder={editing ? "编辑待发送消息" : placeholder}
-      data-empty={empty ? "true" : undefined} contentEditable={!disabled && !sending} aria-controls={matches.length ? menuId : undefined}
+      data-empty={empty ? "true" : undefined} contentEditable={!disabled} aria-busy={sending || undefined} aria-controls={matches.length ? menuId : undefined}
       aria-expanded={comment ? !!matches.length : undefined}
       onInput={() => { holdHeight.current = false; if (!composing.current) sync(); }}
       onCompositionStart={() => { composing.current = true; }}
@@ -289,8 +246,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
           messageId: node.dataset.quoteMessage, threadId: node.dataset.quoteThread, excerpt: node.dataset.quoteExcerpt ?? ""
         } : undefined;
         const found = revealQuoteSource(node.ownerDocument, source, node.dataset.quoteText ?? "", node);
-        if (comment) openChip(node.dataset.miaoQuoteId!, node);
-        else if (!found) actions.report(new Error("找不到对应原文，已保留引用内容。"));
+        if (!found) actions.report(new Error("找不到对应原文，已保留引用内容。"));
       }}
       onPaste={event => {
         const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
@@ -361,6 +317,13 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
           event.preventDefault(); setHighlighted((highlighted + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length); return;
         }
         if (matches.length && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenu(undefined); return; }
+        if (comment && event.key === "Escape") {
+          const live = readEditor(el);
+          if (editing || draft.attachments.length || live.chips.length || live.parts.some(part => part.type === "text" && part.value.trim())) {
+            event.preventDefault(); event.stopPropagation();
+          }
+          return;
+        }
         if (matches[highlighted] && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); insert(matches[highlighted]!); return; }
         if (event.key === "Enter" && event.shiftKey) { event.preventDefault(); remember(); insertPlain(el, "\n"); sync(false); return; }
         if (event.key === "Backspace" || event.key === "Delete") {
@@ -403,24 +366,27 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
         onPersonal={comment ? value => comment.set(!value) : undefined} />
       {stop && canSend && <>
         <button class="miao-send" type="button" aria-label="排队发送" title="排队发送"
-          onClick={() => { area.current?.focus({ preventScroll: true }); void send(); }}>
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => { holdComposerFocus(); void send(); }}>
           <Icon name="send" size={15} />
         </button>
-        <button ref={follow} class="miao-icon-button miao-follow-toggle" type="button" aria-label="发送方式"
-          title="发送方式" aria-haspopup="menu" aria-expanded={followOpen}
-          onClick={() => setFollowOpen(open => !open)}><Icon name="down" size={14} /></button>
-        {followOpen && <Popover anchor={follow} close={() => setFollowOpen(false)} label="发送方式" width={168}>
-          <MenuItem text="排队发送" hint="↵" title="排队发送" onClick={() => { setFollowOpen(false); void send(); }} />
-          {steer && <MenuItem text={followLabel} hint="⌘↵" title={followLabel} disabled={!canSteer}
-            onClick={() => { setFollowOpen(false); void send(true); }} />}
-        </Popover>}
+        {steer && <>
+          <button ref={follow} class="miao-icon-button miao-follow-toggle" type="button" aria-label="发送方式"
+            title="发送方式" aria-haspopup="menu" aria-expanded={followOpen}
+            onClick={() => setFollowOpen(open => !open)}><Icon name="down" size={14} /></button>
+          {followOpen && <Popover anchor={follow} close={() => setFollowOpen(false)} label="发送方式" width={168}>
+            <MenuItem text="排队发送" hint="↵" title="排队发送" onClick={() => { setFollowOpen(false); void send(); }} />
+            <MenuItem text={followLabel} hint="⌘↵" title={followLabel} disabled={!canSteer}
+              onClick={() => { setFollowOpen(false); void send(true); }} />
+          </Popover>}
+        </>}
       </>}
       {stop && <button class={allowQueue ? "miao-stop" : "miao-send"} type="button" aria-label="停止生成"
         onClick={stop}><Icon name="square" size={15} /></button>}
       {!stop && <button class="miao-send" type="button"
-        aria-label="发送" disabled={!canSend} onClick={() => {
-          area.current?.focus({ preventScroll: true }); void send();
-        }}><Icon name="send" size={15} /></button>}
+        aria-label="发送" disabled={!canSend}
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => { holdComposerFocus(); void send(); }}><Icon name="send" size={15} /></button>}
     </div>
     {!!matches.length && <div class="miao-mention" id={menuId} role="listbox" aria-labelledby={menuId + "-label"}>
       <span id={menuId + "-label"} hidden>提及 Agent</span>
@@ -431,26 +397,6 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     </div>}
     </>}
   </div>
-    {chip && activeChip && createPortal(<div ref={card} class="miao-menu-host miao-quote-card" role="dialog" aria-label="编辑引用"
-      onKeyDown={event => {
-        event.stopPropagation();
-        if (event.isComposing || event.keyCode === 229) return;
-        if (event.key === "Escape") { event.preventDefault(); closeChip(false); }
-        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); closeChip(true); }
-      }}
-      onMouseDown={event => event.stopPropagation()}>
-      <strong>原文</strong>
-      <pre class="miao-quote-full">{activeChip.text}</pre>
-      <label>批注<textarea aria-label="引用批注" value={note} onInput={event => setNote(event.currentTarget.value)} /></label>
-      <div class="miao-quote-card-actions">
-        <button type="button" class="miao-text-button" onClick={() => {
-          if (!revealQuoteSource(area.current?.ownerDocument ?? document, activeChip.source, activeChip.text, area.current))
-            actions.report(new Error("找不到对应原文。"));
-        }}>定位原文</button>
-        <button type="button" class="miao-text-button" onClick={() => closeChip(false)}>取消</button>
-        <button type="button" class="miao-text-button" onClick={() => closeChip(true)}>保存批注</button>
-      </div>
-    </div>, (area.current?.ownerDocument ?? document).body)}
   </>;
 }
 

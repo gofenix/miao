@@ -3,7 +3,7 @@ import { act } from "preact/test-utils";
 import { render } from "preact";
 import { isValidElement, toChildArray, type ComponentChildren, type VNode } from "preact";
 import { describe, expect, it, vi } from "vitest";
-import { waitingForResponse, type Message } from "../src/core/types";
+import { agentStatus, waitingForResponse, type Message } from "../src/core/types";
 import { followBottom, trackScroll, Elapsed, ReplyBody, WorkProcess, processLength } from "../src/ui/reply";
 
 import { elapsedText, toolSummary } from "../src/ui/toolSummary";
@@ -38,6 +38,14 @@ describe("inline activity", () => {
       expect(trace({ retrying: true, segments }).text).toBe("重试中");
       expect(trace({ [waitingForResponse]: true, status: "error", segments }).text).toBe("运行失败");
     }
+  });
+  it("presents provider status transiently without inventing an activity", () => {
+    const metadata = { [agentStatus]: "compacting" };
+    expect(trace(metadata).text).toBe("compacting");
+    expect(JSON.stringify(metadata)).toBe("{}");
+    expect(trace({ segments: [], text: "" }).text).toBe("等待响应");
+    expect(trace({}).text).toBe("");
+    expect(trace({ segments: [{ type: "tools", steps: [{ id: "1", name: "Read", input: "private" }] }] }).text).toBe("Read");
   });
   it("shows one live timer and formats elapsed work time once", () => {
     expect(trace({}).elapsed?.props).toMatchObject({ at: 1000 });
@@ -76,13 +84,13 @@ describe("inline activity", () => {
   it("counts calls across engines without inferring actions from shell arguments", () => {
     const steps = ["Bash", "bash", "commandExecution", "read", "Read", "Grep", "mcp__magpie__search", "other"]
       .map((name, i) => ({ id: String(i), name, input: "cat file", output: "" }));
-    expect(toolSummary(steps, true).label).toBe("3 条命令 · 读取文件 2 次 · 搜索 1 次 · magpie 集成 1 次 · other 1 次");
-    expect(toolSummary([{...steps[0]!, server: "docs"}], true).label).toBe("已调用 docs 集成 1 次");
+    expect(toolSummary(steps, true).label).toBe("Bash · bash · commandExecution · read · Read · Grep · mcp__magpie__search · other");
+    expect(toolSummary([{...steps[0]!, server: "docs"}], true).label).toBe("Bash");
   });
   it("distinguishes failures and unfinished calls from completed calls", () => {
     const steps = [{ id: "1", name: "Read", input: "a" }, { id: "2", name: "Bash", input: "", failed: true }];
-    expect(toolSummary(steps, false)).toMatchObject({ label: "1 项失败 · 1 项进行中", running: true });
-    expect(toolSummary(steps, true).label).toBe("1 项失败 · 1 项未完成");
+    expect(toolSummary(steps, false)).toMatchObject({ label: "Read · Bash · 1 项失败 · 1 项进行中", running: true });
+    expect(toolSummary(steps, true).label).toBe("Read · Bash · 1 项失败 · 1 项未完成");
   });
 });
 

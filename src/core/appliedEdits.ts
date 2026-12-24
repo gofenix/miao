@@ -11,7 +11,7 @@ export type AppliedEditSource = "slash" | "comment" | "chat";
 export type AppliedEditPhase = "flash" | "ready";
 
 export type AppliedEditActions = {
-  viewProcess: () => void;
+  viewProcess?: () => void;
   undo?: () => void | Promise<void>;
   continueAdjust: () => void;
 };

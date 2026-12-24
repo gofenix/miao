@@ -17,7 +17,11 @@ export type ChatProps = {
   chat: VaultChat; shape: Shape; setShape: (shape: Shape) => void; currentNote: () => NoteContext | undefined;
   currentNoteView?: () => MarkdownView | undefined;
   openFile: OpenFile; draft: Draft; draftFor?: (id?: string) => Draft; actions: UIActions; runtime: RuntimeSelection;
-  companion?: { board: import("../core/companion").Companion; jump: (item: import("../core/companion").Finding) => void };
+  companion?: {
+    board: import("../core/companion").Companion;
+    jump: (item: import("../core/companion").Finding) => void;
+    checkVisible?: () => void;
+  };
   onNewChat?: () => void;
   drag?: (event: JSX.TargetedPointerEvent<HTMLElement>) => void;
 };
@@ -66,7 +70,8 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   const nearBottom = useRef(true);
   const trigger = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState(false);
-  const close = useCallback(() => setMenu(false), []);
+  const [focusWatch, setFocusWatch] = useState<{ watchId: string; findingId?: string }>();
+  const close = useCallback(() => { setMenu(false); setFocusWatch(undefined); }, []);
   const session = chat.session;
   const active = chat.active;
   const busy = !!active;
@@ -113,8 +118,32 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   }, [activeReply?.id, last?.id, session?.id]);
   const state = companion?.board.state ?? (activeReply ? "writing" : finished && finished === last?.id ? "done" : "idle");
   const signal = state === "attention" ? "需处理" : state === "done" ? "有新动态" : state === "writing" ? "处理中" : "";
-  if (shape === "minimized") return <button class="miao-capsule" type="button" aria-label={agent + (signal ? " · " + signal : "") + " · 展开对话"}
-    onClick={() => setShape("expanded")}>
+  const nextUnread = companion?.board.nextUnread;
+  const hasCurrentUnread = !!(companion && session && companion.board.unread.some(f => f.kind === "chat" && f.target === session.id));
+  useLayoutEffect(() => {
+    if (shape === "minimized" || collapsed || !hasCurrentUnread) return;
+    companion?.checkVisible?.();
+  }, [shape, collapsed, session?.id, session?.messages.length, last?.id, hasCurrentUnread, companion]);
+  const openUnread = (fallback: () => void) => {
+    if (!companion || !nextUnread) { fallback(); return; }
+    if (nextUnread.kind === "watch") {
+      setFocusWatch({ watchId: nextUnread.target, findingId: nextUnread.id });
+      setMenu(true);
+      if (shape === "minimized") setShape("expanded");
+      return;
+    }
+    setMenu(false);
+    setFocusWatch(undefined);
+    companion.jump(nextUnread);
+  };
+  const catAction = nextUnread
+    ? (nextUnread.kind === "watch"
+      ? "查看跟进动态 · " + nextUnread.title
+      : (nextUnread.attention ? "处理动态 · " : "查看未读 · ") + nextUnread.title)
+    : collapsed ? "展开当前对话" : "回到输入框";
+  if (shape === "minimized") return <button class="miao-capsule" type="button"
+    aria-label={nextUnread ? agent + " · " + signal + " · " + nextUnread.title : agent + (signal ? " · " + signal : "") + " · 展开对话"}
+    onClick={() => openUnread(() => setShape("expanded"))}>
     <Miao state={state} /><span>{signal || agent}</span>
   </button>;
 
@@ -152,19 +181,22 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
 
   return <section class="miao-chat">
     <header class="miao-chat-header" onPointerDown={drag}>
-      {companion && <button type="button" class="miao-icon-button miao-companion-button" aria-label={collapsed ? "展开当前对话" : "回到输入框"}
-        title={[signal, collapsed ? "展开当前对话" : "回到输入框"].filter(Boolean).join(" · ")}
+      {companion && <button type="button" class="miao-icon-button miao-companion-button" aria-label={catAction}
+        title={nextUnread ? catAction : [signal, catAction].filter(Boolean).join(" · ")}
         onClick={e => {
-          if (collapsed) setShape("expanded");
-          else e.currentTarget.closest(".miao-chat")?.querySelector<HTMLElement>(".miao-chat-footer [contenteditable=true]")?.focus({ preventScroll: true });
+          const target = e.currentTarget;
+          openUnread(() => {
+            if (collapsed) setShape("expanded");
+            else target.closest(".miao-chat")?.querySelector<HTMLElement>(".miao-chat-footer [contenteditable=true]")?.focus({ preventScroll: true });
+          });
         }}><Miao state={state} /></button>}
       <button class="miao-pill miao-session-trigger" type="button" ref={trigger}
-        aria-label={"当前对话 · " + (session?.title ?? "新对话")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+        aria-label={"当前对话 · " + (session?.title ?? "新对话")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => { setFocusWatch(undefined); setMenu(!menu); }}>
         {!companion && (collapsed || !!session?.messages.length) && <Miao state={state} />}
         <span>{session?.title ?? "新对话"}</span><Icon name="down" size={13} />
       </button>
       {menu && <Popover anchor={trigger} close={close} width={248} label="对话列表">
-        {companion && <FollowMenu board={companion.board} jump={item => pick(() => companion.jump(item))} />}
+        {companion && <FollowMenu board={companion.board} focusWatch={focusWatch} jump={item => { close(); companion.jump(item); }} />}
         <MenuItem text="新建对话" onClick={() => pick(startNew)} />
         {!!chat.entries.length && <><div class="miao-menu-divider" /><div class="miao-menu-caption">历史对话</div>
           <div class="miao-model-list">{chat.entries.map(entry =>
@@ -187,6 +219,7 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       const el = event.currentTarget;
       trackScroll(el, nearBottom, 64);
       setAway(!nearBottom.current);
+      if (hasCurrentUnread) companion?.checkVisible?.();
     }}>
       {quote.popup}
       <div ref={transcript}>
@@ -205,6 +238,7 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
     <footer class="miao-chat-footer">
       {!collapsed && away && <button type="button" class="miao-latest" onClick={() => {
         nearBottom.current = true; setAway(false); scrollEnd();
+        if (hasCurrentUnread) companion?.checkVisible?.();
       }}>↓ 回到最新</button>}
       <Composer key={session?.id ?? ""} scope={session?.id} recall={() => {
         const last = session?.messages.slice().reverse().find(m => m.role === "user");

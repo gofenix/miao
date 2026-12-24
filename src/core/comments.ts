@@ -6,8 +6,8 @@ import { proposedTitle } from "./noteTitle";
 import { editPending, finishSteering, liveAction, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
 import { Observable } from "./observable";
 import { NoteGate } from "./noteGate";
-import { resolvePrefer, threeWayMerge } from "./threeWayMerge";
-import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Range, type Reaction, type TitleChange, type TextAnchor } from "./types";
+import { draftAddressed, resolvePrefer, threeWayMerge } from "./threeWayMerge";
+import { agentStatus, errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Range, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { mentionedAgent, syncScopeChoice, type AgentKind, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
@@ -16,7 +16,8 @@ export type DocJob = {
   note: NoteContext; base: string; thread: CommentThread; request: TurnRequest;
   /** Exact focus in the inline note snapshot, independent of the places edited. */
   block?: Range;
-  onLive: (result: Pick<TurnResult, "segments" | "text"> & { retrying?: boolean }) => void;
+  draft?: { body: string; title?: string };
+  onLive: (result: Pick<TurnResult, "segments" | "text"> & { retrying?: boolean; [agentStatus]?: string }) => void;
 };
 export type DocResult = TurnResult & { proposed?: string; proposedTitle?: string };
 export type DocExecutor = (job: DocJob) => Promise<DocResult>;
@@ -787,9 +788,15 @@ export class Comments extends Observable {
         return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);
       });
       if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
+      let draft: CommentEditRecord | undefined;
+      for (let i = thread.messages.length - 2; i >= 0; i--) {
+        const edit = thread.messages[i]?.editRecord;
+        if (edit?.status === "conflict") { draft = edit; break; }
+      }
       const waiting = liveWaiting(reply, () => this.publish());
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
+        draft: draft && { body: draft.proposed ?? draft.base, title: draft.title?.after },
         thread: { id: thread.id, anchor: structuredClone(thread.anchor), messages: thread.messages.slice(0, -1).filter(item => !item.personal).map(item => ({
           id: item.id, role: item.role, text: item.text, at: item.at, agent: item.agent, status: item.status, editRecord: item.editRecord, attachments: item.attachments
         })) },
@@ -823,7 +830,14 @@ export class Comments extends Observable {
           }
         }
         reply.editRecord ??= record(base, proposed, "conflict", base, proposed, title);
-        if (canUndoEdit(reply.editRecord)) this.onApplied?.(note.path, thread, reply);
+        if (canUndoEdit(reply.editRecord)) {
+          // A reply may have edited something else. Retire only a draft actually included in the write.
+          if (draft && (!draft.title || draft.title.after === title?.after)) {
+            const after = reply.editRecord.appliedText ?? base;
+            if (draftAddressed(draft.base, draft.proposed ?? draft.base, reply.editRecord.beforeApply ?? base, after)) draft.status = "kept";
+          }
+          this.onApplied?.(note.path, thread, reply);
+        }
       }
     } catch (failure) {
       reply.status = abort.signal.aborted ? "stopped" : "error";

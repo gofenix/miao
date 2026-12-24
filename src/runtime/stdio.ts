@@ -18,10 +18,12 @@ export function responseWatch(request: RuntimeRequest, ms: number, startupTimeou
     request.onWaiting?.(value);
   };
   const idle = () => running ? notify(true) : startupTimeout();
-  let timer = setTimeout(idle, ms);
+  // Once dispatched, a minute of silence only changes the UI. Startup retains its own deadline.
+  const arm = () => setTimeout(idle, running ? Math.min(ms, 60_000) : ms);
+  let timer = arm();
   return {
-    started: () => { running = true; },
-    touch: () => { clearTimeout(timer); timer = setTimeout(idle, ms); notify(false); },
+    started: () => { if (!running) { running = true; clearTimeout(timer); timer = arm(); } },
+    touch: () => { clearTimeout(timer); timer = arm(); notify(false); },
     clear: () => { clearTimeout(timer); notify(false); }
   };
 }

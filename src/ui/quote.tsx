@@ -17,7 +17,7 @@ function sourceFrom(selection: Selection): QuoteSource | undefined {
   };
 }
 
-export function useQuote(onQuote: (text: string, source?: QuoteSource) => void, onComment?: (text: string, source?: QuoteSource) => void) {
+export function useQuote(onQuote: (text: string, source?: QuoteSource) => void) {
   const [pick, setPick] = useState<{ doc: Document; text: string; source?: QuoteSource; top: number; left: number }>();
   function select(event: { currentTarget: HTMLElement }) {
     const root = event.currentTarget, doc = root.ownerDocument, selection = doc.getSelection();
@@ -25,7 +25,7 @@ export function useQuote(onQuote: (text: string, source?: QuoteSource) => void, 
     if (!selection || !text || !root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return;
     const rect = selection.getRangeAt(0).getBoundingClientRect();
     const win = doc.defaultView!;
-    const width = onComment ? 148 : 86;
+    const width = 86;
     const top = rect.top >= 44 ? rect.top - 41 : Math.min(rect.bottom + 5, win.innerHeight - 40);
     setPick({ doc, text, source: sourceFrom(selection), top, left: Math.max(5, Math.min(rect.left, win.innerWidth - width)) });
   }
@@ -35,7 +35,8 @@ export function useQuote(onQuote: (text: string, source?: QuoteSource) => void, 
     const close = () => setPick(undefined);
     const changed = () => { if (doc.getSelection()?.toString().trim() !== pick.text) close(); };
     const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); close(); }
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      e.stopPropagation(); e.preventDefault(); close();
     };
     const outside = (e: PointerEvent) => {
       if (!(e.target as Element).closest(".miao-quote-popup")) close();
@@ -53,21 +54,18 @@ export function useQuote(onQuote: (text: string, source?: QuoteSource) => void, 
       doc.defaultView?.removeEventListener("resize", close);
     };
   }, [pick]);
-  const act = (comment: boolean) => {
+  const act = () => {
     if (!pick) return;
     pick.doc.getSelection()?.removeAllRanges();
     const { text, source } = pick;
     setPick(undefined);
-    if (comment) onComment?.(text, source);
-    else onQuote(text, source);
+    onQuote(text, source);
   };
   const popup = pick && createPortal(
     <div class="miao-menu-host miao-quote-popup" style={{ top: pick.top, left: pick.left }}
       onMouseDown={e => e.preventDefault()}>
-      <button type="button" class="miao-menu-item" aria-label="引用" onClick={e => { e.stopPropagation(); act(false); }}>
+      <button type="button" class="miao-menu-item" aria-label="引用" onClick={e => { e.stopPropagation(); act(); }}>
         <Icon name="quote" />引用</button>
-      {onComment && <button type="button" class="miao-menu-item" aria-label="评论" onClick={e => { e.stopPropagation(); act(true); }}>
-        <Icon name="messageSquare" />评论</button>}
     </div>, pick.doc.body);
   return { popup, onMouseUp: (e: MouseEvent & { currentTarget: HTMLElement }) => {
     if (e.button === 0) select(e);

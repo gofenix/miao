@@ -53,7 +53,7 @@ it("keeps streamed work in the header and avoids re-rendering history, without m
     const header = last.querySelector(".miao-message-label")!;
     expect(header.getAttribute("data-status")).toBe("running");
     expect(header.querySelector("time")).toBeTruthy();
-    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("生成中");
+    expect(header.querySelector(".miao-work-toggle .miao-elapsed")).toBeTruthy();
     expect(last.querySelector(".miao-work-content")).toBeNull();
     act(() => button(".miao-work-toggle", header).click());
     expect(header.querySelector(".miao-work-content .miao-trace-summary")).toBeTruthy();
@@ -139,4 +139,30 @@ it("keeps progress visible until completion and only quotes the answer in this t
     expect(draft.text).toBe("");
     expect(draft.quotes).toEqual(["**回答**"]);
   } finally { comments.active.clear(); dispose(); }
+});
+
+it("keeps a filled comment open on Escape and only offers quote on selection", async () => {
+  const { comments, draft, dispose } = await fixture([message("user", "原问题"), message("assistant", "可选中的回答")]);
+  try {
+    comments.select("discussion");
+    const area = host.querySelector<HTMLElement>(".miao-composer-input")!;
+    act(() => {
+      area.replaceChildren(document.createTextNode("还没发"));
+      area.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    const keep = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { area.dispatchEvent(keep); });
+    expect(keep.defaultPrevented).toBe(true);
+    expect(comments.selected).toBe("discussion");
+    expect(draft.text).toBe("还没发");
+    const article = host.querySelector("[data-miao-message]")!;
+    const range = document.createRange();
+    range.selectNodeContents(article);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => { host.querySelector(".miao-comment-messages")!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); });
+    expect(document.querySelector('.miao-quote-popup [aria-label="引用"]')).toBeTruthy();
+    expect(document.querySelector('.miao-quote-popup [aria-label="评论"]')).toBeNull();
+  } finally { dispose(); }
 });

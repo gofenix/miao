@@ -139,6 +139,30 @@ describe("RuntimeSelector continuous panel", () => {
     })).toBe(true);
   });
 
+  it("selects a filtered model with arrows and Enter without closing the panel", async () => {
+    const parent = new RuntimeSelection(
+      { pi: async () => bigCatalog },
+      { agent: "pi", model: "", thinking: "" },
+      vi.fn()
+    );
+    await parent.load();
+    const chat = parent.fork(parent.value);
+    const host = mount(chat);
+    open(host);
+    const search = document.querySelector(".miao-model-search") as HTMLInputElement;
+    act(() => {
+      search.value = "kuka";
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
+    expect(document.querySelector('.miao-model-list [aria-selected="true"]')?.getAttribute("title")).toContain("kuka-t");
+    act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(chat.value.model).toBe("super-relay/ark/kuka-t[1m]");
+    expect(document.querySelector(".miao-runtime-panel")).toBeTruthy();
+    act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true })); });
+    expect(document.querySelector(".miao-runtime-panel")).toBeTruthy();
+  });
+
   it("toggling the trigger closes without changing the committed choice", async () => {
     const parent = new RuntimeSelection(
       { pi: async () => bigCatalog },

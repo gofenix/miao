@@ -7,8 +7,8 @@ import { Observable } from "./observable";
 import { rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
 import { NoteGate } from "./noteGate";
-import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
-import { errorText, incompleteAgentResult, message, uid, type CommentEditRecord, type LiveChatSegment, type Message, type Range, type TextAnchor } from "./types";
+import { conflictRegions, draftAddressed, resolvePrefer, threeWayMerge } from "./threeWayMerge";
+import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type LiveChatSegment, type Message, type Range, type TextAnchor } from "./types";
 import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, syncScopeChoice, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
@@ -41,6 +41,7 @@ function afterWrite(session: InlineSession, before: string, after: string, focus
 export type InlinePhase = "compose" | "running" | "writing" | "done" | "conflict" | "stopped" | "error";
 
 export type InlineFollowUp = {
+  attachments?: Attachment[];
   id: string;
   text: string;
   runtime: RuntimeChoice;
@@ -60,6 +61,8 @@ export type InlineSession = RuntimeScope & {
   prompt: string;
   /** Unsent follow-up, independent of the submitted prompt and the writeback draft. */
   inputDraft?: string;
+  /** The input can be virtualized, so the session owns its temporary images. */
+  media?: { hasInput(): boolean; take(files: Attachment[]): void; release(files?: Attachment[]): void; dispose(): void };
   /** Last submitted prompt while the user is composing a continuation. */
   previousPrompt?: string;
   /** Survives CM6 unmounting an offscreen editor while a queue item is being edited. */
@@ -202,7 +205,7 @@ export class InlineAgent extends Observable {
       if (pending && session.inputDraft !== prompt) pending.edited = true;
       session.inputDraft = prompt || undefined;
       // The editor already owns the input. Do not repaint the stream on every keystroke.
-      if (session.phase === "running" || session.phase === "writing" || session.phase === "conflict") return;
+      if (session.phase === "running" || session.phase === "writing" || session.draft) return;
     }
     if (range) {
       session.range = composeRange(range);
@@ -225,7 +228,7 @@ export class InlineAgent extends Observable {
   /** Session-local agent/model/thinking. User picker persistence is handled separately. */
   setRuntime(id: string, change: Partial<RuntimeChoice>): void {
     const session = this.sessions.get(id);
-    if (!session || session.phase === "conflict") return;
+    if (!session) return;
     if (change.agent && change.agent !== session.runtime.agent) {
       const { agent, model, thinking } = session.runtime;
       (session.runtimeChoices ??= {})[agent] = { model, thinking };
@@ -247,7 +250,7 @@ export class InlineAgent extends Observable {
   quiet(id: string): void {
     const session = this.sessions.get(id);
     if (!session || session.phase === "running" || session.phase === "writing") return;
-    if (session.inputDraft || session.editingDraft || session.draft || this.queues.has(id)) return;
+    if (session.media?.hasInput() || session.inputDraft || session.editingDraft || session.draft || this.queues.has(id)) return;
     session.quiet = true;
     this.presence.remove(id);
     this.publish();
@@ -265,7 +268,7 @@ export class InlineAgent extends Observable {
       session.prompt = session.previousPrompt;
       delete session.previousPrompt;
       session.phase = "done";
-      if (session.inputDraft) {
+      if (session.inputDraft || session.media?.hasInput()) {
         session.quiet = true;
         this.publish();
       } else this.scheduleQuiet(id);
@@ -316,10 +319,9 @@ export class InlineAgent extends Observable {
     return conflictRegions(draft.base, draft.current, draft.proposed);
   }
 
-  async send(id: string, text: string, runtime?: RuntimeChoice, queue = false): Promise<void> {
+  async send(id: string, text: string, runtime?: RuntimeChoice, queue = false, attachments?: Attachment[]): Promise<void> {
     const session = this.sessions.get(id);
-    if (!session || this.closed || !text.trim()) return;
-    if (session.draft || session.phase === "conflict") throw new Error("请先确认待处理的正文修改。");
+    if (!session || this.closed || (!text.trim() && !attachments?.length)) return;
     if (this.active.get(id)?.directInput?.text === text.trim()) throw new Error("这条补充说明正在发送。");
     // Per-message @Agent routing — does not mutate the session selector or settings.
     const any = mentionedAnyAgent(text, AGENT_ORDER);
@@ -328,16 +330,18 @@ export class InlineAgent extends Observable {
     }
     const mentioned = mentionedAgent(text, this.agents());
     const turn = { ...(runtime ?? (mentioned ? this.choice(session, mentioned) : session.runtime)) };
-    const pending = this.active.has(id) || this.queues.has(id);
+    const pending = this.active.has(id) || (!session.draft && this.queues.has(id));
     if (pending && !queue) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
+    // Transfer ownership before publishing or unmounting. Failed validation keeps the draft.
+    if (attachments?.length) session.media?.take(attachments);
     if (session.inputDraft?.trim() === text.trim()) delete session.inputDraft;
     if (pending) {
-      this.queues.set(id, [...this.queues.get(id) ?? [], { id: uid(), text, runtime: turn }]);
+      this.queues.set(id, [...this.queues.get(id) ?? [], { id: uid(), text, runtime: turn, attachments }]);
       this.publish();
       return;
     }
     session.prompt = text;
-    session.messages.push(message("user", text));
+    session.messages.push(message("user", text, attachments));
     const work = this.dispatch(session, turn);
     if (queue) void work.catch(this.report);
     else await work;
@@ -437,6 +441,7 @@ export class InlineAgent extends Observable {
     if (this.active.get(id)?.promoting?.key === key) return;
     const queue = this.queues.get(id);
     if (!queue) return;
+    this.sessions.get(id)?.media?.release(queue.find(item => item.id === key)?.attachments);
     this.queues.set(id, queue.filter(item => item.id !== key));
     if (!(this.queues.get(id)?.length)) this.queues.delete(id);
     this.publish();
@@ -552,10 +557,10 @@ export class InlineAgent extends Observable {
   dismiss(id: string): void {
     const session = this.sessions.get(id);
     if (!session) return;
-    if (session.phase === "running" || session.phase === "writing" || session.draft) return;
+    if (session.phase === "running" || session.phase === "writing") return;
     // Closing the process view must not invalidate the applied block's actions.
-    if (session.phase === "done" && session.editRecord?.status === "applied" &&
-      !session.editRecord.reverted && !this.queues.has(id)) {
+    if (session.draft || (session.phase === "done" && session.editRecord?.status === "applied" &&
+      !session.editRecord.reverted && !this.queues.has(id))) {
       session.quiet = true;
       session.expanded = false;
       this.presence.remove(id);
@@ -568,7 +573,13 @@ export class InlineAgent extends Observable {
   /** Continue in this session without resending the previous instruction. */
   resumeCompose(id: string): void {
     const session = this.sessions.get(id);
-    if (!session || this.active.has(id) || this.queues.has(id) || session.draft || session.phase === "conflict" || session.phase === "compose") return;
+    if (!session || this.active.has(id)) return;
+    if (session.draft) {
+      session.quiet = false;
+      this.publish();
+      return;
+    }
+    if (this.queues.has(id) || session.phase === "compose") return;
     clearTimeout(this.dropTimers.get(id));
     this.dropTimers.delete(id);
     if (session.phase === "done" && session.editRecord?.status === "applied" && !session.editRecord.reverted) {
@@ -591,12 +602,12 @@ export class InlineAgent extends Observable {
     clearTimeout(this.dropTimers.get(id));
     this.dropTimers.delete(id);
     const current = this.sessions.get(id);
-    if (this.queues.has(id) || current?.inputDraft || current?.editingDraft) return;
+    if (this.queues.has(id) || current?.media?.hasInput() || current?.inputDraft || current?.editingDraft) return;
     const armDrop = () => {
       const drop = setTimeout(() => {
         this.dropTimers.delete(id);
         const still = this.sessions.get(id);
-        if (still?.phase === "done" && still.quiet && !still.inputDraft && !still.editingDraft && !this.queues.has(id)) this.drop(id);
+        if (still?.phase === "done" && still.quiet && !still.media?.hasInput() && !still.inputDraft && !still.editingDraft && !this.queues.has(id)) this.drop(id);
       }, Math.max(0, dropMs - hideMs));
       this.dropTimers.set(id, drop);
     };
@@ -616,7 +627,8 @@ export class InlineAgent extends Observable {
 
   dispose(): void {
     this.closed = true;
-    for (const id of this.queues.keys()) this.queues.delete(id);
+    for (const session of this.sessions.values()) this.releaseMedia(session);
+    this.queues.clear();
     for (const run of this.active.values()) run.abort.abort();
     for (const timer of this.dropTimers.values()) clearTimeout(timer);
     this.dropTimers.clear();
@@ -635,7 +647,7 @@ export class InlineAgent extends Observable {
       id, notePath: saved.notePath, range, approximate: false,
       anchor: inlineAnchor(saved.current, range),
       phase: "conflict", prompt: saved.prompt, runtime: this.runtimeOf(),
-      error: invalid ? "旧草稿超出原写作范围，无法采用。请保留当前版本，或使用 Vault Chat 重新修改。" : undefined,
+      error: invalid ? "旧草稿已保留，可以继续讨论。" : undefined,
       startedAt: Date.now(), liveText: "", messages: [], expanded: true,
       draft: { base: saved.base, current: saved.current, proposed: saved.proposed, block, readOnly: invalid },
       editRecord: editRecord(saved.base, saved.proposed, "conflict", saved.current, saved.proposed)
@@ -645,19 +657,30 @@ export class InlineAgent extends Observable {
     return session;
   }
 
+  private releaseMedia(session: InlineSession) {
+    if (!session.media) return;
+    for (const item of this.queueOf(session.id)) session.media.release(item.attachments);
+    const sent = new Set(session.messages.flatMap(item => item.attachments ?? []));
+    session.media.release([...sent]);
+    session.media.dispose();
+    delete session.media;
+  }
+
   private drop(id: string): void {
     clearTimeout(this.dropTimers.get(id));
     this.dropTimers.delete(id);
-    this.queues.delete(id);
     const session = this.sessions.get(id);
+    if (session) this.releaseMedia(session);
+    this.queues.delete(id);
     // Keep durable conflict drafts after chrome dismiss — only clear terminal non-conflict state.
-    if (session && session.phase !== "conflict") void this.clearDraft(id);
+    if (session && !session.draft) void this.clearDraft(id);
     this.sessions.delete(id);
     this.presence.remove(id);
     this.publish();
   }
 
   private async dispatch(session: InlineSession, runtime: RuntimeChoice, correction = false): Promise<void> {
+    const keepPaused = !!session.draft && this.queues.has(session.id);
     const canSteer = supportsSteer(runtime.agent, resumableNativeSession(session, runtime.agent));
     const active: ActiveRun = { session, canSteer, abort: new AbortController(), steering: {}, writing: false };
     this.active.set(session.id, active);
@@ -692,7 +715,7 @@ export class InlineAgent extends Observable {
     // Never advance the queue on a conflict/incomplete draft — only corrections may re-run.
     const phaseAfter = this.sessions.get(session.id)?.phase;
     const failed = this.queues.get(session.id)?.some(item => active.failedKeys?.has(item.id));
-    const advance = !failed && !active.abort.signal.aborted && last?.status === "done" &&
+    const advance = !keepPaused && !failed && !active.abort.signal.aborted && last?.status === "done" &&
       last.editRecord?.status !== "conflict" && phaseAfter === "done";
     if (head && !this.closed && !session.draft && (head.correction || advance)) {
       await this.next(session);
@@ -704,11 +727,12 @@ export class InlineAgent extends Observable {
     const head = queue.shift()!;
     if (!queue.length) this.queues.delete(session.id);
     session.prompt = head.text;
-    session.messages.push(message("user", head.text));
+    session.messages.push(message("user", head.text, head.attachments));
     await this.dispatch(session, head.runtime, !!head.correction);
   }
 
   private async run(session: InlineSession, active: ActiveRun, runtime: RuntimeChoice, correction: boolean): Promise<void> {
+    const ask = session.messages.at(-1);
     const reply = message("assistant", "");
     reply.agent = runtime.agent;
     session.messages.at(-1)!.replyId = reply.id;
@@ -722,8 +746,12 @@ export class InlineAgent extends Observable {
         return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);
       });
       if (this.closed || active.abort.signal.aborted) throw new DOMException("已停止", "AbortError");
-      const prompt = session.messages.filter(item => item.role === "user").at(-1)?.text ?? session.prompt;
-      if (session.anchor) {
+      const prompt = ask?.text ?? session.prompt;
+      const mapped = session.draft && currentBlock(session.draft.base, base, session.draft.block, true);
+      if (mapped) {
+        session.range = mapped;
+        session.anchor = inlineAnchor(base, mapped);
+      } else if (session.anchor) {
         const resolved = resolveAnchor(session.anchor, base).range;
         const { prefix, suffix, quote } = session.anchor;
         if (!resolved || (!quote && (prefix || suffix) &&
@@ -751,12 +779,13 @@ export class InlineAgent extends Observable {
       const waiting = liveWaiting(reply, () => this.publish());
       const result = await this.execute({
         note: { path, title }, base, thread, block: { ...block },
+        draft: session.draft && { body: session.draft.proposed },
         request: {
           onWaiting: waiting.update,
           steering: active.steering,
           // User prompt only — location lives in scratch context.json / history tools.
           prompt,
-          signal: active.abort.signal, runtime, images: [],
+          signal: active.abort.signal, runtime, images: ask?.attachments?.map(file => file.path) ?? [],
           ...conversationContext(session, runtime.agent),
           sessionId: resumableNativeSession(session, runtime.agent)
         },
@@ -806,8 +835,12 @@ export class InlineAgent extends Observable {
           } else if (reply.editRecord.status === "applied" && reply.editRecord.appliedText != null
               && reply.editRecord.appliedText !== (reply.editRecord.beforeApply ?? reply.editRecord.base)) {
             session.phase = "done";
-            await this.clearDraft(session.id);
-            this.scheduleQuiet(session.id);
+            const draft = session.draft;
+            if (!draft || draftAddressed(draft.base, draft.proposed, reply.editRecord.beforeApply ?? base, reply.editRecord.appliedText)) {
+              delete session.draft;
+              await this.clearDraft(session.id);
+              this.scheduleQuiet(session.id);
+            }
             this.onApplied?.({
               sessionId: session.id, notePath: session.notePath,
               edit: reply.editRecord, range: session.range,
@@ -848,6 +881,9 @@ export class InlineAgent extends Observable {
         if (reply.status === "done") reply.status = "error";
         reply.error = session.error;
         await this.persistDraft(session);
+      } else if (session.draft) {
+        session.phase = reply.status === "done" ? "done" : "conflict";
+        session.error = reply.error;
       } else if (reply.status === "done") {
         session.phase = "done";
         session.error = undefined;
@@ -858,7 +894,7 @@ export class InlineAgent extends Observable {
       }
     } catch (failure) {
       reply.status = active.abort.signal.aborted ? "stopped" : "error";
-      session.phase = reply.status;
+      session.phase = session.draft ? "conflict" : reply.status;
       if (reply.status === "error") {
         reply.error = errorText(failure);
         session.error = reply.error;

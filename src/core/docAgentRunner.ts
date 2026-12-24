@@ -6,7 +6,7 @@ import type { AgentLocation } from "./agentLocation";
 import type { DocExecutor } from "./comments";
 import { runTurn, type TurnRequest } from "../runtime/runTurn";
 import type { RuntimeObserver } from "../runtime/types";
-import { errorText, type AnchorTarget, type Range } from "./types";
+import { agentStatus, errorText, type AnchorTarget, type Range } from "./types";
 import { proposedTitle } from "./noteTitle";
 import { prepareHistoryBinding } from "../runtime/historyBinding";
 
@@ -44,7 +44,7 @@ export function docAgentRunner(
   attachmentPath: (relative: string) => string,
   paths?: DocAgentPaths
 ): DocExecutor {
-  return async ({ note, base, block, thread, request, onLive }) => {
+  return async ({ note, base, block, draft, thread, request, onLive }) => {
     if (request.signal.aborted) throw new DOMException("已停止", "AbortError");
     const beforeTitle = note.title;
     // CLI resume is cwd-sensitive. Recreate only an empty, private directory, never reuse stale files.
@@ -77,7 +77,9 @@ export function docAgentRunner(
       const range = block ?? resolveAnchor(thread.anchor, source).range;
       const location: AgentLocation = {
         note: note.path,
-        files: { body: "target.md", title: "title.txt", source: "before.md" },
+        files: { body: "target.md", title: "title.txt", source: "before.md",
+          ...(draft && { draft: "draft.md" }),
+          ...(draft?.title != null && { draftTitle: "draft-title.txt" }) },
         anchor: { from: range?.from, to: range?.to, target: block ? "body" : thread.anchor.target ?? "body" },
         tools: { history: paths?.historyTool ?? "" },
         historyRoot: paths?.historyRoot ?? ""
@@ -85,6 +87,9 @@ export function docAgentRunner(
       await Promise.all([
         writeFile(path.join(cwd, "before.md"), base),
         writeFile(target, base),
+        // A previous attempt is reference material only. Never prefill the write target with it.
+        draft && writeFile(path.join(cwd, "draft.md"), draft.body),
+        draft?.title != null && writeFile(path.join(cwd, "draft-title.txt"), draft.title),
         writeFile(titleFile, beforeTitle),
         // Neutral structured location only — no messages, edit outcomes, or instructions.
         writeFile(path.join(cwd, "context.json"), JSON.stringify(location, null, 2)),
@@ -112,7 +117,7 @@ export function docAgentRunner(
             env: binding?.env ?? request.env,
             commentThreadId: block ? undefined : thread.id
           },
-          (segments, text, retrying) => onLive({ segments, text, retrying }));
+          (segments, text, retrying, label) => onLive({ segments, text, retrying, [agentStatus]: label }));
         if (fellBack && result.sessionId) result.sessionId = undefined;
         // Always harvest staged edits before scratch cleanup — stop/error/length must not
         // silently delete a successful target.md/title.txt mutation with no recovery path.

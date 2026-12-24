@@ -64,14 +64,7 @@ it("cycles a saved comment's actual merged edits and retires the receipt only on
       expect(openFile).toHaveBeenLastCalledWith("folder/n.md", { path: "folder/n.md", before, after }, index);
       expect(jump()?.textContent).toBe((index + 1) + "/2 处");
     }
-    const diff = host.querySelector<HTMLDetailsElement>("details.miao-edit-diff")!;
-    expect(diff.open).toBe(false);
-    expect(diff.querySelector(".miao-diff-lines")).toBeNull();
-    for (const open of [true, false]) {
-      act(() => { diff.open = open; diff.dispatchEvent(new Event("toggle")); });
-      expect(!!diff.querySelector(".miao-diff-lines")).toBe(open);
-      expect(jump()).toBeTruthy();
-    }
+    expect(host.querySelector(".miao-edit-diff, .miao-diff-lines, .miao-conflict-actions")).toBeNull();
     const undo = () => host.querySelector<HTMLButtonElement>(".miao-edit-undo")!.click();
     await act(async () => { undo(); await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(report).toHaveBeenCalledOnce();
@@ -82,7 +75,7 @@ it("cycles a saved comment's actual merged edits and retires the receipt only on
     expect(onReverted).toHaveBeenCalledWith(thread.id, reply.id);
     expect(body).toBe(before);
     expect(jump()).toBeNull();
-    expect(host.querySelector("details.miao-edit-diff")).toBeTruthy();
+    expect(host.querySelector(".miao-edit-title")?.textContent).toContain("已撤销");
   } finally { off(); act(() => render(null, host)); host.remove(); comments.dispose(); }
 });
 

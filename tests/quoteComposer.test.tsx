@@ -37,18 +37,21 @@ it("inserts an inline quote chip at the last caret and keeps typing after it", (
   expect(draft.text.endsWith("继续") || draft.messageText().includes("继续")).toBe(true);
 });
 
-it("saves a comment on the quote without sending and restores markdown order", async () => {
-  const { draft, submit } = mount(new Draft(), true);
+it("quotes into the comment composer and keeps typing after the chip", async () => {
+  const { draft, submit, input } = mount(new Draft(), true);
   let id = "";
-  act(() => { id = draft.quote("选中的回复", { messageId: "m1", excerpt: "选中的回复" }, true)!; });
-  const area = document.querySelector<HTMLTextAreaElement>('[aria-label="引用批注"]')!;
-  expect(area).toBeTruthy();
-  act(() => { area.value = "不同意这里"; area.dispatchEvent(new InputEvent("input", { bubbles: true })); });
-  act(() => document.querySelector<HTMLButtonElement>(".miao-quote-card .miao-text-button:last-child")!.click());
-  expect(draft.chips[0]?.comment).toBe("不同意这里");
+  act(() => { id = draft.quote("选中的回复", { messageId: "m1", excerpt: "选中的回复" })!; });
+  expect(document.querySelector(".miao-quote-card")).toBeNull();
+  expect(document.activeElement).toBe(input);
+  act(() => {
+    input.append(document.createTextNode("接着写"));
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(draft.chips[0]?.text).toBe("选中的回复");
+  expect(draft.text).toContain("接着写");
   expect(submit).not.toHaveBeenCalled();
   await act(async () => { host.querySelector<HTMLButtonElement>(".miao-send")!.click(); });
-  expect(submit).toHaveBeenCalledWith("> 选中的回复\n\n不同意这里", []);
+  expect(submit).toHaveBeenCalledWith("> 选中的回复\n\n接着写", []);
   expect(id).toBeTruthy();
 });
 
@@ -126,11 +129,36 @@ it("limits history jumps to unique earlier originals in the same conversation", 
   expect(revealQuoteSource(document, undefined, "最初的原文", host.querySelector(".miao-chat"))).toBe(false);
 });
 
-it("keeps the insertion point on blur and focuses the comment editor", () => {
+it("keeps the insertion point on blur and returns focus to the comment composer", () => {
   const { draft, input } = mount(new Draft("甲乙"), true);
   draft.caret = 1;
   act(() => { input.focus(); document.getSelection()?.removeAllRanges(); input.blur(); });
-  act(() => { draft.quote("原话", undefined, true); });
+  act(() => { draft.quote("原话"); });
   expect(draft.messageText()).toBe("甲\n\n> 原话\n\n乙");
-  expect(document.activeElement).toBe(document.querySelector(".miao-quote-card textarea"));
+  expect(document.activeElement).toBe(input);
+  expect(document.querySelector(".miao-quote-card")).toBeNull();
+});
+
+it("keeps comment composer focus after send and ignores Escape while IME is composing", async () => {
+  const { draft, input, submit } = mount(new Draft("先写"), true);
+  act(() => { input.focus(); });
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(submit).toHaveBeenCalledWith("先写", []);
+  expect(document.activeElement).toBe(input);
+  expect(draft.text).toBe("");
+  act(() => {
+    input.replaceChildren(document.createTextNode("还在写"));
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  act(() => { input.dispatchEvent(escape); });
+  expect(escape.defaultPrevented).toBe(true);
+  expect(draft.text).toBe("还在写");
+  act(() => {
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
+  });
+  expect(document.activeElement).toBe(input);
 });

@@ -22,8 +22,10 @@ export type FileUndo = { path: string; before: string | null; after: string; rev
 export type Reaction = { emoji: string; at: number };
 // Survives UI spreads, but JSON and structuredClone omit symbol keys.
 export const waitingForResponse = Symbol("waitingForResponse");
+export const agentStatus = Symbol("agentStatus");
 export type Message = {
   [waitingForResponse]?: true;
+  [agentStatus]?: string;
   /** Local annotation excluded from handoffs, conversation queries and attachment staging. */
   personal?: true;
   /** Links the ask and accepted steering messages to their original reply. */

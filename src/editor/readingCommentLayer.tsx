@@ -2,6 +2,7 @@ import { render } from "preact";
 import type { MarkdownView } from "obsidian";
 import { findPlainRange, makeAnchor, makeAnchorFromPlainSelection, projectMarkdown, projectPlainText } from "../core/anchorEngine";
 import type { Range, TextAnchor } from "../core/types";
+import { commentComposerInput, commentDraftFilled } from "../ui/shared";
 import { commentLabel, commentRail, commentScrollBehavior, orderVisibleComments, type CommentBridge, type VisibleComment } from "./commentRail";
 import { documentCommentOrder, type CommentAnchorBox } from "./layout";
 import { SelectionToolbar } from "./selection";
@@ -165,7 +166,7 @@ export class ReadingCommentLayer {
   private mouseUp = () => { if (this.selecting) { this.selecting = false; this.schedule(); } };
 
   private escape = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     const target = event.target as Node | null;
     if (target && target !== this.doc.body && !this.preview.contains(target)) return;
     const { comments } = this.bridge.ui();
@@ -175,6 +176,7 @@ export class ReadingCommentLayer {
       comments.cancelRebind();
       this.schedule();
     } else if (comments.rebindArmed || comments.selected || (comments.draft && this.layer.querySelector("[data-miao-draft]"))) {
+      if (!comments.rebindArmed && commentDraftFilled(this.layer)) return;
       event.preventDefault();
       if (comments.rebindArmed) comments.cancelRebind();
       if (comments.selected) comments.select(undefined);
@@ -185,14 +187,22 @@ export class ReadingCommentLayer {
   private select = (id: string) => {
     this.bridge.ui().comments.selectInRail(id);
     this.bridge.avoidChat();
+    this.focusComment();
   };
+  private focusComment(): void {
+    if (this.destroyed) return;
+    if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
+    this.frame = undefined;
+    this.draw();
+    commentComposerInput(this.layer)?.focus({ preventScroll: true });
+  }
 
   focusDraft(): void {
     if (this.destroyed) return;
     if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
     this.frame = undefined;
     this.draw();
-    this.layer.querySelector<HTMLTextAreaElement>("[data-miao-draft] textarea")?.focus({ preventScroll: true });
+    commentComposerInput(this.layer)?.focus({ preventScroll: true });
   }
   jump = (id: string) => {
     const { comments } = this.bridge.ui();

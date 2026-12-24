@@ -2,7 +2,7 @@ import type { LiveChatSegment, Message } from "../core/types";
 import { errorText } from "../core/types";
 import { LiveChatTimeline } from "./liveChatTimeline";
 import type { RuntimeChoice } from "./runtimeSelection";
-import { PiFirstResponseTimeout, type RuntimeObserver } from "./types";
+import type { RuntimeObserver } from "./types";
 export type TurnRequest = {
   onWaiting?: (waiting: boolean) => void;
   history?: Message[];
@@ -31,35 +31,27 @@ function nativeSessionMissing(failure: unknown): boolean {
     .test(errorText(failure));
 }
 export async function runTurn(execute: TurnExecutor, request: TurnRequest,
-  update: (segments: LiveChatSegment[], text: string, retrying?: boolean) => void): Promise<TurnResult> {
+  update: (segments: LiveChatSegment[], text: string, retrying?: boolean, label?: string) => void): Promise<TurnResult> {
   let text = "", segments: LiveChatSegment[] = [], sessionId = request.sessionId, progressed = false, issued = false;
-  const timeline = new LiveChatTimeline((next, prose) => { segments = next; text = prose; update(next, prose); });
+  let label: string | undefined;
+  const timeline = new LiveChatTimeline((next, prose) => { segments = next; text = prose; update(next, prose, undefined, label); });
   let status: TurnResult["status"] = "done";
   let error: string | undefined;
   let sessionLost = false;
-  const attempt = async (fresh: boolean) => {
-    // Pass the user prompt verbatim — no transcript wrapping or identity headers.
-    await execute({ ...request, sessionId: fresh ? undefined : request.sessionId, prompt: request.prompt }, {
+  try {
+    // Only the provider can retry. Replaying a silent turn could double the charge or write.
+    await execute({ ...request }, {
       session: id => { sessionId = id; issued = true; },
       event: event => {
         if (event.type === "text" || event.type === "thinking" || event.type === "tool-start" || event.type === "tool-end" || event.type === "file-change") progressed = true;
-        if (event.type === "retry") { timeline.flush(); update(segments, text, true); }
-        else timeline.push(event);
+        if (event.type === "retry") { timeline.flush(); label = undefined; update(segments, text, true); }
+        else {
+          // Agent status is transient UI metadata, never a transcript segment or prompt.
+          label = event.type === "status" ? event.label.trim() || undefined : undefined;
+          timeline.push(event);
+        }
       }
     });
-  };
-  try {
-    try { await attempt(!request.sessionId); }
-    catch (failure) {
-      // Resume failures must surface. Only a silent first response on a fresh turn may retry once.
-      if (aborted(request.signal, failure) || progressed || request.steering?.used || request.sessionId ||
-          !(failure instanceof PiFirstResponseTimeout)) throw failure;
-      sessionId = undefined;
-      issued = false;
-      timeline.reset();
-      update(segments, text, true);
-      await attempt(true);
-    }
   } catch (failure) {
     status = aborted(request.signal, failure) ? "stopped" : "error";
     if (status === "error") {
@@ -76,6 +68,7 @@ export async function runTurn(execute: TurnExecutor, request: TurnRequest,
       } else error = errorText(failure);
     }
   }
+  label = undefined;
   timeline.flush();
   return { text, segments, sessionId, status, error, sessionLost: sessionLost || undefined };
 }

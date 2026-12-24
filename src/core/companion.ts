@@ -33,6 +33,7 @@ type Host = {
   snapshot?(paths: string[]): Promise<Snapshot>;
   run(watch: Watch, signal: AbortSignal, notes?: Snapshot["notes"]): Promise<string | Observation>;
   deliver?(watch: Watch, text: string, valid: () => boolean): Promise<string>;
+  isVisible?(signal: Signal): boolean;
   report(error: unknown): void;
 };
 
@@ -141,6 +142,10 @@ export class Companion extends Observable {
     this.schedule();
   }
   get unread() { return this.data.findings.filter(f => !f.read); }
+  /** Highest-priority unread finding: attention first, then newest. */
+  get nextUnread(): Finding | undefined {
+    return this.data.findings.find(f => !f.read && f.attention) ?? this.data.findings.find(f => !f.read);
+  }
   get state(): CatState {
     if (this.data.findings.some(f => !f.read && f.attention)) return "attention";
     if (this.data.findings.some(f => !f.read)) return "done";
@@ -197,6 +202,18 @@ export class Companion extends Observable {
     item.read = true;
     if (item.kind !== "watch") this.data.findings = this.data.findings.filter(f => f !== item);
     this.persist();
+  }
+  seenWhere(match: (item: Finding) => boolean): boolean {
+    let changed = false;
+    for (let i = this.data.findings.length - 1; i >= 0; i--) {
+      const item = this.data.findings[i]!;
+      if (item.read || !match(item)) continue;
+      item.read = true;
+      if (item.kind !== "watch") this.data.findings.splice(i, 1);
+      changed = true;
+    }
+    if (changed) this.persist();
+    return changed;
   }
   private validate(spec: WatchSpec) {
     if (this.closed) throw new Error("插件已关闭。");
@@ -353,7 +370,8 @@ export class Companion extends Observable {
           const message = await this.host.deliver(w, text, valid);
           if (valid()) {
             w.lastReply = text.slice(0, 2000);
-            this.add({ ...w.origin, message, path: w.paths[0], title: w.question });
+            const signal: Signal = { ...w.origin, message, path: w.paths[0], title: w.question };
+            if (!this.host.isVisible?.(signal)) this.add(signal);
           }
         } catch {
           if (valid()) this.block(w, "没能发回原对话，已暂停跟进。\n\n" + text);

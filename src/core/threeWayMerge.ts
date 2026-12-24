@@ -82,6 +82,30 @@ function hunkSpanIn(side: LineHunk[], hunk: LineHunk): { from: number; to: numbe
   if (hunk.from === hunk.to) return { from, to: from + hunk.lines.length };
   return { from, to: mapBaseLine(hunk.to, side, "left") };
 }
+// A follow-up may rephrase a draft instead of copying it verbatim.
+// Only consider a revision complete when the confirmed write replaces the
+// same spans. Edits elsewhere and partial revisions keep the draft available.
+export function draftAddressed(base: string, proposed: string, before: string, after: string): boolean {
+  const merge = threeWayMerge(base, after, proposed);
+  if (merge.kind === "clean" && merge.text === after) return true;
+  if (before === after) return false;
+  const previous = hunks(base, before);
+  const changes = new Set(hunks(before, after).map(h => h.from + ":" + h.to));
+  let cursor = 0, shift = 0;
+  return hunks(base, proposed).every(edit => {
+    while (cursor < previous.length && previous[cursor]!.to <= edit.from && previous[cursor]!.from < edit.from) {
+      const h = previous[cursor++]!;
+      shift += h.lines.length - (h.to - h.from);
+    }
+    const h = previous[cursor];
+    const from = edit.from + shift;
+    if (h && h.from === edit.from && h.to === edit.to) return changes.has(from + ":" + (from + h.lines.length));
+    // Adjacent changes can coalesce. Only map through equal-length replacements.
+    if (h && h.from < edit.to && (h.to < edit.to || h.lines.length !== h.to - h.from)) return false;
+    return changes.has(from + ":" + (edit.to + shift));
+  });
+}
+
 export function threeWayMerge(base: string, current: string, proposed: string): MergeResult {
   if (base === current) return { kind: "clean", text: proposed, autoMerged: false };
   if (base === proposed || current === proposed) return { kind: "clean", text: current, autoMerged: false };

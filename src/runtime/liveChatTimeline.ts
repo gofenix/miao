@@ -30,10 +30,9 @@ export class LiveChatTimeline {
         group.steps[index] = { ...group.steps[index]!, output: event.summary, failed: event.failed, durationMs: event.durationMs };
         this.snapshots.delete(group);
       }
-    } else return;
+    } else if (event.type !== "status") return;
     this.timer ??= setTimeout(() => this.flush(), this.interval);
   }
-  reset(): void { this.segments = []; this.steps.clear(); this.prose = ""; this.flush(); }
   flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;

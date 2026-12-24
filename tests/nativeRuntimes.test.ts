@@ -5,7 +5,7 @@ import { CodexAdapter, codexStream } from "../src/runtime/codexAdapter";
 import { RuntimeSelection, mentionedAgent, type AgentKind, type RuntimeDefaults } from "../src/runtime/runtimeSelection";
 import { VaultChat } from "../src/core/vaultChatRunner";
 import type { RuntimeEvent } from "../src/runtime/types";
-import type { TurnRequest } from "../src/runtime/runTurn";
+import { runTurn, type TurnRequest } from "../src/runtime/runTurn";
 
 function recorder() {
   const events: RuntimeEvent[] = [];
@@ -13,6 +13,32 @@ function recorder() {
 }
 
 describe("native engine routing", () => {
+  it("coalesces provider labels without adding them to prose or history", async () => {
+    vi.useFakeTimers();
+    try {
+      const update = vi.fn();
+      const result = await runTurn(async (_, observer) => {
+        const claude = claudeStream(observer);
+        claude({ type: "system", subtype: "status", status: "compacting" });
+        vi.advanceTimersByTime(50);
+        expect(update).toHaveBeenLastCalledWith([], "", undefined, "compacting");
+        claude({ type: "tool_progress", tool_name: "Read" });
+        vi.advanceTimersByTime(50);
+        expect(update).toHaveBeenLastCalledWith([], "", undefined, "Read");
+        const codex = codexStream(observer);
+        for (let i = 0; i < 50; i++) codex("item/mcpToolCall/progress", { message: "step " + i });
+        vi.advanceTimersByTime(50);
+        expect(update).toHaveBeenCalledTimes(3);
+        expect(update).toHaveBeenLastCalledWith([], "", undefined, "step 49");
+        observer.event({ type: "text", delta: "result" });
+      }, { prompt: "question", images: [], signal: new AbortController().signal }, update);
+      const segments = [{ type: "text", text: "result" }];
+      expect(update).toHaveBeenLastCalledWith(segments, "result", undefined, undefined);
+      expect(result.segments).toEqual(segments);
+      expect(result.text).toBe("result");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("recognizes agent names and aliases without hijacking addresses", () => {
     const agents: AgentKind[] = ["pi", "claude", "codex", "agy"];
     expect(mentionedAgent("@Agy 修改", agents)).toBe("agy");

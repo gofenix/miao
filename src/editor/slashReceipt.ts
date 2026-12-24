@@ -40,7 +40,8 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   close: () => void, menu?: SlashMenu, jump?: Action): Box {
   const doc = view.dom.ownerDocument;
   const scroll = view.scrollDOM.getBoundingClientRect();
-  const actions: Action[] = [{ label: entry.source === "chat" ? "查看对话" : entry.source === "comment" ? "查看修改" : "查看过程", run: entry.actions.viewProcess }];
+  const actions: Action[] = [];
+  if (entry.actions.viewProcess) actions.push({ label: entry.source === "chat" ? "查看对话" : entry.source === "comment" ? "查看评论" : "查看过程", run: entry.actions.viewProcess });
   if (jump) actions.unshift(jump);
   if (entry.actions.undo) actions.push({ label: jump ? "撤销本轮" : "撤销", run: entry.actions.undo });
   actions.push({ label: "继续调整", run: entry.actions.continueAdjust });

@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 import { EditorView } from "@codemirror/view";
 import { expect, it, vi } from "vitest";
+import { agentStatus } from "../src/core/types";
 import { InlineAgent } from "../src/core/inlineAgent";
 import { PresenceBoard } from "../src/core/presence";
 import type { DocJob, DocResult } from "../src/core/comments";
@@ -42,7 +43,7 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     key(follow, "Enter");
     await vi.waitFor(() => expect(button(".miao-inline-stop")).toBeTruthy());
     expect(button(".miao-inline-cancel")).toBeNull();
-    expect(button(".miao-slash-toolbar")?.textContent).toContain("生成中 · ");
+    expect(button(".miao-slash-toolbar")?.textContent).toContain("等待响应 · ");
     expect(button(".miao-inline-stop").closest(".miao-composer")).toBeTruthy();
     expect(view.dom.querySelector(".miao-follow-actions")).toBeNull();
     expect(view.dom.querySelector(".miao-composer .miao-composer-tools")).toBeTruthy();
@@ -54,10 +55,14 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
     expect(button(".miao-inline-stop").disabled).toBe(false);
     expect(button(".miao-inline-clock .miao-elapsed")).toBe(clock);
     onWaiting(false);
-    await vi.waitFor(() => expect(button(".miao-inline-clock").textContent).toContain("生成中"));
-    expect(button(".miao-inline-progress .miao-inline-progress-toggle")).toBeNull();
+    await vi.waitFor(() => expect(button(".miao-inline-clock").textContent).toContain("等待响应"));
+    expect(button(".miao-inline-progress-toggle")).toBeNull();
     live({ text: "answer", segments: [{ type: "thinking", text: "working" }, { type: "text", text: "answer" }] });
     await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-live-body")?.textContent).toBe("answer"));
+    expect(button(".miao-inline-clock .miao-elapsed")).toBe(clock);
+    live({ text: "answer", segments: [{ type: "thinking", text: "working" }, { type: "text", text: "answer" }], [agentStatus]: "Reading notes" });
+    await vi.waitFor(() => expect(button(".miao-progress-name")?.textContent).toBe("Reading notes"));
+    expect(button(".miao-inline-clock .miao-elapsed")).toBe(clock);
     expect(view.dom.querySelector(".miao-inline-work-content")).toBeNull();
     button(".miao-inline-progress-toggle").click();
     await vi.waitFor(() => expect(view.dom.querySelector(".miao-inline-work-content")?.textContent).toContain("working"));
@@ -244,7 +249,7 @@ it("retains unsent text and a stale queue edit across remounts and automatic dis
   } finally { app.dispose(); }
 });
 
-it("preserves rejected input, keeps a pending conflict read-only and offers undo only after a real write", async () => {
+it("preserves rejected input, allows a direct follow-up on a saved draft and offers undo only after a real write", async () => {
   const app = mountInline();
   const { input, find, execute, finish } = app;
   try {
@@ -259,19 +264,18 @@ it("preserves rejected input, keeps a pending conflict read-only and offers undo
     await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
     type(area, "next");
     finish({ status: "stopped", text: "partial", proposed: "another", segments: [] });
-    await vi.waitFor(() => expect(find(".miao-inline-keep")).toBeTruthy());
+    await vi.waitFor(() => expect(find(".miao-inline-cancel")?.title).toBe("收起写作"));
     expect(input()).toBe(area);
-    expect(area.readOnly).toBe(true);
-    expect(find(".miao-inline-cancel").disabled).toBe(true);
-    expect(find(".miao-inline-send").disabled).toBe(true);
-    key(area, "Enter");
-    expect(execute).toHaveBeenCalledTimes(1);
-    find(".miao-inline-keep").click();
-    await vi.waitFor(() => expect(area.readOnly).toBe(false));
+    expect(area.readOnly).toBe(false);
+    expect(find(".miao-inline-cancel").disabled).toBe(false);
+    expect(find(".miao-inline-send").disabled).toBe(false);
+    expect(find(".miao-inline-keep, .miao-inline-take, .miao-inline-conflict")).toBeNull();
     expect(find(".miao-inline-undo")).toBeNull();
     expect(area.value).toBe("next");
     key(area, "Enter");
     await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+    expect(execute.mock.calls[1]![0].draft?.body).toBe("another");
+    expect(app.note()).toBe("text");
     type(area, "still drafting");
     finish({ status: "done", text: "written", proposed: "changed", segments: [] });
     await vi.waitFor(() => expect(find(".miao-inline-undo")).toBeTruthy());
@@ -313,17 +317,19 @@ it("returns to the same session after reviewing and closing a completed write", 
   } finally { app.dispose(); }
 });
 
-it("shows an old out-of-block draft read-only and lets the user discard it", async () => {
+it("collapses and reopens an older draft without writing or deleting it", async () => {
   const app = mountInline();
   try {
     app.inline.cancelCompose(app.session.id);
     app.inline.restorePersisted("old", { notePath: "n.md", base: "text", current: "text",
       proposed: "replaced", range: { from: 1, to: 2 }, prompt: "old" });
-    await vi.waitFor(() => expect(app.find(".miao-inline-keep")).toBeTruthy());
-    expect(app.find(".miao-inline-take")).toBeNull();
-    expect(app.find(".miao-inline-conflict pre").textContent).toBe("replaced");
-    app.find(".miao-inline-keep").click();
-    await vi.waitFor(() => expect(app.find(".miao-inline-conflict")).toBeNull());
+    await vi.waitFor(() => expect(app.find(".miao-inline-cancel")).toBeTruthy());
+    expect(app.find(".miao-inline-take, .miao-inline-keep, .miao-inline-conflict")).toBeNull();
+    app.find(".miao-inline-cancel").click();
+    await vi.waitFor(() => expect(app.input()).toBeNull());
+    app.inline.openCompose("n.md", 1);
+    await vi.waitFor(() => expect(app.input()?.readOnly).toBe(false));
+    expect(app.inline.sessions.get("old")?.draft?.proposed).toBe("replaced");
     expect(app.note()).toBe("text");
   } finally { app.dispose(); }
 });

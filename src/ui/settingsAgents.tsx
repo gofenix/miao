@@ -50,6 +50,7 @@ function ModelPicker({ agent, host, efforts }: {
   useObservable(host.runtime);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState(0);
   const panel = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
   const def = host.preferences.defaults[agent] ?? { model: "", thinking: "" };
@@ -62,15 +63,39 @@ function ModelPicker({ agent, host, efforts }: {
     if (!query.trim()) return catalog.models;
     return catalog.models.filter(entry => modelMatchesQuery(entry, query));
   }, [catalog.models, query]);
+  const choices = useMemo(() => ["", ...filtered.map(entry => entry.id)], [filtered]);
+  const pick = (model: string) => { host.setDefault(agent, { model }); close(); };
+  const onSearchKey = (event: { key: string; keyCode: number; isComposing?: boolean; preventDefault: () => void; stopPropagation: () => void }) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      event.preventDefault();
+      close();
+      return;
+    }
+    if (!choices.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setHighlight(index => (index + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      pick(choices[Math.min(highlight, choices.length - 1)] ?? "");
+    }
+  };
   useEffect(() => {
     if (!open) return;
+    const root = panel.current;
+    const search = root?.querySelector<HTMLInputElement>("input.miao-model-search");
+    (search ?? root)?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.stopPropagation();
       event.preventDefault();
       close();
     };
-    const doc = panel.current?.ownerDocument ?? document;
+    const doc = root?.ownerDocument ?? document;
     doc.addEventListener("keydown", onKey, true);
     return () => doc.removeEventListener("keydown", onKey, true);
   }, [open, close]);
@@ -80,6 +105,7 @@ function ModelPicker({ agent, host, efforts }: {
         aria-haspopup="dialog" aria-expanded={open} title={selected?.title || def.model || "CLI 默认"}
         onClick={() => {
           setQuery("");
+          setHighlight(0);
           setOpen(value => !value);
           if (!open && !host.runtime.hasCatalog(agent)) void host.runtime.load(false, agent);
         }}>
@@ -91,16 +117,17 @@ function ModelPicker({ agent, host, efforts }: {
         {efforts.map(level => <option key={level} value={level}>思考强度 · {effortLabel(level)}</option>)}
       </select>}
     </div>
-    {open && <div class="miao-settings-model-panel" ref={panel} role="dialog" aria-label="默认模型">
+    {open && <div class="miao-settings-model-panel" ref={panel} role="dialog" aria-label="默认模型" tabIndex={-1}
+      onKeyDown={onSearchKey}>
       {(catalog.models.length > 8 || loading) && <input class="miao-model-search" type="search" placeholder="搜索模型或提供商" value={query}
-        ref={el => el?.focus({ preventScroll: true })} onInput={event => setQuery(event.currentTarget.value)} />}
-      <MenuItem text="CLI 默认" checked={!def.model} onClick={() => { host.setDefault(agent, { model: "" }); close(); }} />
+        onInput={event => { setQuery(event.currentTarget.value); setHighlight(0); }} />}
+      <MenuItem text="CLI 默认" checked={!def.model} active={highlight === 0} onClick={() => pick("")} />
       <div class="miao-model-list">
-        {filtered.map(entry => {
+        {filtered.map((entry, index) => {
           const label = labels.get(entry.id)!;
           return <MenuItem key={entry.id} text={label.primary} subtext={label.secondary || undefined} wrap
-            title={label.title} checked={entry.id === def.model}
-            onClick={() => { host.setDefault(agent, { model: entry.id }); close(); }} />;
+            title={label.title} checked={entry.id === def.model} active={highlight === index + 1}
+            onClick={() => pick(entry.id)} />;
         })}
         {!filtered.length && <div class="miao-menu-empty">{loading ? "正在获取模型…" : query ? "未找到匹配的模型" : "未能获取模型列表，可继续使用 CLI 默认"}</div>}
       </div>

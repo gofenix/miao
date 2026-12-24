@@ -43,6 +43,8 @@ export function codexStream(observer: RuntimeObserver) {
       observer.event({ type: "text", delta: str(params.delta) });
     } else if (method === "item/reasoning/summaryTextDelta") {
       observer.event({ type: "thinking", delta: str(params.delta) });
+    } else if (method === "item/mcpToolCall/progress") {
+      observer.event({ type: "status", label: str(params.message) });
     } else if (method === "item/started" || method === "item/completed") {
       const item = obj(params.item), id = str(item.id), name = str(item.type);
       const end = method === "item/completed";

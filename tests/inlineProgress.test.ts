@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   destroyInlineProgress,
   INLINE_WORK_MAX_HEIGHT,
-  latestActivity,
   processLength,
   ratchetMinHeight,
   statusLabel,
@@ -25,11 +24,11 @@ it("labels waiting until real events arrive, then tools / streaming / writing", 
   expect(statusLabel({
     phase: "running", liveText: "",
     segments: [{ type: "tools", steps: [{ id: "1", name: "Read", input: "a.md", target: "a.md", output: undefined }] }]
-  })).toBe("执行中");
+  })).toBe("Read");
   expect(statusLabel({
     phase: "running", liveText: "hello",
     segments: [{ type: "text", text: "hello" }]
-  })).toBe("生成中");
+  })).toBe("");
   expect(statusLabel({ phase: "writing", liveText: "done" })).toBe("写入中");
 });
 
@@ -41,14 +40,34 @@ it("summarizes activity without repeating prose or raw commands", () => {
     ]},
     { type: "text", text: "后面才是正文" }
   ];
-  // Pending tools win over trailing prose so the collapsed row stays actionable.
-  expect(latestActivity(segments)).toBe("调用工具");
+  const state = { phase: "running" as const, liveText: "", segments };
+  expect(statusLabel(state)).toBe("");
+  expect(statusLabel({ ...state, segments: segments.slice(0, 1) })).toBe("mcp__vault__search");
+  expect(statusLabel({ ...state, nativeStatus: "compacting" })).toBe("compacting");
   expect(processLength(segments)).toBe(1);
-  expect(latestActivity([{ type: "tools", steps: [{ id: "x", name: "opaqueToolId", input: "", output: "ok" }] }])).toBe("工具调用 1 次");
-  expect(latestActivity([
-    { type: "tools", steps: [{ id: "1", name: "Bash", input: "ls", output: "ok" }] },
-    { type: "text", text: "后面才是正文" }
-  ])).toBe("已运行 1 条命令");
+});
+
+it("updates through a note selection and catches up after a selection inside the process", () => {
+  const note = document.createElement("p"), host = document.createElement("div");
+  note.textContent = "正文";
+  document.body.append(note, host);
+  const paint = (text: string) => syncInlineProgress(host, {
+    phase: "running", liveText: "", segments: [{ type: "thinking", text }],
+    segmentSig: text, expanded: true
+  }, { setExpanded: vi.fn() });
+  const selection = document.getSelection()!;
+  paint("first");
+  selection.selectAllChildren(note);
+  paint("second");
+  expect(host.textContent).toContain("second");
+  selection.selectAllChildren(host.querySelector(".miao-trace-body")!);
+  paint("third");
+  paint("last");
+  expect(host.textContent).toContain("second");
+  selection.removeAllRanges();
+  document.dispatchEvent(new Event("selectionchange"));
+  expect(host.textContent).toContain("last");
+  destroyInlineProgress(host);
 });
 
 it("ticks elapsed locally and only offers expansion once work exists", () => {
@@ -86,7 +105,7 @@ it("ticks elapsed locally and only offers expansion once work exists", () => {
 
   expect(toggle.disabled).toBe(false);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  expect(host.textContent).toContain("执行中");
+  expect(host.textContent).toContain("Read");
   const detail = host.querySelector(".miao-step-detail pre");
   expect(detail?.textContent).toBe("path/to/note.md\nfull contents stay");
   expect(host.querySelector(".miao-step-name")?.textContent).toBe("Read path/to/note.md");
@@ -100,7 +119,7 @@ it("ticks elapsed locally and only offers expansion once work exists", () => {
     segmentSig: "t:t1/Read/-1/0", expanded: false, turnStartedAt: Date.now() - 1000
   }, { setExpanded: () => {} });
   expect(host.querySelector(".miao-inline-work-content")).toBeNull();
-  expect(host.querySelector(".miao-inline-progress-hint")?.textContent).toBe("正在读取文件");
+  expect(host.querySelector(".miao-inline-progress-label")?.textContent).toBe("Read");
 
   destroyInlineProgress(host);
   vi.advanceTimersByTime(5000);
@@ -180,10 +199,11 @@ it("keeps agent prose separate from tool process and supports full output copy t
 it("describes only actual writes as written, distinguishing drafts and conflict outcomes", () => {
   const state = { phase: "done" as const, liveText: "回答" };
   expect(statusLabel(state)).toBe("已完成");
+  expect(statusLabel({ ...state, hasDraft: true })).toBe("已保留草稿");
   expect(statusLabel({ ...state, editRecord: { status: "applied", reverted: false } })).toBe("已写入");
   expect(statusLabel({ ...state, editRecord: { status: "applied", reverted: true } })).toBe("已撤销");
   expect(statusLabel({ ...state, editRecord: { status: "kept", reverted: false } })).toBe("已保留原文");
-  expect(statusLabel({ ...state, phase: "conflict", hasDraft: true })).toBe("正文冲突");
+  expect(statusLabel({ ...state, phase: "conflict", hasDraft: true })).toBe("已保留草稿");
   expect(statusLabel({ ...state, phase: "conflict", hasDraft: true, error: "已停止" })).toBe("已保留草稿");
   expect(statusLabel({ ...state, phase: "stopped" })).toBe("已停止");
 });
@@ -198,7 +218,6 @@ it("keeps command details out of the collapsed row and freezes time across toggl
       { type: "text", text: "正在整理" }
     ] as LiveChatSegment[] };
   syncInlineProgress(host, state, handlers);
-  expect(host.querySelector(".miao-work-toggle")?.textContent).toContain("运行命令");
   expect(host.textContent).not.toContain("commandExecution");
   expect(host.textContent).not.toContain("ls -la");
   expect(host.textContent?.match(/正在整理/g)).toHaveLength(1);
@@ -221,7 +240,7 @@ it("renders pre-tool narration only once when expanding a live command", () => {
       { type: "tools", steps: [{ id: "a", name: "commandExecution", input: "ls" }] }
     ] as LiveChatSegment[] };
   syncInlineProgress(host, state, { setExpanded: vi.fn() });
-  expect(host.textContent).toContain("正在运行命令");
+  expect(host.textContent).toContain("commandExecution");
   expect(host.textContent?.match(/核对中/g)).toHaveLength(1);
   syncInlineProgress(host, { ...state, expanded: true }, { setExpanded: vi.fn() });
   expect(host.textContent?.match(/核对中/g)).toHaveLength(1);

@@ -143,7 +143,7 @@
 .miao-message-label .miao-work-toggle > svg { flex: none; width: 12px; height: 12px; }
 .miao-message-label[data-status="error"] :is(.miao-run-status, button.miao-work-toggle) { color: var(--miao-error-text); }
 .miao-message-label[data-status="stopped"] :is(.miao-run-status, button.miao-work-toggle) { color: var(--text-normal); }
-.miao-markdown, .miao-prose, .miao-error, .miao-runtime-error, .miao-diff-lines,
+.miao-markdown, .miao-prose, .miao-error, .miao-runtime-error,
 .miao-comment-card > blockquote { user-select: text; cursor: text; }
 .miao-message.user { position: relative; }
 .miao-message-actions { grid-row: 1; grid-column: 4; display: flex; align-items: center; margin-inline-start: auto; }
@@ -540,7 +540,7 @@ div.miao-run-status:not(:empty) { margin: 0 0 12px; font-size: 12px; }
   min-width: 0; width: 100%; display: flex; align-items: center; gap: 6px; padding: 5px 6px; text-align: start;
   color: var(--text-normal); background: transparent; border: 0; border-radius: 6px; height: auto; min-height: 32px; font-size: 13px;
 }
-:is(.miao-menu-host, .miao-settings-model-panel) button.miao-menu-item:is([aria-pressed="true"], :hover:not(:disabled), :focus-visible) {
+:is(.miao-menu-host, .miao-settings-model-panel) button.miao-menu-item:is([aria-selected="true"], [aria-pressed="true"], :hover:not(:disabled), :focus-visible) {
   background: var(--miao-hover);
 }
 .miao-menu-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; align-items: stretch; }
@@ -622,7 +622,7 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
   height: 33px; padding: 0 8px; gap: 8px; align-items: center;
 }
 .miao-menu-host.miao-runtime-panel button.miao-menu-item:hover:not(:disabled),
-.miao-menu-host.miao-runtime-panel button.miao-menu-item:focus-visible { background: var(--picker-hover); }
+.miao-menu-host.miao-runtime-panel button.miao-menu-item:is([aria-selected="true"], :focus-visible) { background: var(--picker-hover); }
 .miao-runtime-grid .miao-menu-item > svg { color: var(--picker-fg); flex: none; }
 .miao-runtime-grid :is(.miao-menu-subtext, .miao-runtime-source) {
   font-size: 12px; max-width: 40%; min-width: 0; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -748,26 +748,11 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .miao-comment-head:has(> span.miao-comment-title) > button.miao-text-button:last-child { color: var(--miao-error-text); }
 .miao-comment-footer { padding: 0 8px 8px; }
 .miao-edit-card { min-width: 0; margin-top: 4px; font-size: 12px; color: var(--text-muted); }
-.miao-edit-card.conflict .miao-edit-stat { color: var(--color-orange, #b8701c); }
-.miao-edit-diff summary, .miao-edit-title {
+.miao-edit-title {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 0; min-height: 24px; border-radius: 5px; overflow-wrap: anywhere;
 }
-.miao-edit-diff summary::-webkit-details-marker { display: none; }
-.miao-edit-stat::before { content: "▸"; margin-inline-end: 5px; }
-.miao-edit-diff[open] .miao-edit-stat::before { content: "▾"; }
-.miao-edit-diff summary { cursor: pointer; }
-.miao-edit-diff summary:hover { color: var(--text-normal); }
 .miao-edit-controls { display: inline-flex; flex-wrap: wrap; gap: 2px; align-items: center; margin-inline-start: auto; }
 .miao-edit-card .miao-edit-controls button.miao-text-button { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
-.miao-plus { color: var(--color-green, #29835b); }
-.miao-minus { color: var(--color-red, #c74752); }
-.miao-conflict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px 0; }
-.miao-diff-lines { max-height: min(164px, 29vh); overflow: auto; padding: 2px 0; font: 11px/1.5 var(--font-monospace, monospace); }
-.miao-diff-lines > div { display: grid; grid-template-columns: 17px minmax(0, 1fr); }
-.miao-diff-lines .add { background: color-mix(in srgb, var(--color-green, #29835b) 14%, var(--miao-panel)); }
-.miao-diff-lines .remove { background: color-mix(in srgb, var(--color-red, #c74752) 14%, var(--miao-panel)); }
-.miao-diff-lines span { text-align: center; user-select: none; }
-.miao-diff-lines code { background: transparent; color: var(--text-normal); white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 3px 0 0; }
 :is(.miao-anchor-open, .miao-anchor-selected, .miao-anchor-draft, .miao-title-anchor-open, .miao-title-anchor-selected, .miao-title-anchor-draft) {
   border-radius: 2px; transition: background-color 140ms ease, box-shadow 140ms ease;
 }
@@ -1000,17 +985,6 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .miao-quote-chip-comment { max-width: 8em; opacity: .85; }
 .miao-quote-chip-comment::before { content: "· "; }
 .miao-quote-flash { outline: 2px solid color-mix(in srgb, var(--text-muted) 55%, transparent); outline-offset: 2px; border-radius: 8px; }
-.miao-quote-card {
-  position: fixed; box-sizing: border-box; max-height: calc(100vh - 16px); width: min(280px, calc(100vw - 16px)); padding: 10px; display: grid; gap: 8px;
-  background: var(--miao-panel); border: 1px solid var(--miao-border); border-radius: 10px;
-  box-shadow: 0 1px 3px var(--miao-shadow), 0 5px 13px var(--miao-shadow);
-}
-.miao-quote-card > * { min-width: 0; }
-.miao-quote-card strong { font-size: 12px; color: var(--text-muted); }
-.miao-quote-full { margin: 0; max-height: 120px; overflow: auto; white-space: pre-wrap; font: inherit; font-size: 13px; }
-.miao-quote-card label { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
-.miao-quote-card textarea { width: 100%; min-width: 0; min-height: 56px; resize: none; font: inherit; color: var(--text-normal); }
-.miao-quote-card-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .miao-quote-popup { display: flex; gap: 2px; }
 .miao-selection-toolbar {
   display: flex; position: absolute; pointer-events: auto; background: var(--miao-panel);
@@ -1067,7 +1041,8 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .cm-editor .miao-inline-actions { display: flex; align-items: center; min-width: 0; }
 .cm-editor .miao-inline-bar { position: absolute; top: 2px; right: 0; z-index: 1; pointer-events: auto; }
 .cm-editor .miao-inline-agent { font-weight: 550; color: var(--miao-author-color); padding-inline-start: 3px; }
-.cm-editor .miao-inline-clock { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.cm-editor .miao-inline-clock { display: inline-flex; align-items: center; gap: 3px; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.miao-elapsed { flex: none; font-variant-numeric: tabular-nums; }
 .cm-editor .miao-inline-bar button.miao-inline-cancel { padding: 0; width: 22px; height: 22px; }
 .cm-editor .miao-inline-bar .miao-inline-runtime { color: var(--miao-author-color); }
 .cm-editor .miao-inline-asked, .cm-editor .miao-inline-history-entry > div {
@@ -1108,6 +1083,14 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 }
 .cm-editor .miao-inline-actions button:is(.miao-inline-send, .miao-stop):hover:not(:disabled) {
   color: var(--miao-send-icon); background: color-mix(in srgb, var(--miao-send) 84%, var(--background-primary));
+}
+.miao-composer-tools button.miao-stop,
+.cm-editor .miao-inline-actions button.miao-stop {
+  color: var(--text-normal); background: var(--miao-hover); box-shadow: none;
+}
+.miao-composer-tools button.miao-stop:hover:not(:disabled),
+.cm-editor .miao-inline-actions button.miao-stop:hover:not(:disabled) {
+  color: var(--text-normal); background: var(--background-modifier-hover);
 }
 .cm-editor .miao-inline-block button:disabled { opacity: .45; cursor: default; }
 .cm-editor .miao-inline-queue:not(:empty) { margin-top: 10px; }
@@ -1215,24 +1198,6 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 }
 .cm-editor .miao-inline-conflict {
   margin: 6px 0; display: flex; flex-wrap: wrap; gap: 6px;
-}
-.cm-editor .miao-inline-conflict > :is(details, .miao-inline-status) { flex: 0 0 100%; min-width: 0; }
-.cm-editor .miao-inline-conflict-hunk > summary {
-  cursor: pointer; font: 12px/1.4 var(--font-interface, system-ui); color: var(--text-muted);
-}
-.cm-editor .miao-inline-conflict-grid {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px;
-}
-.cm-editor .miao-inline-conflict-grid pre {
-  margin: 0; padding: 6px 8px; max-height: 120px; overflow: auto;
-  border-radius: 6px; font: 11px/1.4 var(--font-monospace, ui-monospace, monospace);
-  white-space: pre-wrap; word-break: break-word;
-}
-.cm-editor .miao-inline-conflict-grid .is-current {
-  background: color-mix(in srgb, var(--color-red, #e11) 8%, var(--background-primary));
-}
-.cm-editor .miao-inline-conflict-grid .is-proposed {
-  background: color-mix(in srgb, var(--color-green, #0a0) 8%, var(--background-primary));
 }
 .cm-editor .miao-inline-receipt {
   display: flex; gap: 8px; align-items: center; margin: 2px 0 4px;

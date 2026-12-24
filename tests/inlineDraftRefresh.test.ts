@@ -64,8 +64,8 @@ it("keeps a legacy out-of-scope draft available to discard, never to write", asy
     const s = inline.restorePersisted("legacy", { notePath: "n.md", base: "abc", current: "abc", proposed: "Xbc",
       prompt: "old", range: { from: 1, to: 2 } })!;
     expect(s.draft?.proposed).toBe("Xbc");
-    expect(s.error).toContain("Vault Chat");
-    await expect(inline.resolveConflict(s.id, "overwrite")).rejects.toThrow("Vault Chat");
+    expect(s.error).toContain("旧草稿已保留");
+    await expect(inline.resolveConflict(s.id, "overwrite")).rejects.toThrow("旧草稿已保留");
     await inline.resolveConflict(s.id, "keep");
     expect(removed).toBe("legacy");
     expect(s.draft).toBeUndefined();
@@ -101,4 +101,39 @@ it("restores interrupted multi-site work, merges only on confirmation, and undoe
     await reopened.undo(s.id);
     expect(doc).toBe(latest);
   } finally { reopened.dispose(); board.dispose(); }
+});
+
+it("can discuss a restored draft without losing it or overwriting newer work", async () => {
+  const board = new PresenceBoard();
+  let body = "human\nkeep";
+  const cleared: string[] = [];
+  const received: (string | undefined)[] = [];
+  const inline = new InlineAgent({
+    read: async () => body, update: async (_, change) => { body = change(body); },
+    readTitle: async () => "n", renameTitle: async () => "n.md"
+  }, async ({ draft, request, base }) => {
+    received.push(draft?.body);
+    if (request.prompt === "offline") throw new Error("offline");
+    const proposed = request.prompt === "unrelated" ? base.replace("keep", "KEEP") :
+      request.prompt === "finish" ? base.replace("human", "finished") : base;
+    return { text: "answer", status: "done", segments: [], proposed };
+  }, board, () => {}, () => ({ agent: "pi", model: "", thinking: "" }), undefined, undefined, undefined,
+  { save: async () => {}, remove: async id => { cleared.push(id); } });
+  try {
+    const s = inline.restorePersisted("id", { base: "old\nkeep", current: body, proposed: "draft\nkeep",
+      notePath: "n.md", range: { from: 0, to: 3 }, prompt: "rewrite", wholeNote: true })!;
+    await inline.send(s.id, "offline");
+    await inline.send(s.id, "why?");
+    expect(s.liveText).toBe("answer");
+    expect(s.phase).toBe("done");
+    expect(body).toBe("human\nkeep");
+    await inline.send(s.id, "unrelated");
+    expect(body).toBe("human\nKEEP");
+    expect(cleared).toHaveLength(0);
+    await inline.send(s.id, "finish");
+    expect(received).toEqual(Array(4).fill("draft\nkeep"));
+    expect(body).toBe("finished\nKEEP");
+    expect(s.draft).toBeUndefined();
+    expect(cleared).toEqual(["id"]);
+  } finally { inline.dispose(); board.dispose(); }
 });

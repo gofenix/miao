@@ -7,6 +7,8 @@ export type AgentLocation = {
     body: string;
     title?: string;
     source?: string;
+    draft?: string;
+    draftTitle?: string;
   };
   anchor?: HistoryLocation;
   tools: {

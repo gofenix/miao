@@ -5,10 +5,10 @@ export type RuntimeEvent =
   | { type: "tool-start"; id: string; name: string; server?: string; summary: string; target?: string; mutation?: { content: string } | { edits: { oldText: string; newText: string }[] } }
   | { type: "tool-end"; id: string; summary: string; failed: boolean; durationMs?: number }
   | { type: "file-change"; target: string; mutation: { content: string } | { patch: string } }
+  | { type: "status"; label: string }
   | { type: "retry" }
   | { type: "completed" }
   | { type: "error"; message: string };
-export class PiFirstResponseTimeout extends Error {}
 export type Steering = { latestMessageId?: string; used?: boolean; send?: (text: string) => Promise<void> };
 export type RuntimeRequest = {
   onWaiting?: (waiting: boolean) => void;

@@ -19,7 +19,6 @@ export class Draft extends Observable {
   caret = 0;
   epoch = 0;
   focusQuote = false;
-  commentChip?: string;
   beforeQuote?: () => void;
   get quotes(): string[] { return this.chips.map(chip => chip.text); }
   set quotes(values: string[]) {
@@ -30,7 +29,7 @@ export class Draft extends Observable {
     this.caret = partsLength(this.parts);
     this.bump();
   }
-  quote(text: string, source?: QuoteSource, comment = false): string | undefined {
+  quote(text: string, source?: QuoteSource): string | undefined {
     if (!text.trim()) return;
     this.beforeQuote?.();
     const chip: QuoteChip = { id: uid(), text, comment: "", source };
@@ -38,7 +37,6 @@ export class Draft extends Observable {
     this.chips = [...this.chips, chip];
     this.parts = next.parts;
     this.caret = next.caret;
-    this.commentChip = comment ? chip.id : undefined;
     this.focusQuote = true;
     this.syncText();
     this.bump();
@@ -136,7 +134,7 @@ export class Draft extends Observable {
     this.publish();
   }
   clear(): void {
-    this.chips = []; this.parts = []; this.caret = 0; this.focusQuote = false; this.commentChip = undefined;
+    this.chips = []; this.parts = []; this.caret = 0; this.focusQuote = false;
     this.text = ""; this.attachments = []; this.bump(); this.publish();
   }
   dispose(actions: UIActions): void {
@@ -144,6 +142,20 @@ export class Draft extends Observable {
     for (const file of this.attachments) void actions.remove(file.path).catch(actions.report);
     this.clear();
   }
+}
+export function commentComposerInput(root: ParentNode | null | undefined): HTMLElement | undefined {
+  return root?.querySelector<HTMLElement>("[data-miao-draft] .miao-composer-input, .miao-comment-card.is-selected .miao-composer-input") ?? undefined;
+}
+export function commentDraftFilled(root: ParentNode | null | undefined): boolean {
+  if (!root) return false;
+  const scopes = [...root.querySelectorAll<HTMLElement>("[data-miao-draft], .miao-comment-card.is-selected")];
+  for (const scope of scopes.length ? scopes : [root as HTMLElement]) {
+    const input = scope.querySelector?.<HTMLElement>(".miao-composer-input");
+    if (!input) continue;
+    const text = (input.textContent ?? "").replace(/\u00a0/g, " ").trim();
+    if (text || input.querySelector("[data-miao-quote-id]") || scope.querySelector?.(".miao-thumbnails")) return true;
+  }
+  return false;
 }
 export function refill(draft: Draft, text: string | undefined, actions: UIActions) {
   if (!text) return actions.report(new Error("没有可编辑的文字。"));

@@ -28,6 +28,27 @@ describe("zero injection across engines", () => {
     expect(seen[0]?.instructions).toBeUndefined();
   });
 
+  it("exposes pending drafts as separate files without priming the prompt or write targets", async () => {
+    let files: Record<string, string> = {};
+    const run = docAgentRunner(async (cwd, request, observer) => {
+      const ctx = JSON.parse(await readFile(path.join(cwd, "context.json"), "utf8"));
+      files = Object.fromEntries(await Promise.all(Object.entries<string>(ctx.files).map(async ([key, file]) =>
+        [key, await readFile(path.join(cwd, file), "utf8")])));
+      expect(request.prompt).toBe("what changed?");
+      expect(request.instructions).toBeUndefined();
+      observer.event({ type: "text", delta: "ok" });
+    }, x => x);
+    const block = { from: 0, to: 4 };
+    const result = await run({
+      note: { path: "n.md", title: "n" }, base: "body", block, draft: { body: "partial", title: "old" },
+      thread: { id: "t", anchor: makeAnchor("body", block)!, messages: [] },
+      request: { prompt: "what changed?", signal: new AbortController().signal, images: [] },
+      onLive: vi.fn()
+    });
+    expect(files).toEqual({ body: "body", source: "body", title: "n", draft: "partial", draftTitle: "old" });
+    expect(result).toMatchObject({ status: "done", proposed: "body", proposedTitle: undefined });
+  });
+
   it("does not wrap vault chat prompts or inject vault system instructions", async () => {
     const calls: TurnRequest[] = [];
     const chat = new VaultChat(

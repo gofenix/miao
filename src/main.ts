@@ -1,4 +1,5 @@
-import { Companion, type Finding } from "./core/companion";
+import { inlineSelection } from "./editor/inlineSelection";
+import { Companion, type Finding, type Signal } from "./core/companion";
 import { followUp, noteSnapshot } from "./runtime/followUp";
 import { MIAO_ICON, ribbonCat } from "./ui/miao";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { commentEditorExtension, focusEditorDraft, revealEditorComment } from ".
 import type { CommentBridge } from "./editor/commentRail";
 import { editLocationFlash, flashEditLine } from "./editor/editLocationFlash";
 import { appliedEditExtension, receiptGroups, revealSlash } from "./editor/appliedEditExtension";
+import { processLength } from "./editor/inlineProgress";
 import { focusInlineCompose, inlineAiEditorExtension } from "./editor/inlineAiExtension";
 import { presenceEditorExtension } from "./editor/presenceExtension";
 import { ReadingCommentLayer } from "./editor/readingCommentLayer";
@@ -257,6 +259,7 @@ export default class MiaoObsidian extends Plugin {
         if (this.disposed || !this.preferences.enabled[agent] || watch.expires <= Date.now()) throw new Error("已停用或到期。");
         return followUp(this.adapter.getBasePath(), watch, found, signal, notes);
       },
+      isVisible: signal => this.isSignalVisible(signal),
       deliver: async (watch, text, valid) => {
         const origin = watch.origin!, path = watch.paths[0]!, agent = watch.runtime.agent;
         if (origin.kind === "chat") return this.chat.followReply(origin.target, agent, path, text, valid);
@@ -265,6 +268,11 @@ export default class MiaoObsidian extends Plugin {
       },
       report: this.report
     }, saved ?? undefined);
+    this.register(this.companion.subscribe(() => {
+      this.syncAckListeners();
+      if (this.hasActiveContextUnread()) this.scheduleAck(true);
+    }));
+    this.syncAckListeners();
     // Slash, comments, vault-chat restore and undo share one per-note gate.
     const noteGate = new NoteGate(path => this.app.vault.getAbstractFileByPath(path));
     this.chat = new VaultChat(new ChatStore(this.storage), (request, observer) => this.execute(this.adapter.getBasePath(), request, observer),
@@ -292,10 +300,11 @@ export default class MiaoObsidian extends Plugin {
       return !!(draft?.text || draft?.quotes.length || draft?.attachments.length || draft?.pending);
     }, (path, id, reply) => {
       if (this.disposed) return;
-      const attention = reply.editRecord?.status === "conflict" || reply.status === "error";
-      if (!attention && this.inView(`[data-miao-message="${CSS.escape(reply.id)}"]`)) return;
+      const conflict = reply.editRecord?.status === "conflict";
+      const attention = reply.status === "error";
+      if (this.inView(`.miao-comment-message[data-miao-message="${CSS.escape(reply.id)}"]`)) return;
       this.companion.add({ kind: "comment", path, target: id, message: reply.id, attention,
-        title: (reply.agent ? AGENT_DISPLAY[reply.agent] : "Agent") + (attention ? " · 评论需处理" : " · 评论有回复") });
+        title: (reply.agent ? AGENT_DISPLAY[reply.agent] : "Agent") + (conflict ? " · 已保留草稿" : attention ? " · 评论需处理" : " · 评论有回复") });
     }, (path, thread, reply) => {
       const edit = reply.editRecord;
       if (this.disposed || !edit) return;
@@ -335,12 +344,12 @@ export default class MiaoObsidian extends Plugin {
       for (const [id, draft] of Object.entries(pending)) this.inline.restorePersisted(id, draft);
     }).catch(this.report);
     if (this.disposed) return;
-    // A user opening the original thread is also an acknowledgement.
-    let lastSelected: string | undefined;
+    // Naturally clear unread comment alerts when threads are revisited or conflicts are resolved.
     this.register(this.comments.subscribe(() => {
-      if (lastSelected === this.comments.selected) return;
-      lastSelected = this.comments.selected;
-      if (lastSelected) this.acknowledge("comment", lastSelected);
+      this.reconcileCommentUnread();
+      if (this.companion.data.findings.some(f => !f.read && f.kind === "comment" && (!f.path || f.path === this.comments.path))) {
+        this.scheduleAck(true);
+      }
     }));
     this.register(this.comments.subscribe(this.syncCommentViews));
     this.register(this.comments.subscribe(this.syncPresence));
@@ -354,10 +363,11 @@ export default class MiaoObsidian extends Plugin {
     };
     this.inline.onFinished = session => {
       if (this.disposed || !["done","conflict","error"].includes(session.phase)) return;
-      const attention = session.phase !== "done";
-      if (!attention && !session.quiet && this.inView(`[data-miao-inline="${CSS.escape(session.id)}"]`)) return;
+      const conflict = session.phase === "conflict";
+      const attention = session.phase === "error";
+      if (this.isSlashVisible(session.id, session.notePath)) return;
       this.companion.add({ kind: "slash", target: session.id, path: session.notePath, attention,
-        title: "AI 写作 · " + (attention ? "需处理" : session.editRecord?.status === "applied" ? "已写入" : "已回复") });
+        title: "AI 写作 · " + (conflict ? "已保留草稿" : attention ? "需处理" : session.editRecord?.status === "applied" ? "已写入" : "已回复") });
     };
     this.chat.onDeleted = id => {
       this.companion.forget("chat", id);
@@ -366,12 +376,13 @@ export default class MiaoObsidian extends Plugin {
       this.chatDrafts.delete(id);
     };
     this.register(this.chat.subscribe(this.syncPresence));
-    let lastChat: string | undefined;
     this.register(this.chat.subscribe(() => {
       this.syncChatRuntime();
-      if (lastChat === this.chat.session?.id) return;
-      lastChat = this.chat.session?.id;
-      if (lastChat) this.acknowledge("chat", lastChat);
+      const id = this.chat.session?.id;
+      if (id && this.shape !== "minimized" && this.shape !== "collapsed" &&
+          this.companion.data.findings.some(f => !f.read && f.kind === "chat" && f.target === id)) {
+        this.scheduleAck(true);
+      }
     }));
     this.register(this.chatRuntime.subscribe(() => {
       if (this.disposed || this.chatRuntimeBinder.applying) return;
@@ -401,7 +412,7 @@ export default class MiaoObsidian extends Plugin {
       }
     }));
     this.registerEditorExtension(inlineAiEditorExtension({
-      inline: this.inline, path: editorPath, report: this.report, runtime: this.runtimeSelection
+      inline: this.inline, ui: this.actions, path: editorPath, report: this.report, runtime: this.runtimeSelection
     }));
     this.addSettingTab(new MiaoSettingsTab(this.app, this, {
       preferences: this.preferences,
@@ -447,13 +458,18 @@ export default class MiaoObsidian extends Plugin {
       this.syncFile(file ?? workspace.getActiveFile());
       this.authorEditors.refresh();
       this.syncReadingAuthors();
+      if (this.hasReadableUnread()) this.scheduleAck(true);
     }));
     this.registerEvent(workspace.on("layout-change", this.syncReadingAuthors));
     this.registerEvent(workspace.on("active-leaf-change", leaf => {
       if (leaf?.view instanceof MarkdownView && leaf.view.file) this.syncFile(leaf.view.file);
       else this.syncCommentViews();
+      if (this.hasReadableUnread()) this.scheduleAck(true);
     }));
-    this.registerEvent(workspace.on("layout-change", this.syncCommentViews));
+    this.registerEvent(workspace.on("layout-change", () => {
+      this.syncCommentViews();
+      if (this.hasReadableUnread()) this.scheduleAck(true);
+    }));
     this.registerEvent(workspace.on("editor-change", (_editor, info) => {
       if (info.file?.path === this.comments.path) this.comments.contentsEdited();
     }));
@@ -517,6 +533,7 @@ export default class MiaoObsidian extends Plugin {
   }
   override onunload(): void {
     this.disposed = true;
+    this.syncAckListeners();
     this.companion?.dispose();
     for (const action of this.commentActions) action.remove();
     this.commentActions.clear();
@@ -775,8 +792,14 @@ export default class MiaoObsidian extends Plugin {
         return this.companion.follow(origin, path, request.runtime ?? this.chatRuntime.value, action, followSource?.());
       }
       const result = await this.comments.leaveAgentComment(path, agent, action, request.commentThreadId, valid);
-      if (valid()) this.companion.add({ kind: "comment", path, target: result.threadId, message: result.messageId,
-        title: AGENT_DISPLAY[agent] + " · " + action.text.slice(0, 72) });
+      if (valid()) {
+        const signal: Signal = { kind: "comment", path, target: result.threadId, message: result.messageId,
+          title: AGENT_DISPLAY[agent] + " · " + action.text.slice(0, 72) };
+        if (!this.isSignalVisible(signal)) {
+          this.companion.add(signal);
+          this.scheduleAck(true);
+        }
+      }
       return result;
     } : undefined;
     const binding = await bindConversation(request, history ?? [], this.historyTool, this.piHistoryExtension, readLatest, act).catch(this.report);
@@ -842,26 +865,11 @@ export default class MiaoObsidian extends Plugin {
     const source = path && this.comments.active.size ? this.findEditor(path)?.getValue() : undefined;
     syncWorkPresence(this.presence, this.comments, this.chat, source);
   };
-  /**
-   * Create/focus one teal AI block at the caret. Obsidian's slash/command
-   * runner usually clears `/query` before calling us; scrub only a lone
-   * leftover slash token on the current line so body text is never touched.
-   */
   private openInlineAi(editor: Editor, view: MarkdownView): void {
     const path = view.file?.path;
     if (!path || !this.inline) return;
-    const start = editor.getCursor("from"), end = editor.getCursor("to");
-    let from = editor.posToOffset(start), to = editor.posToOffset(end);
-    if (from === to) {
-      const line = editor.getLine(start.line);
-      // A selected slash token is prose; only clean up a leftover command at the caret.
-      if (start.ch === line.length && /^\/[^\s/]*$/.test(line)) {
-        const lineStart = { line: start.line, ch: 0 };
-        editor.replaceRange("", lineStart, start);
-        from = to = editor.posToOffset(lineStart);
-      }
-    }
-    const session = this.inline.openCompose(path, { from, to }, "", editor.getValue());
+    const { range, snapshot } = inlineSelection(editor);
+    const session = this.inline.openCompose(path, range, "", snapshot);
     focusInlineCompose(session.id);
   }
   private syncCommentViews = (): void => {
@@ -983,11 +991,15 @@ export default class MiaoObsidian extends Plugin {
 
   private syncInlineReceipts = (): void => {
     this.syncPresence();
+    this.reconcileSlashUnread();
     for (const entry of this.applied.list()) {
       if (entry.source !== "slash") continue;
       const session = this.inline.sessions.get(entry.id.slice("slash:".length));
       if (session?.editRecord?.status !== "applied" || session.editRecord.reverted) this.applied.remove(entry.id);
       else this.applied.setHidden(entry.id, !session.quiet);
+    }
+    if (this.companion?.data.findings.some(f => !f.read && f.kind === "slash" && (!f.path || f.path === this.lastFile?.path))) {
+      this.scheduleAck(true);
     }
   };
 
@@ -1023,7 +1035,7 @@ export default class MiaoObsidian extends Plugin {
       ranges,
       author,
       actions: {
-        viewProcess: () => {
+        viewProcess: processLength(session?.segments ?? []) === 0 ? undefined : () => {
           if (this.disposed) return;
           revealBlock();
           this.inline.setExpanded(sessionId, true);
@@ -1115,10 +1127,7 @@ export default class MiaoObsidian extends Plugin {
           root.querySelector(`[data-comment-id="${CSS.escape(id)}"]`);
         if (!card && attempt < 12) { doc.defaultView?.requestAnimationFrame(() => find(attempt + 1)); return; }
         if (!review) card?.querySelector<HTMLElement>(".miao-composer-input, textarea")?.focus({ preventScroll: true });
-        else {
-          const diff = card?.querySelector<HTMLDetailsElement>(`[data-miao-message="${CSS.escape(messageId)}"] details.miao-edit-diff`);
-          if (diff) { diff.open = true; diff.scrollIntoView({ block: "nearest" }); }
-        }
+        else card?.querySelector(`[data-miao-message="${CSS.escape(messageId)}"]`)?.scrollIntoView({ block: "nearest" });
       };
       doc.defaultView?.requestAnimationFrame(() => find(0));
     };
@@ -1388,22 +1397,150 @@ export default class MiaoObsidian extends Plugin {
     } else view.setEphemeralState({ line });
   }
 
-  private acknowledge(kind: "comment" | "chat", target: string) {
-    const found = this.companion.unread.find(f => f.kind === kind && f.target === target);
-    if (!found) return;
-    requestAnimationFrame(() => {
-      if (!this.disposed && this.inView(`[data-miao-message="${CSS.escape(found.message ?? "")}"]`))
-        this.companion.seen(found);
+  private ackFrame?: number;
+  private ackFollowFrame?: number;
+  private ackListening = false;
+  private readonly onAckFocus = () => { this.scheduleAck(); };
+  private readonly onAckVisibility = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") this.scheduleAck();
+  };
+  private readonly onAckScroll = (event: Event) => {
+    const target = event.target;
+    if (target instanceof Element && target.matches(".miao-chat-log, .miao-comment-messages, .miao-rail-scroll, .miao-comment-list, .cm-scroller, .markdown-preview-view")) {
+      this.scheduleAck();
+    }
+  };
+
+  private hasReadableUnread(): boolean {
+    return !!this.companion?.data.findings.some(f => !f.read && f.kind !== "watch");
+  }
+
+  private hasActiveContextUnread(): boolean {
+    return !!this.companion?.data.findings.some(f => !f.read && (
+      (f.kind === "chat" && this.shape !== "minimized" && this.shape !== "collapsed" && this.chat?.session?.id === f.target) ||
+      (f.kind === "comment" && (!f.path || this.comments?.path === f.path)) ||
+      (f.kind === "slash" && (!f.path || this.lastFile?.path === f.path))
+    ));
+  }
+
+  private syncAckListeners = (): void => {
+    const want = !this.disposed && this.hasReadableUnread() && typeof window !== "undefined" && typeof document !== "undefined";
+    if (want === this.ackListening) return;
+    this.ackListening = want;
+    if (want) {
+      window.addEventListener("focus", this.onAckFocus);
+      document.addEventListener("visibilitychange", this.onAckVisibility);
+      document.addEventListener("scroll", this.onAckScroll, { capture: true, passive: true });
+    } else {
+      window.removeEventListener("focus", this.onAckFocus);
+      document.removeEventListener("visibilitychange", this.onAckVisibility);
+      document.removeEventListener("scroll", this.onAckScroll, true);
+      if (this.ackFrame != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.ackFrame);
+      if (this.ackFollowFrame != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.ackFollowFrame);
+      this.ackFrame = undefined;
+      this.ackFollowFrame = undefined;
+    }
+  };
+
+  private scheduleAck = (followUp = false): void => {
+    if (this.disposed || !this.hasReadableUnread() || typeof requestAnimationFrame !== "function") return;
+    if (typeof document === "undefined" || document.visibilityState === "hidden" || !document.hasFocus()) return;
+    if (this.ackFrame != null) return;
+    this.ackFrame = requestAnimationFrame(() => {
+      this.ackFrame = undefined;
+      if (this.disposed) return;
+      this.acknowledgeVisible();
+      if (followUp && this.hasActiveContextUnread() && this.ackFollowFrame == null &&
+          document.visibilityState !== "hidden" && document.hasFocus()) {
+        this.ackFollowFrame = requestAnimationFrame(() => {
+          this.ackFollowFrame = undefined;
+          if (!this.disposed) this.acknowledgeVisible();
+        });
+      }
+    });
+  };
+
+  private acknowledgeVisible(): void {
+    if (this.disposed || !this.hasReadableUnread()) return;
+    if (typeof document === "undefined" || document.visibilityState === "hidden" || !document.hasFocus()) return;
+    this.companion.seenWhere(f => f.kind !== "watch" && this.isSignalVisible(f));
+  }
+
+  private reconcileCommentUnread(): void {
+    if (this.disposed || !this.companion || !this.comments?.path) return;
+    const path = this.comments.path;
+    this.companion.seenWhere(f => {
+      if (f.kind !== "comment" || !f.attention || (f.path && f.path !== path)) return false;
+      const thread = this.comments.threads.find(item => item.id === f.target);
+      if (!thread || thread.resolvedAt != null || thread.deleted) return true;
+      const msg = f.message ? thread.messages.find(item => item.id === f.message) : undefined;
+      return !!msg?.editRecord && msg.editRecord.status !== "conflict";
     });
   }
 
+  private reconcileSlashUnread(): void {
+    if (this.disposed || !this.companion || !this.inline) return;
+    const focused = typeof document !== "undefined" && document.visibilityState !== "hidden" && document.hasFocus();
+    this.companion.seenWhere(f => {
+      if (f.kind !== "slash") return false;
+      const session = this.inline.sessions.get(f.target);
+      if (!session) return focused && !!f.path && this.lastFile?.path === f.path;
+      return session.expanded || session.phase === "compose" || session.phase === "running" ||
+        session.phase === "writing" || !!session.editRecord?.reverted || (!!f.attention && session.phase === "done");
+    });
+  }
+
+  private isSignalVisible(signal: Signal): boolean {
+    if (signal.kind === "chat") {
+      if (this.shape === "minimized" || this.shape === "collapsed" || this.chat?.session?.id !== signal.target || !signal.message) return false;
+      return this.inView(`.miao-chat [data-miao-message="${CSS.escape(signal.message)}"]`);
+    }
+    if (signal.kind === "comment") {
+      if (signal.path && this.comments?.path !== signal.path) return false;
+      if (signal.message) return this.inView(`.miao-comment-message[data-miao-message="${CSS.escape(signal.message)}"]`);
+      return this.inView(`[data-comment-id="${CSS.escape(signal.target)}"]`);
+    }
+    if (signal.kind === "slash") return this.isSlashVisible(signal.target, signal.path);
+    return false;
+  }
+
+  private isSlashVisible(sessionId: string, notePath?: string): boolean {
+    if (typeof document === "undefined" || document.visibilityState === "hidden" || !document.hasFocus()) return false;
+    const escaped = CSS.escape(sessionId);
+    if (this.inView(`[data-miao-inline="${escaped}"]`)) return true;
+    if (this.inView(`[data-miao-applied="${CSS.escape("slash:" + sessionId)}"]`)) return true;
+    const session = this.inline?.sessions.get(sessionId);
+    const path = session?.notePath ?? notePath;
+    if (!session || !path || this.lastFile?.path !== path) return false;
+    const cm = (this.findEditor(path) as { cm?: import("@codemirror/view").EditorView } | undefined)?.cm;
+    if (!cm?.dom?.isConnected) return false;
+    const rect = cm.scrollDOM?.getBoundingClientRect?.();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    const pos = Math.max(0, Math.min(session.range.from, cm.state.doc.length));
+    let coords: { top: number; bottom: number } | null = null;
+    try { coords = cm.coordsAtPos(pos); } catch { return false; }
+    if (!coords) return false;
+    const top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
+    return coords.top < bottom && coords.bottom > top;
+  }
+
   private inView(selector: string) {
-    if (!document.hasFocus()) return false;
+    if (typeof document === "undefined" || document.visibilityState === "hidden" || !document.hasFocus()) return false;
     const el = document.querySelector(selector);
     if (!el || el.closest('[aria-hidden="true"]') || !el.getClientRects().length) return false;
     const box = el.getBoundingClientRect();
-    const viewport = el.closest(".miao-chat-log, .cm-scroller")?.getBoundingClientRect();
-    return box.bottom <= (viewport?.bottom ?? window.innerHeight) + 2 && box.bottom > (viewport?.top ?? 0);
+    if (box.width <= 0 || box.height <= 0) return false;
+    let top = 0, bottom = window.innerHeight;
+    for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+      if (!parent.matches(".miao-chat-log, .miao-comment-messages, .miao-rail-scroll, .miao-comment-list, .cm-scroller, .markdown-preview-view")) continue;
+      const rect = parent.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      top = Math.max(top, rect.top);
+      bottom = Math.min(bottom, rect.bottom);
+      if (bottom <= top) return false;
+    }
+    const overlap = Math.min(box.bottom, bottom) - Math.max(box.top, top);
+    return overlap >= Math.min(24, box.height / 2);
   }
 
   private async jumpToFinding(item: Finding) {
@@ -1411,7 +1548,9 @@ export default class MiaoObsidian extends Plugin {
       await this.chat.select(item.target);
       if (this.chat.session?.id !== item.target) throw new Error("找不到原对话。");
       await this.setShape(this.shape === "docked" ? "docked" : "expanded");
-      requestAnimationFrame(() => document.querySelector(`[data-miao-message="${CSS.escape(item.message ?? "")}"]`)?.scrollIntoView({ block: "center" }));
+      if (item.message) {
+        requestAnimationFrame(() => document.querySelector(`.miao-chat [data-miao-message="${CSS.escape(item.message!)}"]`)?.scrollIntoView({ block: "center" }));
+      }
     } else if (item.kind === "comment") {
       await this.openCommentLink(item.path, item.target);
     } else if (item.kind === "slash" && item.path) {
@@ -1435,9 +1574,13 @@ export default class MiaoObsidian extends Plugin {
   }
 
   private chatProps = (): ChatProps => ({
-    companion: { board: this.companion, jump: item => {
-      void this.jumpToFinding(item).then(() => this.companion.seen(item)).catch(this.report);
-    } },
+    companion: {
+      board: this.companion,
+      jump: item => {
+        void this.jumpToFinding(item).then(() => this.companion.seen(item)).catch(this.report);
+      },
+      checkVisible: () => this.scheduleAck()
+    },
     chat: this.chat, shape: this.shape, setShape: shape => void this.setShape(shape).catch(this.report),
     draft: this.chatDraft(), draftFor: this.chatDraft, currentNote: this.noteContext, currentNoteView: this.currentNoteView, actions: this.actions,
     openFile: this.openFile,
@@ -1498,11 +1641,13 @@ export default class MiaoObsidian extends Plugin {
         throw error;
       }).finally(() => { this.dockRequest = undefined; });
       await this.dockRequest;
+      if (this.hasReadableUnread()) this.scheduleAck(true);
     } else {
       this.shape = shape;
       this.lastFloating = shape;
       workspace.detachLeavesOfType(CHAT_VIEW);
       this.refresh();
+      if (shape === "expanded" && this.hasReadableUnread()) this.scheduleAck(true);
     }
   }
   private toggleChat(): void {

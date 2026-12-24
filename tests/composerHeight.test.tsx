@@ -65,6 +65,7 @@ it.each([
   try {
     expect(host.querySelector(".miao-follow-actions")).toBeNull();
     expect(host.querySelector('[aria-label="排队发送"]')).toBeTruthy();
+    expect(host.querySelector('[aria-label="发送方式"]')).toBeNull();
     expect(host.querySelector('[aria-label="停止生成"]')).toBeTruthy();
     await act(async () => {
       host.querySelector(".miao-composer-input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));

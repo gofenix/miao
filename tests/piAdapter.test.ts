@@ -1,5 +1,5 @@
 import { promptWithHandoff } from "../src/core/handoff";
-import { Stdio } from "../src/runtime/stdio";
+import { Stdio, responseWatch } from "../src/runtime/stdio";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runTurn, type TurnExecutor } from "../src/runtime/runTurn";
@@ -16,6 +16,26 @@ function quietTool() {
   return events;
 }
 afterEach(() => vi.useRealTimers());
+
+it("keeps the startup deadline separate from idle notifications after dispatch", () => {
+  vi.useFakeTimers();
+  const onWaiting = vi.fn(), timeout = vi.fn();
+  const watch = responseWatch({ ...request, onWaiting }, 180_000, timeout);
+  vi.advanceTimersByTime(120_000);
+  expect(timeout).not.toHaveBeenCalled();
+  expect(onWaiting).not.toHaveBeenCalled();
+  watch.started();
+  vi.advanceTimersByTime(59_999);
+  expect(onWaiting).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(onWaiting.mock.calls).toEqual([[true]]);
+  vi.advanceTimersByTime(180_000);
+  watch.touch();
+  expect(onWaiting.mock.calls).toEqual([[true], [false]]);
+  expect(timeout).not.toHaveBeenCalled();
+  watch.clear();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it("builds the Pi argument vector without shell interpolation or system-prompt injection", () => {
   expect(piArguments({ ...request, sessionId: "sid", sessionDir: "/session dir", model: " model ", thinking: "high",
@@ -84,15 +104,17 @@ it.skipIf(process.platform === "win32")("sends steer through Pi RPC and waits fo
 
 describe.skipIf(process.platform === "win32")("Pi first response", () => {
   const input = { prompt: "silent", signal: new AbortController().signal, instructions: "", images: [], steering: {} };
-  it("retires the silent worker and retries only once even on a new session", async () => {
-    const adapter = new PiAdapter(2000, 60);
+  it("reports silence and lets the user stop without replaying the request", async () => {
+    const adapter = new PiAdapter(800);
     const execute = vi.fn<TurnExecutor>((turn, events) => adapter.run({ ...request, ...turn }, events));
+    const controller = new AbortController();
+    const onWaiting = vi.fn((waiting: boolean) => { if (waiting) controller.abort(); });
     const update = vi.fn();
-    const result = await runTurn(execute, input, update);
-    expect(result.status).toBe("error");
-    expect(result.error).toContain("首个响应超时");
-    expect(execute).toHaveBeenCalledTimes(2);
-    expect(update).toHaveBeenCalledWith([], "", true);
+    const result = await runTurn(execute, { ...input, signal: controller.signal, onWaiting }, update);
+    expect(result.status).toBe("stopped");
+    expect(onWaiting.mock.calls).toEqual([[true], [false]]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls.some(call => call[2])).toBe(false);
   });
   it.each(["rpc", "json"])("reports a quiet %s tool once, then resumes after both deadlines", async mode => {
     const adapter = new PiAdapter(), onWaiting = vi.fn();

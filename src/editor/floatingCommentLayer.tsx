@@ -3,6 +3,7 @@ import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { makeAnchor, resolveAnchor } from "../core/anchorEngine";
 import type { CommentThread, Range, TextAnchor } from "../core/types";
+import { commentComposerInput, commentDraftFilled } from "../ui/shared";
 import { commentLabel, commentRail, commentScrollBehavior, orderVisibleComments, type CommentBridge, type VisibleComment } from "./commentRail";
 import { documentCommentOrder, type CommentAnchorBox } from "./layout";
 import { SelectionToolbar, type ToolbarPosition } from "./selection";
@@ -190,7 +191,7 @@ class FloatingCommentLayer {
     if (this.active()) this.schedule();
   };
   private escapeSelection = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !this.active()) return;
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !this.active()) return;
     const title = this.titleSelection();
     if (title && this.dismissedTitle !== title.key && this.el.querySelector(".miao-selection-toolbar")) {
       this.dismissedTitle = title.key;
@@ -211,6 +212,7 @@ class FloatingCommentLayer {
     const { comments } = this.bridge.ui();
     if (comments.rebindArmed) comments.cancelRebind();
     if (comments.selected || (comments.draft && this.el.querySelector("[data-miao-draft]"))) {
+      if (commentDraftFilled(this.el)) return;
       event.preventDefault();
       if (comments.selected) comments.select(undefined);
       else comments.dismissDraft();
@@ -302,7 +304,16 @@ class FloatingCommentLayer {
   private select = (id: string) => {
     this.bridge.ui().comments.selectInRail(id);
     this.bridge.avoidChat();
+    this.focusComment();
   };
+  private focusComment(): void {
+    if (this.destroyed) return;
+    if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
+    this.frame = undefined;
+    this.draw();
+    commentComposerInput(this.el)?.focus({ preventScroll: true });
+    if (this.view.hasFocus) this.view.contentDOM.blur();
+  }
   jump = (id: string) => {
     const { comments } = this.bridge.ui(), { view } = this;
     const thread = id === "draft" ? comments.draft : comments.threads.find(item => item.id === id);
@@ -379,7 +390,7 @@ class FloatingCommentLayer {
     if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
     this.frame = undefined;
     this.draw();
-    this.el.querySelector<HTMLTextAreaElement>("[data-miao-draft] textarea")?.focus({ preventScroll: true });
+    commentComposerInput(this.el)?.focus({ preventScroll: true });
     // An offscreen or disabled draft must never leave the selected note editable by accident.
     if (this.view.hasFocus) this.view.contentDOM.blur();
   }

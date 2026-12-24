@@ -54,24 +54,8 @@ export function syncWorkPresence(board: PresenceBoard, comments: Comments, chat:
       });
       seen.add(id);
     }
-    // Attached current note with no concrete file event yet — show approximate presence.
-    const attached = activeChat.item.note?.path ?? activeChat.item.sourcePath;
-    if (attached && !activeChat.changes.has(attached)) {
-      const id = "chat:" + activeChat.chatId + ":note";
-      board.upsert({
-        id,
-        agent,
-        source: "chat",
-        notePath: attached,
-        range: undefined,
-        approximate: true,
-        label: agentLabel(agent) + " · 知识库对话",
-        phase: "working",
-        taskId: activeChat.chatId,
-        startedAt: activeChat.at
-      });
-      seen.add(id);
-    }
+    // Only mirror concrete file events; pure Q&A (attached or detached) must not
+    // display note-editing presence on the active document.
   }
 
   for (const entry of board.list()) {

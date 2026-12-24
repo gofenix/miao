@@ -1,4 +1,4 @@
-import { elapsedText, toolSummary } from "../ui/toolSummary";
+import { elapsedText, liveStatus } from "../ui/toolSummary";
 import type { CommentEditRecord, LiveChatSegment, ToolStep } from "../core/types";
 import type { InlinePhase } from "../core/inlineAgent";
 
@@ -10,6 +10,7 @@ export type InlineProgressState = {
   segmentSig: string;
   expanded: boolean;
   waiting?: boolean;
+  nativeStatus?: string;
   retrying?: boolean;
   /** Wall clock when the current send/turn began (not compose draft time). */
   turnStartedAt?: number;
@@ -28,6 +29,14 @@ export type InlineProgressHandlers = {
 const elapsedTimers = new WeakMap<HTMLElement, ReturnType<typeof setInterval>>();
 const openSteps = new WeakMap<HTMLElement, Set<string>>();
 
+const deferred = new WeakMap<HTMLElement, () => void>();
+
+function selected(content: HTMLElement): boolean {
+  const selection = content.ownerDocument.getSelection();
+  return !!selection && !selection.isCollapsed && selection.rangeCount > 0 &&
+    selection.getRangeAt(0).intersectsNode(content);
+}
+
 const ICON = {
   chevron: "m9 6 6 6-6 6",
   check: "m5 12 4 4L19 6",
@@ -44,54 +53,20 @@ export function processLength(segments: LiveChatSegment[]): number {
   return 0;
 }
 
-export function statusLabel(state: Pick<InlineProgressState, "phase" | "waiting" | "retrying" | "liveText" | "segments" | "editRecord" | "hasDraft" | "error">): string {
+export function statusLabel(state: Pick<InlineProgressState, "phase" | "nativeStatus" | "waiting" | "retrying" | "liveText" | "segments" | "editRecord" | "hasDraft" | "error">): string {
   if (state.phase === "writing") return "写入中";
   if (state.phase === "done") {
+    if (state.hasDraft) return "已保留草稿";
     if (state.editRecord?.reverted) return "已撤销";
     if (state.editRecord?.status === "kept") return "已保留原文";
     return state.editRecord?.status === "applied" ? "已写入" : "已完成";
   }
   if (state.phase === "stopped") return "已停止";
   if (state.phase === "error") return "运行失败";
-  if (state.phase === "conflict") return state.hasDraft && state.error ? "已保留草稿" : "正文冲突";
-  if (state.phase !== "running") return "";
-  if (state.waiting) return "仍在等待响应";
-  if (state.retrying) return "重试中";
-  const pending = latestPendingTool(state.segments);
-  if (pending) return "执行中";
-  if (state.segments?.length || state.liveText.trim()) return "生成中";
-  return "等待响应";
-}
-
-// The reply itself lives below the progress row. Never echo text or tool arguments here.
-export function latestActivity(segments: LiveChatSegment[] | undefined, finished = false): string {
-  if (!segments?.length) return "";
-  const pending = !finished && latestPendingTool(segments);
-  if (pending) {
-    switch (pending.name.toLowerCase()) {
-      case "bash": case "commandexecution": case "shell": return "运行命令";
-      case "read": case "read_file": return "读取文件";
-      case "grep": case "glob": case "find": case "websearch": return "搜索";
-      case "edit": case "write": case "multiedit": case "filechange": return "修改文件";
-      default: return "调用工具";
-    }
-  }
-  const steps = segments.flatMap(segment => segment.type === "tools" ? segment.steps : []);
-  const summary = toolSummary(steps, finished);
-  return /[a-z]/i.test(summary.label) ? "工具调用 " + steps.length + " 次" : summary.label;
-}
-
-function latestPendingTool(segments: LiveChatSegment[] | undefined): ToolStep | undefined {
-  if (!segments) return undefined;
-  for (let i = segments.length - 1; i >= 0; i--) {
-    const seg = segments[i];
-    if (seg?.type !== "tools") continue;
-    for (let j = seg.steps.length - 1; j >= 0; j--) {
-      const step = seg.steps[j]!;
-      if (step.output === undefined && !step.failed) return step;
-    }
-  }
-  return undefined;
+  if (state.phase === "conflict") return "已保留草稿";
+  return state.phase === "running"
+    ? liveStatus(state.segments, state.liveText, state.nativeStatus, state.waiting, state.retrying)
+    : "";
 }
 
 function svg(name: keyof typeof ICON, size = 12): SVGSVGElement {
@@ -295,15 +270,11 @@ function ensureToggleSkeleton(host: HTMLElement): HTMLButtonElement {
   toggle.type = "button";
   toggle.className = "miao-work-toggle miao-inline-progress-toggle";
 
-  const pulse = document.createElement("i");
-  pulse.className = "miao-pulse";
   const status = document.createElement("span");
   status.className = "miao-inline-progress-label";
   const elapsed = document.createElement("span");
   elapsed.className = "miao-elapsed";
-  const hint = document.createElement("span");
-  hint.className = "miao-inline-progress-hint";
-  toggle.append(pulse, status, hint, elapsed, svg("chevron", 14));
+  toggle.append(status, elapsed, svg("chevron", 14));
   host.prepend(toggle);
   return toggle;
 }
@@ -313,6 +284,7 @@ function ensureToggleSkeleton(host: HTMLElement): HTMLButtonElement {
  * Keeps the follow-up input outside this host; only mutates progress chrome.
  */
 export function syncInlineProgress(host: HTMLElement, state: InlineProgressState, handlers: InlineProgressHandlers): void {
+  deferred.get(host)?.();
   host.className = "miao-inline-progress miao-work";
   const finished = state.phase !== "running" && state.phase !== "writing";
   const statusText = statusLabel(state);
@@ -324,9 +296,7 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
   let elapsed = handlers.toolbarElapsed;
   if (elapsed) host.querySelector(".miao-inline-progress-toggle")?.remove();
   else {
-    const activity = expanded ? "" : latestActivity(state.segments, finished);
-    const label = statusText === "执行中" && activity ? "" : statusText;
-    const hintText = !label && activity ? "正在" + activity : activity;
+    const label = statusText;
     const toggle = ensureToggleSkeleton(host);
     toggle.disabled = !count;
     if (count) {
@@ -342,18 +312,10 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       handlers.setExpanded(!expanded);
     } : null;
 
-    const pulse = toggle.querySelector(".miao-pulse") as HTMLElement | null;
-    if (pulse) pulse.hidden = finished;
+    toggle.querySelector("svg")?.toggleAttribute("hidden", !count);
     const status = toggle.querySelector(".miao-inline-progress-label") as HTMLElement;
     if (status.textContent !== label) status.textContent = label;
     status.hidden = !label;
-
-    const hint = toggle.querySelector(".miao-inline-progress-hint") as HTMLElement;
-    if (hint.textContent !== hintText) {
-      hint.textContent = hintText;
-      hint.title = hintText;
-    }
-    hint.hidden = !hintText;
 
     elapsed = toggle.querySelector(".miao-elapsed") as HTMLElement;
   }
@@ -381,10 +343,19 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
     } else if (content.dataset.miaoProgressSig !== sig) {
       // Prefer patching text/status in place; full rebuild only when structure signature changes.
       const prevTop = content.scrollTop;
-      const hadSelection = !!content.ownerDocument.getSelection()?.toString();
-      if (hadSelection) {
-        // Keep the user's selection — defer structural rebuild until they clear it.
-        content.dataset.miaoProgressPending = sig;
+      if (selected(content)) {
+        // Preserve a selection in this pane only. Even the final frame must
+        // catch up on release when no further agent events are expected.
+        const pane = content;
+        const doc = pane.ownerDocument;
+        const resume = () => {
+          if (!selected(pane)) syncInlineProgress(host, state, handlers);
+        };
+        doc.addEventListener("selectionchange", resume);
+        deferred.set(host, () => {
+          doc.removeEventListener("selectionchange", resume);
+          deferred.delete(host);
+        });
       } else {
         const next = renderWorkContent(state.segments ?? [], count, finished, open, handlers.report);
         next.dataset.miaoProgressSig = sig;
@@ -451,6 +422,7 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
 
 export function destroyInlineProgress(host: HTMLElement | null | undefined): void {
   if (!host) return;
+  deferred.get(host)?.();
   clearElapsed(host);
   openSteps.delete(host);
 }

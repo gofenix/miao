@@ -359,3 +359,39 @@ it("does not launch if paused while reading saved content",async()=>{
   expect(run).not.toHaveBeenCalled();
   board.dispose();
 });
+
+it("prioritizes attention in nextUnread, batches seenWhere, and skips visible background deliveries", async () => {
+  const save = vi.fn();
+  const deliver = vi.fn(async () => "bg-1");
+  const isVisible = vi.fn(() => true);
+  const run = vi.fn(async () => "后台更新");
+  const board = new Companion({ save, stamp: () => "1", run, deliver, isVisible, report: vi.fn() });
+  board.start();
+
+  board.create({ ...spec, trigger: "once", origin: { kind: "chat", target: "c1" } });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(isVisible).toHaveBeenCalledWith(expect.objectContaining({ kind: "chat", target: "c1", message: "bg-1" }));
+  expect(board.unread).toHaveLength(0);
+  expect(board.state).toBe("idle");
+  expect(board.data.watches[0]?.lastReply).toBe("后台更新");
+
+  isVisible.mockReturnValue(false);
+  board.add({ kind: "comment", target: "t1", path: "a.md", title: "冲突", attention: true });
+  board.add({ kind: "chat", target: "c2", title: "新回复" });
+  board.add({ kind: "watch", target: "w1", path: "a.md", title: "跟进报告" }, "详情");
+  expect(board.nextUnread).toMatchObject({ kind: "comment", target: "t1", attention: true });
+
+  save.mockClear();
+  expect(board.seenWhere(f => f.kind === "slash")).toBe(false);
+  expect(save).not.toHaveBeenCalled();
+
+  expect(board.seenWhere(f => f.kind === "comment" || f.kind === "chat")).toBe(true);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(board.nextUnread).toMatchObject({ kind: "watch", target: "w1" });
+
+  expect(board.seenWhere(f => f.kind === "watch")).toBe(true);
+  expect(board.nextUnread).toBeUndefined();
+  expect(board.data.findings.some(f => f.kind === "watch" && f.read)).toBe(true);
+  board.dispose();
+});

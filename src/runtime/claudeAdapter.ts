@@ -58,6 +58,8 @@ export function claudeStream(observer: RuntimeObserver) {
   return (frame: Frame): boolean => {
     if (frame.type === "system" && frame.subtype === "init" && str(frame.session_id)) observer.session(str(frame.session_id));
     if (frame.type === "system" && frame.subtype === "api_retry") observer.event({ type: "retry" });
+    if (frame.type === "system" && frame.subtype === "status") observer.event({ type: "status", label: str(frame.status) });
+    if (frame.type === "tool_progress" && str(frame.tool_name)) observer.event({ type: "status", label: str(frame.tool_name) });
     if (frame.type === "stream_event") {
       const event = obj(frame.event), delta = obj(event.delta);
       if (event.type === "message_start") streamed.text = streamed.thinking = 0;

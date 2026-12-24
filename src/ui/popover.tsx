@@ -38,7 +38,7 @@ export function Popover({ anchor, close, label, width = 264, maxHeight = 420, cl
       if (event.target && !button.contains(event.target as Node) && !el.contains(event.target as Node)) close();
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.stopPropagation(); event.preventDefault(); close();
       // Compact inline compose: never steal IME focus back from the textarea.
       if (!button.classList.contains("miao-inline-runtime")) button.focus({ preventScroll: true });
@@ -65,13 +65,13 @@ export function Popover({ anchor, close, label, width = 264, maxHeight = 420, cl
   </div>, doc.body) : null;
 }
 
-export function MenuItem({ text, hint, subtext, wrap, title, checked, next, disabled, onClick }: {
+export function MenuItem({ text, hint, subtext, wrap, title, checked, next, disabled, active, onClick }: {
   text: string; hint?: string; subtext?: string; wrap?: boolean; title?: string;
-  checked?: boolean; next?: boolean; disabled?: boolean; onClick: () => void;
+  checked?: boolean; next?: boolean; disabled?: boolean; active?: boolean; onClick: () => void;
 }) {
   const tip = title ?? (hint ? text + " · " + hint : text);
   return <button type="button" class={"miao-menu-item" + (subtext || wrap ? " is-stack" : "")}
-    aria-pressed={checked} aria-label={tip} disabled={disabled} title={tip} onClick={onClick}>
+    aria-pressed={checked} aria-selected={active} aria-label={tip} disabled={disabled} title={tip} onClick={onClick}>
     <span class="miao-menu-copy">
       <span class={wrap ? "is-wrap" : undefined}>{text}</span>
       {subtext && <small class="miao-menu-subtext">{subtext}</small>}

@@ -266,7 +266,7 @@ function Preview() {
         {[...notes.keys()].map(file => <button key={file} type="button" class={file === path ? "active" : ""} aria-label={file}
           onClick={() => openFile(file)}><Icon name="file" size={15} /><span>{file.split("/").at(-1)}</span></button>)}</nav>
       <section class="preview-paper"><div class="preview-breadcrumb"><Icon name="file" size={13} />{path}</div><div class="preview-editor" ref={editorHost} />
-        <div class="preview-bottom"><strong>操作提示</strong><span>划选顶部标题或正文 → 评论 → 让 Pi 改写 → 查看行内 Diff 或撤销</span></div></section>
+        <div class="preview-bottom"><strong>操作提示</strong><span>划选顶部标题或正文 → 评论 → 让 Pi 改写 → 回到修改处或撤销</span></div></section>
       {sidebarOpen && <aside class="preview-sidebar miao-docked-view">
         {sidebar === "chat" ? <ChatView {...chatProps} shape="docked" /> : <CommentsPanel ui={commentUI()} />}
       </aside>}

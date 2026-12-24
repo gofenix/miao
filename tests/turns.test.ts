@@ -130,6 +130,29 @@ function mockComments(start = initial) {
   return { comments, draft, run, answer, update, cleanup, onReply, onApplied, current: () => current, writes: () => writes,
     edit: (value: string) => { current = value; }, saved: () => stored };
 }
+it.each(["new", "human and new"])("keeps a draft until the same passage is rewritten as %s", async revised => {
+  const { comments, draft, run, edit, answer, saved, current } = mockComments();
+  await comments.open("note.md");
+  draft();
+  const human = initial.replace("old", "human");
+  const proposed = initial.replace("old", "new");
+  run.mockImplementationOnce(async ({ base }) => { edit(human); return answer(base); });
+  await comments.send("rewrite", [], undefined, cc);
+  const id = comments.selected!;
+  await comments.send("what changed?", [], id, cc);
+  expect(run.mock.calls[1]![0]).toMatchObject({ base: human, draft: { body: proposed }, request: { prompt: "what changed?" } });
+  expect(current()).toBe(human);
+  expect(saved()[0]?.messages[1]?.editRecord?.status).toBe("conflict");
+  const final = initial.replace("old", revised);
+  run.mockImplementationOnce(async ({ base }) => ({ ...answer(base), proposed: final }));
+  await comments.send("use it", [], id, cc);
+  expect(current()).toBe(final);
+  expect(saved()[0]?.messages[1]?.editRecord).toMatchObject({ status: "kept", proposed });
+  await comments.resolveEdit(id, comments.threads[0]!.messages.at(-1)!.id, "undo");
+  expect(current()).toBe(human);
+  comments.dispose();
+});
+
 it("preserves a draft when clearing editor activation and still lets the draft be closed explicitly", async () => {
   const { comments, draft } = mockComments();
   await comments.open("note.md");

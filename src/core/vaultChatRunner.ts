@@ -8,7 +8,7 @@ import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 import { noteTitle } from "./noteTitle";
 import { threeWayMerge } from "./threeWayMerge";
-import { errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type Message, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
+import { agentStatus, errorText, message, uid, type Attachment, type ChatEntry, type ChatSession, type Message, type FileChange, type NoteContext, type QueuedFollowUp } from "./types";
 import { runTurn, type TurnExecutor, type TurnRequest } from "../runtime/runTurn";
 import type { HistoryBinding } from "../runtime/historyBinding";
 export interface ChatRepository {
@@ -388,7 +388,7 @@ export class VaultChat extends Observable {
         env: binding?.env
       };
       const result = await runTurn(execute, turn,
-        (segments, prose, retrying) => { reply.retrying = retrying; reply.segments = segments; reply.text = prose; this.publish(); }).finally(() => { waiting.close(); return finishSteering(active); });
+        (segments, prose, retrying, label) => { reply[agentStatus] = label; reply.retrying = retrying; reply.segments = segments; reply.text = prose; this.publish(); }).finally(() => { waiting.close(); return finishSteering(active); });
       // Persist a trusted native ID even when this turn was stopped or errored after attach.
       applyNativeSession(session, reply.agent,
         active.abort.signal.aborted ? { ...result, status: "stopped" } : result, session.messages.length);

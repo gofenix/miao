@@ -98,13 +98,15 @@ it("keeps global chat quotes free of comment actions and uses the shared running
     actions={{ attach: vi.fn(), remove: vi.fn(), report: vi.fn() }} />, host));
   try {
     expect(host.querySelector(".miao-composer-input")?.getAttribute("data-placeholder")).toBe("询问 Pi…");
-    chat.send("先问一句", []);
+    chat.send("先问一句", [], undefined, runtime.value);
     await vi.waitFor(() => expect(host.querySelector(".miao-composer-input")?.getAttribute("data-placeholder")).toBe("继续回复…"));
     expect(host.querySelector(".miao-follow-actions")).toBeNull();
     expect(host.querySelector('[aria-label="停止生成"]')).toBeTruthy();
     expect(host.querySelector('[aria-label="排队发送"]')).toBeNull();
     expect(host.querySelector('[aria-label="评论"]')).toBeNull();
     act(() => type(host.querySelector(".miao-composer-input")!, "跟进"));
+    expect(host.querySelector('[aria-label="排队发送"]')).toBeTruthy();
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="发送方式"]')).toBeTruthy());
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="发送方式"]')!.click());
     expect(document.querySelector(".miao-menu-host[role='dialog']")).toBeTruthy();
     expect(document.querySelector('[aria-label="排队发送"]')).toBeTruthy();

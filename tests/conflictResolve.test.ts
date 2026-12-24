@@ -640,7 +640,7 @@ it("does not hide a write with a follow-up, or drop a conflict on reopen or retr
     await second;
     expect(inline.openCompose("n.md", 0)).toBe(session);
     inline.resumeCompose(id);
-    await expect(inline.send(id, "unsent")).rejects.toThrow("确认");
+    await inline.send(id, "follow up");
     expect(session.phase).toBe("conflict");
     expect(session.inputDraft).toBe("unsent");
     expect(session.draft?.proposed).toBe("C");

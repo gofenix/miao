@@ -11,7 +11,7 @@ import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
 import { answerText, commentWhen, ReplyBody, followBottom, trackScroll, preserveReadingPosition } from "./reply";
-import { Draft, refill, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
+import { Draft, refill, commentDraftFilled, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
 
 export type CommentUI = { comments: Comments; actions: UIActions; runtime: RuntimeSelection;
   sendToAgent: boolean; remove: (id: string) => Promise<void>;
@@ -60,26 +60,22 @@ export async function reopenComment({ comments, reveal }: Pick<CommentUI, "comme
   else if (comments.selected === id) reveal(id);
 }
 
-function EditCard({ edit, resolve, busy, incomplete, path, openFile }: {
+function EditCard({ edit, resolve, busy, path, openFile }: {
   path?: string; openFile?: CommentUI["openFile"];
-  incomplete: boolean;
-  edit: CommentEditRecord; resolve: (action: "retry" | "overwrite" | "keep" | "undo") => Promise<void>; busy: boolean;
+  edit: CommentEditRecord; resolve: () => Promise<void>; busy: boolean;
 }) {
   const [pending, setPending] = useState(false);
   const [position, setPosition] = useState(-1);
-  const [expanded, setExpanded] = useState(false);
   const before = edit.beforeApply ?? edit.base;
   const after = edit.status === "applied" && !edit.reverted ? edit.appliedText : undefined;
   const count = useMemo(() => after == null ? 0 : editLocations(before, after).length, [before, after]);
-  const run = async (action: Parameters<typeof resolve>[0]) => {
+  const run = async () => {
     if (pending || busy) return;
     setPending(true);
-    try { await resolve(action); } finally { setPending(false); }
+    try { await resolve(); } finally { setPending(false); }
   };
-  const conflictLabel = incomplete ? "草稿待确认" : "有冲突";
-  const status = edit.reverted ? "已撤销" : edit.status === "conflict" ? conflictLabel : edit.status === "kept" ? "已保留当前版本" : edit.autoMerged ? "已自动合并" : "已应用";
-  const body = edit.addedLines > 0 || edit.removedLines > 0;
-  const title = edit.title && <span>标题：{edit.title.before} → {edit.title.after}</span>;
+  const status = edit.reverted ? "已撤销" : edit.status === "conflict" ? "草稿已保留，可以继续讨论。" :
+    edit.status === "kept" ? "未写入" : edit.title ? "标题已改为「" + edit.title.after + "」" : "已写入";
   const controls = canUndoEdit(edit) && <span class="miao-edit-controls" onClick={event => {
     event.preventDefault();
     event.stopPropagation();
@@ -92,23 +88,10 @@ function EditCard({ edit, resolve, busy, incomplete, path, openFile }: {
           openFile(path, { path, before, after }, index);
         }}>{position < 0 ? "查看 " + count + " 处" : (position + 1) + "/" + count + " 处"}</button>}
     <button class="miao-text-button miao-edit-undo" type="button" title="撤销本轮全部修改"
-      disabled={busy || pending} onClick={() => void run("undo")}>撤销</button>
+      disabled={busy || pending} onClick={() => void run()}>撤销</button>
   </span>;
   return <div class={"miao-edit-card " + edit.status}>
-    {body || !title ? <details class="miao-edit-diff" onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary>
-        <span class="miao-edit-stat">{title && <>{title} · </>}<span class="miao-plus">+{edit.addedLines}</span> <span class="miao-minus">−{edit.removedLines}</span> · {status}</span>
-        {controls}
-      </summary>
-      {expanded && <div class="miao-diff-lines">{edit.diffLines.flatMap((group, index) => group.lines.map((line, i) => <div class={group.kind} key={index + "-" + i}>
-        <span>{group.kind === "add" ? "+" : group.kind === "remove" ? "−" : " "}</span><code>{line.replace(/\r?\n$/, "") || " "}</code>
-      </div>))}</div>}
-    </details> : <div class="miao-edit-title"><span>{title} · {status}</span>{controls}</div>}
-    {edit.status === "conflict" && <div class="miao-conflict-actions">
-      {body && <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("overwrite")}>采用 AI 版本</button>}
-      <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("keep")}>保留当前版本</button>
-      <button class="miao-text-button" type="button" disabled={busy || pending} onClick={() => void run("retry")}>重试</button>
-    </div>}
+    <div class="miao-edit-title"><span>{status}</span>{controls}</div>
   </div>;
 }
 const targets = new WeakMap<Draft, { runtime: RuntimeSelection; enabled: boolean; thread?: CommentThread }>();
@@ -167,7 +150,7 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
   return <div class="miao-comment-footer">
     {!!queue?.length && !active && thread && hasCommentConflict(thread) &&
       <div style={{ color: "var(--text-muted)", fontSize: "12px", lineHeight: 1.5, marginBottom: "4px" }}>
-        正文有冲突，队列已暂停。点 ↑ 单独发送。
+        待发送消息已暂停，可单独发送。
       </div>}
     <Composer recall={thread ? () => {
       for (let i = thread.messages.length - 1; i >= 0; i--) {
@@ -180,7 +163,7 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       target.enabled = value;
       refresh(n => n + 1);
     } }} leading={<QuoteThread ui={ui} id={id} draft={draft} />}
-      placeholder={busy ? "继续回复…" : id ? "回复评论…" : "写下评论…"} autofocus={autofocus} disabled={!comments.ready}
+      placeholder={busy ? "继续回复…" : id ? "回复评论…" : "写下评论…"} autofocus={autofocus}
       queue={id && queue?.length ? {
         items: queue, action: key => comments.queuedAction(id, key), promote: key => comments.promoteQueued(id, key),
         edit: (key, text) => comments.editQueued(id, key, text), remove: key => comments.cancelQueued(id, key),
@@ -259,8 +242,8 @@ function MessageTools({ item, busy, toggle, edit, remove }: {
 
 // Messages are mutated in place. Snapshot visible fields, including nested edit state,
 // so stable rows survive streaming even when the host creates a fresh UI object.
-const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, source, busy, resolved, streaming, path }: {
-  uiRef: { current: CommentUI }; thread: CommentThread; item: Message; source?: string; busy: boolean;
+const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy, resolved, streaming, path }: {
+  uiRef: { current: CommentUI }; thread: CommentThread; item: Message; busy: boolean;
   resolved: boolean; streaming: boolean; path?: string; text: string; status?: Message["status"];
   editedAt?: number; reactions?: Message["reactions"]; edit?: CommentEditRecord;
   editStatus?: CommentEditRecord["status"]; reverted?: boolean; error?: string; duration?: number;
@@ -293,12 +276,12 @@ const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, sourc
     } : undefined} message={item} streaming={streaming} actions={actions} source={path ?? ""}
       tools={!resolved && <MessageTools item={item} busy={busy} toggle={toggle} remove={remove}
         edit={() => { setText(item.text); setEditing(true); }} />} />}
-    {item.editRecord && <EditCard edit={item.editRecord} busy={busy} incomplete={item.status === "error" || item.status === "stopped"}
+    {item.editRecord && <EditCard edit={item.editRecord} busy={busy}
       path={path} openFile={ui.openFile}
-      resolve={async action => {
-        try { await comments.resolveEdit(thread.id, item.id, action, source); }
+      resolve={async () => {
+        try { await comments.resolveEdit(thread.id, item.id, "undo"); }
         catch (error) { actions.report(error); }
-        finally { if (action === "undo" && item.editRecord?.reverted) uiRef.current.onReverted?.(thread.id, item.id); }
+        finally { if (item.editRecord?.reverted) uiRef.current.onReverted?.(thread.id, item.id); }
       }} />}
     {!!item.reactions?.length && <div class="miao-reactions" aria-label="已选表情">
       {item.reactions.map(({ emoji }) => <button type="button" class="is-on" key={emoji} aria-pressed="true"
@@ -326,7 +309,7 @@ export function CommentCard(props: CardProps) {
   }, [thread.anchor, anchorSource, compact]);
   const collapsed = compact && comments.selected !== thread.id && !comments.isHistorical(thread);
   const last = thread.messages.at(-1);
-  const state = !collapsed ? undefined : comments.active.has(thread.id) ? "正在回复…" : hasCommentConflict(thread) ? "有冲突"
+  const state = !collapsed ? undefined : comments.active.has(thread.id) ? "正在回复…" : hasCommentConflict(thread) ? "已保留草稿"
     : last?.status === "error" ? "运行失败" : last?.status === "stopped" ? "已停止" : undefined;
   // A stable preview skips all scrolling, quotation and menu work for offscreen cards.
   const preview = useMemo(() => collapsed ? { ...compactCommentSummary(thread), state } : undefined,
@@ -334,7 +317,7 @@ export function CommentCard(props: CardProps) {
   return <CardContents {...props} preview={preview} status={status} onActivate={() => activate.current?.()} />;
 }
 
-const CardContents = memo(function CardContents({ ui, thread, source, compact = false, onActivate, navigation, status, preview }: CardProps & {
+const CardContents = memo(function CardContents({ ui, thread, compact = false, onActivate, navigation, status, preview }: CardProps & {
   status?: keyof typeof labels;
   preview?: ReturnType<typeof compactCommentSummary> & { state?: string };
 }) {
@@ -374,16 +357,12 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
     for (const message of el.children) observer.observe(message);
     return () => observer.disconnect();
   }, [compact, selected, large, visible.length, visible.at(-1)?.id]);
-  const select = () => { if (!selected) onActivate?.(); comments.select(selected ? undefined : thread.id); };
+  const select = () => { if (!selected) { focusReply.current = true; onActivate?.(); } comments.select(selected ? undefined : thread.id); };
   const open = () => { focusReply.current = true; onActivate?.(); comments.select(thread.id); };
   const selectionQuote = useQuote((text, source) => {
     if (resolved) return ui.quoteChat(text);
     if (compact && !selected) open();
     ui.draftFor(thread.id).quote(text, source);
-  }, (text, source) => {
-    if (resolved) return ui.quoteChat(text);
-    if (compact && !selected) open();
-    ui.draftFor(thread.id).quote(text, source, true);
   });
   const remove = () => {
     if (globalThis.confirm("确定要永久删除这条评论及其记录吗？此操作无法撤销。")) void ui.remove(thread.id).catch(actions.report);
@@ -458,12 +437,12 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
         const streaming = busy && item === visible.at(-1) && item.role === "assistant" && !item.status;
         const edit = item.editRecord;
         return <CommentMessage key={item.id} uiRef={uiRef} thread={thread} item={streaming ? { ...item } : item}
-          path={comments.path} source={edit?.status === "conflict" ? source : undefined} busy={busy} resolved={resolved}
+          path={comments.path} busy={busy} resolved={resolved}
           streaming={streaming} text={item.text} status={item.status} editedAt={item.editedAt} reactions={item.reactions}
           edit={edit} editStatus={edit?.status} reverted={edit?.reverted} error={item.error} duration={item.durationMs} />;
       })}
     </div>
-    {!resolved && <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} autofocus={compact && focusReply.current} busy={busy} />}
+    {!resolved && <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} autofocus={focusReply.current} busy={busy} />}
   </article>;
   if (!large || !selected || !owner) return card;
   return createPortal(<div class="miao-docked-view miao-discussion" role="dialog" aria-label="评论详情"
@@ -479,12 +458,12 @@ const CardContents = memo(function CardContents({ ui, thread, source, compact = 
   a.status === b.status && a.ui.comments === b.ui.comments);
 export function DraftCard({ ui }: { ui: CommentUI }) {
   const draft = ui.comments.draft;
-  const quote = useQuote((text, source) => { if (draft) ui.draftFor(draft.key).quote(text, source); },
-    (text, source) => { if (draft) ui.draftFor(draft.key).quote(text, source, true); });
+  const quote = useQuote((text, source) => { if (draft) ui.draftFor(draft.key).quote(text, source); });
   if (!draft) return null;
   const label = draft.anchor.target === "document" ? "评论整篇笔记" : draft.anchor.target === "title" ? "标题：" + draft.anchor.quote : draft.anchor.quote;
   return <article class="miao-comment-card is-selected" data-miao-draft onKeyDown={event => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (commentDraftFilled(event.currentTarget)) { event.preventDefault(); event.stopPropagation(); return; }
     event.preventDefault(); event.stopPropagation();
     ui.comments.dismissDraft();
   }}>

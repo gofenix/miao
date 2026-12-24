@@ -45,6 +45,8 @@ function emitUpdate(update: Frame, observer: RuntimeObserver) {
   if (!id || (type !== "tool_call" && type !== "tool_call_update")) return;
   if (type === "tool_call") observer.event({ type: "tool-start", id, name: str(update.title) || str(update.kind),
     summary: JSON.stringify(update.rawInput ?? {}) });
+  if (type === "tool_call_update" && str(update.title) && update.status !== "completed" && update.status !== "failed")
+    observer.event({ type: "status", label: str(update.title) });
   if (update.status === "completed" || update.status === "failed") {
     const output = update.rawOutput ?? update.content ?? "";
     observer.event({ type: "tool-end", id, failed: update.status === "failed",

@@ -95,7 +95,7 @@ it("keeps multi-edit silent and jumps from the companion only when requested", a
   }, async () => {
     if (draft) inline.updateCompose(session.id, "unfinished");
     if (queued && session.prompt !== "next") await inline.send(session.id, "next", undefined, true);
-    return { status: "done", text: "done", proposed: "A\nunchanged\nZ", segments: [] };
+    return { status: "done", text: "done", proposed: "A\nunchanged\nZ", segments: session.notePath === "viewProcess.md" ? [{ type: "thinking", text: "reviewing" }] : [] };
   }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }),
   notice => host.showInlineEdit(notice));
   inline.subscribe(host.syncInlineReceipts);
@@ -116,6 +116,7 @@ it("keeps multi-edit silent and jumps from the companion only when requested", a
         expect(session.inputDraft).toBe("unfinished");
         expect(receipt.hidden).toBe(true);
       } else if (action === "jump") {
+        expect(receipt.actions.viewProcess).toBeUndefined();
         expect(receipt.ranges.length).toBe(2);
         await host.jumpToFinding({ kind: "slash", path: session.notePath, target: session.id });
         expect(dispatch).toHaveBeenCalledOnce();
