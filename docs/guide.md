@@ -76,7 +76,7 @@
 
 ## 反馈与建议
 
-在 [GitHub 上报告问题或提出功能建议](https://github.com/gofenix/miao/issues/new/choose)。开发版也可以从「设置 → Miao」底部的「反馈」进入。0.1.4 版尚无此入口。
+在 [GitHub 上报告问题或提出功能建议](https://github.com/gofenix/miao/issues/new/choose)。从 0.1.5 起，也可以从「设置 → Miao」底部的「反馈」进入。
 
 点击设置中的「报告问题」时，链接只会将 Miao 版本、Obsidian 版本和操作系统名称传给 GitHub 预填表单。提交前可以自行修改。问题公开可见，请从正文和截图中移除密钥、私人笔记、对话记录和本地路径。
 

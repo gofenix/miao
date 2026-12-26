@@ -134,7 +134,7 @@ Miao extracts its bundled helpers to versioned directories under `~/.config/miao
 
 ## Feedback
 
-[Report a bug or request a feature on GitHub](https://github.com/gofenix/miao/issues/new/choose). In development builds, you can also open **Settings → Miao → Feedback** at the bottom of the page. Version 0.1.4 does not have these shortcuts.
+[Report a bug or request a feature on GitHub](https://github.com/gofenix/miao/issues/new/choose). Starting with 0.1.5, you can also find these links under **Feedback** at the bottom of **Settings → Miao**.
 
 The bug report link in settings sends only the Miao version, Obsidian version, and operating system name to GitHub to prefill the form. You can edit the form before submitting it. Issues are public. Remove secrets, private notes, chat history, and local paths from text and screenshots.
 
