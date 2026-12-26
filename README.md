@@ -44,7 +44,16 @@ Requires Obsidian Desktop 1.8.7+ and at least one supported CLI working in your 
 > [!IMPORTANT]
 > Miao runs the AI CLIs signed in on your machine. **Full Access** is enabled by default, allowing agents to run commands or read/write files outside your vault. You can turn it off at the bottom of Miao's settings. Consider trying it in a test vault first — see [Data & Permissions (ZH)](docs/guide.md#数据与执行边界).
 
-1. Download the three files from the `0.1.2` [GitHub Release](https://github.com/gofenix/miao/releases) (or extract them from the repository archive).
+### Community plugins (recommended)
+
+1. In Obsidian, open **Settings → Community plugins → Browse** and search for **Miao** (or visit [Miao on Obsidian Community](https://community.obsidian.md/plugins/miao)).
+2. Click **Install**, then **Enable**.
+3. Open **Settings → Miao** to check your detected CLI agents (or set a custom CLI path).
+
+<details>
+<summary>Manual install</summary>
+
+1. Download the three files from the latest [GitHub Release](https://github.com/gofenix/miao/releases) (or extract them from the repository archive).
 2. Create a `miao` folder inside your vault's `.obsidian/plugins/` directory and copy them in. Upgrading from the old `miao-obsidian` ID? See the [migration guide (ZH)](docs/guide.md#从旧版升级).
 
    ```text
@@ -54,7 +63,9 @@ Requires Obsidian Desktop 1.8.7+ and at least one supported CLI working in your 
    └── styles.css
    ```
 
-3. Restart Obsidian, enable **Miao** under **Settings → Community plugins**, then open **Settings → Miao** and click **Detect** (检测).
+3. Restart Obsidian, enable **Miao** under **Settings → Community plugins**, then open **Settings → Miao** to check detected CLIs.
+
+</details>
 
 ## Privacy, Network & Local Access
 

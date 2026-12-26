@@ -34,7 +34,16 @@ Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机�
 > [!IMPORTANT]
 > Miao 使用本机已登录的 AI 工具。默认开启「完全访问权限」，搭档可能执行命令或读写笔记库外的文件。可以在插件设置页底部关闭。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
 
-1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/miao)，到 [Releases](https://github.com/gofenix/miao/releases) 下载 `0.1.2` 的三个文件，也可以下载代码压缩包自行解压获取。
+### 从 Obsidian 社区插件商店安装（推荐）
+
+1. 在 Obsidian 中打开「设置 → 第三方插件 → 浏览」，搜索 **Miao**（或直接访问 [Obsidian 社区商店页面](https://community.obsidian.md/plugins/miao)）。
+2. 点击「安装」，完成后启用 **Miao**。
+3. 打开「设置 → Miao」，确认已探测到本机 CLI（或手动指定路径）。
+
+<details>
+<summary>手动安装</summary>
+
+1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/miao)，到 [Releases](https://github.com/gofenix/miao/releases) 下载最新版本的三个文件，也可以下载代码压缩包自行解压获取。
 2. 在笔记库的 `.obsidian/plugins/` 里新建 `miao` 文件夹，把下面三个文件放进去。旧版用户请先[迁移原目录](docs/guide.md#从旧版升级)。
 
    ```text
@@ -44,7 +53,9 @@ Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机�
    └── styles.css
    ```
 
-3. 重启 Obsidian，在「设置 → 第三方插件」里启用 Miao。打开「设置 → Miao」，点「检测」。
+3. 重启 Obsidian，在「设置 → 第三方插件」里启用 Miao，打开「设置 → Miao」检查本机 CLI 探测结果。
+
+</details>
 
 [使用指南](docs/guide.md) · [开发与验收](docs/guide.md#开发与验收) · [反馈问题](https://github.com/gofenix/miao/issues)
 

@@ -5,7 +5,7 @@
 ## 安装与检测
 
 1. 至少安装一个 CLI（`pi`、`claude`、`codex`、`agy` 或 `opencode`），在终端完成登录与模型配置。Antigravity 和 OpenCode 分别通过 `agy acp` 和 `opencode acp` 启动，其他搭档的新会话使用原生 CLI，权限范围见[数据与执行边界](#数据与执行边界)。仅在继续旧版 ACP 会话时，插件才从 `PATH` 查找对应适配器（`pi-acp`、`codex-acp`、`claude-agent-acp` 或 `claude-code-acp`）。无法恢复时会报错，不会改用原生 CLI 重发。
-2. 将 `manifest.json`、`main.js` 和 `styles.css` 复制到 Vault 的 `.obsidian/plugins/miao/`。如果 Vault 使用自定义配置目录，在对应目录下安装。
+2. 推荐直接在 Obsidian「设置 → 第三方插件 → 浏览」搜索 **Miao** 安装并启用（或访问 [Obsidian 社区商店页面](https://community.obsidian.md/plugins/miao)）。如需手动安装，将最新 Release 的 `manifest.json`、`main.js` 和 `styles.css` 复制到 Vault 的 `.obsidian/plugins/miao/`（若 Vault 使用自定义配置目录，则放入对应目录）。
 3. 在 Obsidian 的「第三方插件」启用 Miao。设置页右上角的「检测」会显示探测到的路径和版本；之后同一位置会变成「重新检测」。可以填写绝对路径覆盖自动探测。本机没装时会显示「未安装」。
 
 ### 从旧版升级
