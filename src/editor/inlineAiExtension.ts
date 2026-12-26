@@ -186,11 +186,11 @@ function History({ paint, actions }: PanelProps) {
 
 function growInlineInput(input: HTMLTextAreaElement) {
   if (!input.value) {
-    if (input.style.height) input.style.height = "";
+    if (input.style.height) input.style.removeProperty("height");
     return;
   }
   if (input.closest(".miao-inline-block") && globalThis.CSS?.supports?.("field-sizing", "content")) {
-    if (input.style.height) input.style.height = "";
+    if (input.style.height) input.style.removeProperty("height");
     return;
   }
   const previous = input.style.height;

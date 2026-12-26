@@ -24,17 +24,17 @@ Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机�
 
 ## 当前形态与路线图
 
-- **现已可用 — Obsidian 桌面版（0.1.1）**：完整支持上述能力，适用于 Obsidian 1.5.0 及以上版本。
+- **现已可用 — Obsidian 桌面版（0.1.2）**：完整支持上述能力，适用于 Obsidian 1.8.7 及以上版本。
 - **下一步 — 独立桌面版**：直接打开任意本地 Markdown 目录（天然兼容现有 Obsidian Vault，零迁移成本），复用同一套与宿主解耦的核心与 Agent 运行时。
 
 ## 安装使用
 
-需要 Obsidian 桌面版 1.5.0 或更高版本。Miao 支持 Pi、Claude Code、Codex、Antigravity 和 OpenCode。安装前，先确认其中一个能在终端里正常对话。
+需要 Obsidian 桌面版 1.8.7 或更高版本。Miao 支持 Pi、Claude Code、Codex、Antigravity 和 OpenCode。安装前，先确认其中一个能在终端里正常对话。
 
 > [!IMPORTANT]
 > Miao 使用本机已登录的 AI 工具。默认开启「完全访问权限」，搭档可能执行命令或读写笔记库外的文件。可以在插件设置页底部关闭。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
 
-1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/miao)，到 [Releases](https://github.com/gofenix/miao/releases) 下载 `0.1.1` 的三个文件，也可以下载代码压缩包自行解压获取。
+1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/miao)，到 [Releases](https://github.com/gofenix/miao/releases) 下载 `0.1.2` 的三个文件，也可以下载代码压缩包自行解压获取。
 2. 在笔记库的 `.obsidian/plugins/` 里新建 `miao` 文件夹，把下面三个文件放进去。旧版用户请先[迁移原目录](docs/guide.md#从旧版升级)。
 
    ```text

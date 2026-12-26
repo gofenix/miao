@@ -202,7 +202,7 @@ function applyHeightLock(
 ): void {
   if (!el) return;
   if (!lock) {
-    el.style.minHeight = "";
+    el.style.removeProperty("min-height");
     delete el.dataset.miaoHeightLock;
     return;
   }

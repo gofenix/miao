@@ -34,17 +34,17 @@ Miao runs locally installed CLI agents using your existing login and model confi
 
 ## Current Host & Roadmap
 
-- **Available now — Obsidian Desktop (0.1.1)** — All features above for Obsidian Desktop 1.5.0+.
+- **Available now — Obsidian Desktop (0.1.2)** — All features above for Obsidian Desktop 1.8.7+.
 - **Next — Standalone Desktop App** — Open any local Markdown folder directly (compatible with existing Obsidian vaults, zero migration), built on the same host-agnostic core (`src/core`) and agent runtime (`src/runtime`).
 
 ## Install (Obsidian Edition)
 
-Requires Obsidian Desktop 1.5.0+ and at least one supported CLI working in your terminal.
+Requires Obsidian Desktop 1.8.7+ and at least one supported CLI working in your terminal.
 
 > [!IMPORTANT]
 > Miao runs the AI CLIs signed in on your machine. **Full Access** is enabled by default, allowing agents to run commands or read/write files outside your vault. You can turn it off at the bottom of Miao's settings. Consider trying it in a test vault first — see [Data & Permissions (ZH)](docs/guide.md#数据与执行边界).
 
-1. Download the three files from the `0.1.1` [GitHub Release](https://github.com/gofenix/miao/releases) (or extract them from the repository archive).
+1. Download the three files from the `0.1.2` [GitHub Release](https://github.com/gofenix/miao/releases) (or extract them from the repository archive).
 2. Create a `miao` folder inside your vault's `.obsidian/plugins/` directory and copy them in. Upgrading from the old `miao-obsidian` ID? See the [migration guide (ZH)](docs/guide.md#从旧版升级).
 
    ```text

@@ -1465,9 +1465,7 @@ export default class MiaoPlugin extends Plugin {
           throw new Error("该新建笔记此后已被修改，未移入回收站。");
         }
         checkEditors(name, expected);
-        if (typeof this.app.fileManager.trashFile === "function") {
-          if (!await this.app.fileManager.trashFile(file)) throw new Error("未能将笔记移入回收站，请手动删除。");
-        } else await this.app.vault.trash(file, false);
+        if (!await this.app.fileManager.trashFile(file)) throw new Error("未能将笔记移入回收站，请手动删除。");
       }
     };
   }

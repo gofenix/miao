@@ -122,7 +122,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     if (!area.current || (holdHeight.current && empty)) return;
     holdHeight.current = false;
     if (area.current.closest(".miao-chat, .miao-comment-card, .miao-inline-block") && !preserveHeightOnSubmit && globalThis.CSS?.supports?.("field-sizing", "content")) {
-      if (area.current.style.height) area.current.style.height = "";
+      if (area.current.style.height) area.current.style.removeProperty("height");
       return;
     }
     const reset = "0px";
@@ -237,7 +237,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     el.style.left = Math.max(8, rect.left) + "px";
     el.style.width = Math.max(160, Math.min(240, rect.width)) + "px";
     el.style.bottom = win.innerHeight - rect.top + 6 + "px";
-    el.style.top = "";
+    el.style.removeProperty("top");
   }, [matches.length, highlighted, menu?.query]);
   return <>
     {!!draft.failed.length && <div class="miao-failed-draft">
