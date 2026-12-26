@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { LiveChatSegment, Message } from "../core/types";
 import { errorText, isSessionMissing } from "../core/types";
 import { LiveChatTimeline } from "./liveChatTimeline";
@@ -21,15 +22,19 @@ export type TurnResult = {
   /** Resume was requested but the CLI never reattached a native session. */
   sessionLost?: boolean;
 };
-const RESUME_LOST = "无法接上上次的对话，本次没有自动重开，以免重复写入。请重新发送以开始新的一轮。";
-const RESUME_BLOCKED = "无法接上上次的对话，本次没有自动重开，以免重复写入。";
+function resumeError(detail: string, lost: boolean): string {
+  const message = tr("无法接上上次的对话，本次没有自动重开，以免重复写入。",
+    "Could not resume the previous conversation. Miao skipped automatic retry to avoid duplicate edits.");
+  const hint = lost ? tr("请重新发送以开始新的一轮。", " Send your message again to start a new turn.") : "";
+  return message + hint + (detail ? tr(`（${detail}）`, ` (${detail})`) : "");
+}
 function aborted(signal: AbortSignal, failure: unknown): boolean {
   return signal.aborted || (failure instanceof Error && failure.name === "AbortError");
 }
 function nativeSessionMissing(failure: unknown): boolean {
   if (isSessionMissing(failure)) return true;
   return /\b(?:(?:session|thread|conversation)(?: (?:with id )?["']?[\w-]+["']?)? (?:not found|does not exist)|no (?:session|thread|conversation|rollout) found|(?:no such|unknown|invalid) (?:session|thread|conversation)\b(?! [a-z]+\b))/i
-    .test(errorText(failure)) || /找不到上次的会话/.test(errorText(failure));
+    .test(errorText(failure));
 }
 export async function runTurn(execute: TurnExecutor, request: TurnRequest,
   update: (segments: LiveChatSegment[], text: string, retrying?: boolean, label?: string) => void): Promise<TurnResult> {
@@ -61,11 +66,9 @@ export async function runTurn(execute: TurnExecutor, request: TurnRequest,
         if (nativeSessionMissing(failure)) {
           sessionLost = true;
           sessionId = undefined;
-          error = detail ? RESUME_LOST + "（" + detail + "）" : RESUME_LOST;
-        } else {
-          // Keep the trusted ID for a later explicit retry. Do not start a new native session.
-          error = detail ? RESUME_BLOCKED + "（" + detail + "）" : RESUME_BLOCKED;
         }
+        // Preserve the trusted ID for an explicit retry unless the CLI confirmed the session is missing.
+        error = resumeError(detail, sessionLost);
       } else error = errorText(failure);
     }
   }

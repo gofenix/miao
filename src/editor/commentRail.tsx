@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { JSX } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { anchorHeading } from "../core/comments";
@@ -35,8 +36,8 @@ function RailMenu({ label, items, onPick, onDiscard }: {
     {open && <Popover anchor={button} close={() => setOpen(false)} label={label} width={220}>
       {items.map(item => <div key={item.id} class="miao-rail-draft">
         <MenuItem text={item.text} onClick={() => { setOpen(false); onPick(item.id); }} />
-        {onDiscard && <button type="button" class="miao-text-button" aria-label={"丢弃 " + item.text}
-          onClick={() => { setOpen(false); onDiscard(item.id); }}>丢弃</button>}
+        {onDiscard && <button type="button" class="miao-text-button" aria-label={tr("丢弃 ", "Discard ") + item.text}
+          onClick={() => { setOpen(false); onDiscard(item.id); }}>{tr("丢弃", "Discard")}</button>}
       </div>)}
     </Popover>}
   </div>;
@@ -55,7 +56,7 @@ function ExpandedRail({ ui, source, ids, resolvedCount, jump, min, max, controls
   const [index, setIndex] = useState(false);
   const indexButton = useRef<HTMLButtonElement>(null);
   const history = mode === "history" && resolvedCount > 0;
-  const currentLabel = `评论 (${ids.length})`, historyLabel = `历史 (${resolvedCount})`;
+  const currentLabel = tr(`评论 (${ids.length})`, `Comments (${ids.length})`), historyLabel = tr(`历史 (${resolvedCount})`, `History (${resolvedCount})`);
   const labels = new Map(comments.threads.map(thread => [thread.id, commentLabel(thread)]));
   // Only intentional navigation should leave history. Streaming and layout redraws are not navigation.
   useLayoutEffect(() => { setMode("comments"); setIndex(false); }, [comments.railReveal, comments.draft?.key, resolvedCount === 0]);
@@ -73,7 +74,7 @@ function ExpandedRail({ ui, source, ids, resolvedCount, jump, min, max, controls
           onClick={() => { setMode("comments"); setIndex(value => !value); }}>{currentLabel}<span class="miao-rail-caret" aria-hidden="true">▾</span></button>
         {index && <Popover anchor={indexButton} close={() => setIndex(false)} label={currentLabel} width={220} className="miao-rail-index">
           {ids.map(id => {
-            const text = labels.get(id) || "评论";
+            const text = labels.get(id) || tr("评论", "Comment");
             return <MenuItem key={id} text={text} onClick={() => { setIndex(false); jump(id); }} />;
           })}
         </Popover>}
@@ -200,14 +201,14 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
     nodes.push(<ExpandedRail key={comments.path} ui={ui} source={source} ids={order} resolvedCount={resolvedCount}
       min={min} max={max} jump={jump} scroll={{ height, focus, reveal: comments.railReveal, packed: usePacked }}
       jumpButton={target && max - 30 >= cardsMin ? <button type="button" class="miao-rail-jump" style={{ top: max - min }}
-        onClick={() => jump(target.id)}>{target.direction === "above" ? "↑ 上一条评论" : "↓ 下一条评论"}</button> : undefined}
+        onClick={() => jump(target.id)}>{target.direction === "above" ? tr("↑ 上一条评论", "↑ Previous comment") : tr("↓ 下一条评论", "↓ Next comment")}</button> : undefined}
       controls={<>
-        {comments.rebindArmed && <div class="miao-rebind-banner">正在重选位置：拖动选中正文即可 · <button type="button" class="miao-text-button" onClick={() => comments.cancelRebind()}>取消</button></div>}
-        <RailMenu label={"未发送 " + comments.parkedDrafts.length} items={comments.parkedDrafts.map(item => ({ id: item.key, text: anchorHeading(item.anchor) }))}
+        {comments.rebindArmed && <div class="miao-rebind-banner">{tr("正在重选位置：拖动选中正文即可 · ", "Select text to reattach the comment · ")}<button type="button" class="miao-text-button" onClick={() => comments.cancelRebind()}>{tr("取消", "Cancel")}</button></div>}
+        <RailMenu label={tr("未发送 ", "Unsent ") + comments.parkedDrafts.length} items={comments.parkedDrafts.map(item => ({ id: item.key, text: anchorHeading(item.anchor) }))}
           onPick={key => restoreDraft ? restoreDraft(key) : comments.restoreParked(key)}
           onDiscard={key => comments.discardParked(key)} />
-        {hasDraft && !draft && <button type="button" class="miao-text-button" onClick={() => jump("draft")}>草稿</button>}
-        <button type="button" class="miao-icon-button" aria-label="收起评论栏" onClick={() => setExpanded(false)}>»</button>
+        {hasDraft && !draft && <button type="button" class="miao-text-button" onClick={() => jump("draft")}>{tr("草稿", "Draft")}</button>}
+        <button type="button" class="miao-icon-button" aria-label={tr("收起评论栏", "Collapse comments")} onClick={() => setExpanded(false)}>»</button>
       </>}>
       {cards.map(item => {
         const maxHeight = Math.max(220, cardHeightLimit(item.selected, cardsMin, cardsMax));
@@ -230,7 +231,7 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
     overflow = visible.filter(item => item.thread && !item.unanchored);
     const running = comments.threads.some(thread => comments.active.has(thread.id));
     nodes.push(<button type="button" key="toggle" class={"miao-rail-toggle" + (running ? " is-running" : "")} style={{ top: min }}
-      aria-label={"展开评论栏，共 " + order.length + " 条评论"} aria-expanded="false" onClick={() => setExpanded(true)}>
+      aria-label={tr(`展开评论栏，共 ${order.length} 条评论`, `Expand comments (${order.length})`)} aria-expanded="false" onClick={() => setExpanded(true)}>
       <Icon name="chat" size={17} />
       {order.length > 0 && <span class="miao-rail-toggle-count">{order.length}</span>}
     </button>);
@@ -241,8 +242,8 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
   const buttons = badges.map(pos => <button type="button" key={pos.id}
     class={"miao-line-badge is-numbered" + (comments.active?.has(pos.id) ? " is-running" : "") + (expanded ? " is-overflow" : "") + (pos.selected ? " is-selected" : "")}
     style={scroll ? undefined : { top: pos.top }} onClick={() => expanded && pos.thread ? select(pos.id) : jump(pos.id)}
-    title={pos.thread ? (comments.active?.has(pos.id) ? "正在回复 · " : "") + commentLabel(pos.thread) : "草稿"}
-    aria-label={pos.thread ? `展开评论（${pos.thread.messages.length} 条消息）` : "显示评论草稿"}
+    title={pos.thread ? (comments.active?.has(pos.id) ? tr("正在回复 · ", "Replying · ") : "") + commentLabel(pos.thread) : tr("草稿", "Draft")}
+    aria-label={pos.thread ? tr(`展开评论（${pos.thread.messages.length} 条消息）`, `Expand comment (${pos.thread.messages.length} ${pos.thread.messages.length === 1 ? "message" : "messages"})`) : tr("显示评论草稿", "Show comment draft")}
     aria-pressed={pos.selected}>{pos.thread ? pos.thread.messages.length : <Icon name="chat" size={13} />}</button>);
   if (scroll) nodes.push(<div class={"miao-badge-strip" + (expanded ? " is-overflow" : "")}
     key="badge-strip" style={{ top: badgeMin, height: max - badgeMin }}>{buttons}</div>);

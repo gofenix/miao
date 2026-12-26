@@ -1,9 +1,10 @@
+import { tr } from "../i18n";
 import os from "node:os";
 import path from "node:path";
 import { access, readdir, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { OwnedProcess } from "./ownedProcess";
-import { AGENT_DISPLAY } from "./runtimeSelection";
+import { AGENT_DISPLAY, MissingCliError } from "./runtimeSelection";
 
 const COMMAND_LABEL: Record<string, string> = {
   pi: AGENT_DISPLAY.pi, claude: AGENT_DISPLAY.claude, codex: AGENT_DISPLAY.codex,
@@ -34,12 +35,18 @@ function version(file: string, env: NodeJS.ProcessEnv, probes: Set<() => void>):
       probes.delete(cancel);
       if (failure) { owned.stop(); reject(failure); } else resolve(stdout.trim());
     };
-    const cancel = () => finish(new DOMException("已停止", "AbortError"));
-    const timer = setTimeout(() => finish(new Error(path.basename(file) + " 启动后没有及时回应，请稍后重试。")), 4000);
+    const cancel = () => finish(new DOMException(tr("已停止", "Stopped"), "AbortError"));
+    const timer = setTimeout(() => finish(new Error(path.basename(file) + tr(" 启动后没有及时回应，请稍后重试。", " timed out on startup. Try again later."))), 4000);
     probes.add(cancel);
     owned.child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = (stdout + chunk).slice(0, 1024); });
     owned.child.on("error", error => finish(error));
-    owned.child.on("close", code => finish(code === 0 && stdout.trim() ? undefined : new Error(path.basename(file) + " 没能正常启动（退出码 " + (code ?? "未知") + "）。")));
+    owned.child.on("close", code => {
+      const name = path.basename(file);
+      finish(code === 0 && stdout.trim() ? undefined : new Error(tr(
+        `${name} 没能正常启动（退出码 ${code ?? "未知"}）。`,
+        `${name} failed to start (exit code ${code ?? "unknown"}).`
+      )));
+    });
   });
 }
 export class RuntimeDiscovery {
@@ -56,7 +63,7 @@ export class RuntimeDiscovery {
     if (override === undefined || this.cache?.override === override.trim()) this.cache = undefined;
   }
   detect(override = "", refresh = false): Promise<FoundRuntime> {
-    if (this.closed) return Promise.reject(new DOMException("已停止", "AbortError"));
+    if (this.closed) return Promise.reject(new DOMException(tr("已停止", "Stopped"), "AbortError"));
     override = override.trim();
     const now = (this.options.now ?? Date.now)();
     if (!refresh && this.cache?.override === override && this.cache.expires > now) return this.cache.result;
@@ -92,20 +99,23 @@ export class RuntimeDiscovery {
         for (const entry of (await versions(root)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) dirs.push(paths.join(root, entry, ...suffix));
       }
     }
-    if (override && !paths.isAbsolute(override)) throw new Error("请填写 CLI 的绝对路径。");
+    if (override && !paths.isAbsolute(override)) throw new Error(tr("请填写 CLI 的绝对路径。", "Enter the absolute path to the CLI."));
     const unique = [...new Set(dirs)];
     const candidates = override ? [override] : unique.flatMap(dir => (windows ? [command + ".exe", command + ".cmd"] : [command]).map(name => paths.join(dir, name)));
     let failure: unknown;
     for (const binary of candidates) {
       if (!(await (this.options.executable ?? executable)(binary))) continue;
-      if (this.closed) throw new DOMException("已停止", "AbortError");
+      if (this.closed) throw new DOMException(tr("已停止", "Stopped"), "AbortError");
       const launchEnv = { ...env, [pathKey]: [...new Set([paths.dirname(binary), ...unique])].join(paths.delimiter) };
       try { return { binary, version: await (this.options.version?.(binary, launchEnv) ?? version(binary, launchEnv, this.probes)), env: launchEnv }; }
       catch (error) { failure = error; }
     }
     const label = partnerLabel(command);
-    throw failure ?? new Error(override
-      ? "指定路径的 " + label + " 不存在或无法运行，请检查路径。"
-      : "未安装 " + label + "。");
+    if (failure) throw failure;
+    if (override) throw new Error(tr(
+      `指定路径的 ${label} 不存在或无法运行，请检查路径。`,
+      `Could not find or run ${label} at the specified path. Check the path.`
+    ));
+    throw new MissingCliError(tr(`未安装 ${label}。`, `${label} is not installed.`));
   }
 }

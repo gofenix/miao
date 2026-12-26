@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+import { setLanguage } from "../src/i18n";
 import { Transaction, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, keymap, lineNumbers, WidgetType } from "@codemirror/view";
 import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
@@ -161,4 +162,13 @@ it("renders only visible lines and does not rescan a large note for each keystro
     expect(source.edited).not.toHaveBeenCalled();
   } finally { destroy(); }
   expect(source.edited).toHaveBeenCalledTimes(1);
+});
+
+it("translates the local author while preserving the agent name", async () => {
+  setLanguage("en");
+  try {
+    const q = mount("one\ntwo", ["me", "pi"]);
+    try { await vi.waitFor(() => expect(q.labels()).toEqual(["Me", "Pi"])); }
+    finally { q.destroy(); }
+  } finally { setLanguage("zh"); }
 });

@@ -2,7 +2,7 @@
   <img src="assets/miao-animated.svg" alt="Miao" width="136">
   <h1>Miao</h1>
   <p><b>Write with AI teammates on local Markdown.</b></p>
-  <p>English | <a href="README.zh-CN.md">中文</a> · <a href="#install-obsidian-edition">Install</a> · <a href="#current-host--roadmap">Roadmap</a> · <a href="docs/guide.md">Guide (ZH)</a> · <a href="docs/guide.md#数据与执行边界">Data &amp; Permissions</a> · <a href="https://github.com/gofenix/miao/issues">Issues</a></p>
+  <p>English | <a href="README.zh-CN.md">中文</a> · <a href="#install-obsidian-edition">Install</a> · <a href="#current-host--roadmap">Roadmap</a> · <a href="docs/guide.en.md">Guide</a> · <a href="docs/guide.en.md#data-and-permissions">Data &amp; Permissions</a> · <a href="https://github.com/gofenix/miao/issues">Issues</a></p>
 </div>
 
 Writing with AI should feel like editing a document with a colleague.
@@ -11,7 +11,11 @@ You can work in the same file at the same time, highlight a passage to `@Claude`
 
 Miao reuses the AI CLIs already signed in on your machine — no separate Miao account or proxy. **Obsidian is the first available host; a standalone desktop app opening any local Markdown folder is next.**
 
-<img src="assets/co-writing.png" width="1040" alt="Discussing a highlighted line in a Markdown note alongside Claude in Miao.">
+<img src="assets/co-writing.en.png" width="1040" alt="Codex suggests a gesture for a farewell scene in a comment beside the highlighted sentence in The Last Ferry.">
+
+[Watch the comment workflow in Obsidian](docs/promo/media/en.gif)
+
+**Language support.** The development build shown here follows Obsidian’s language. Chinese locales use Simplified Chinese, and all other locales use English. The published 0.1.2 release has a Chinese interface.
 
 ## Features
 
@@ -42,7 +46,7 @@ Miao runs locally installed CLI agents using your existing login and model confi
 Requires Obsidian Desktop 1.8.7+ and at least one supported CLI working in your terminal.
 
 > [!IMPORTANT]
-> Miao runs the AI CLIs signed in on your machine. **Full Access** is enabled by default, allowing agents to run commands or read/write files outside your vault. You can turn it off at the bottom of Miao's settings. Consider trying it in a test vault first — see [Data & Permissions (ZH)](docs/guide.md#数据与执行边界).
+> Miao runs the AI CLIs signed in on your machine. **Full Access** is enabled by default, allowing agents to run commands or read/write files outside your vault. You can turn it off at the bottom of Miao's settings. Consider trying it in a test vault first — see [Data & Permissions](docs/guide.en.md#data-and-permissions).
 
 ### Community plugins (recommended)
 
@@ -54,7 +58,7 @@ Requires Obsidian Desktop 1.8.7+ and at least one supported CLI working in your 
 <summary>Manual install</summary>
 
 1. Download the three files from the latest [GitHub Release](https://github.com/gofenix/miao/releases) (or extract them from the repository archive).
-2. Create a `miao` folder inside your vault's `.obsidian/plugins/` directory and copy them in. Upgrading from the old `miao-obsidian` ID? See the [migration guide (ZH)](docs/guide.md#从旧版升级).
+2. Create a `miao` folder inside your vault's `.obsidian/plugins/` directory and copy them in. Upgrading from the old `miao-obsidian` ID? See the [migration guide](docs/guide.en.md#upgrading-from-miao-obsidian).
 
    ```text
    miao/
@@ -84,7 +88,7 @@ npm test
 npm run preview
 ```
 
-Open `preview/dist/index.html` after `npm run preview` to explore the standalone CodeMirror 6 workspace prototype with mock agents. See [Guide (ZH)](docs/guide.md#开发与验收) for full verification details.
+Open `preview/dist/index.html` after `npm run preview` to explore the standalone CodeMirror 6 workspace prototype with mock agents. See [Guide](docs/guide.en.md#development) for full verification details.
 
 ## Acknowledgments
 

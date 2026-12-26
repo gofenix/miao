@@ -13,7 +13,7 @@ it("keeps the original request verbatim and clearly separates history from instr
   expect(buildHandoff(messages, "codex")).toBeUndefined();
   const handoff = buildHandoff(messages, "pi");
   const combined = promptWithHandoff({ prompt, handoff });
-  expect(combined).toContain("【对话历史】\n" + handoff);
+  expect(combined).toContain("[Conversation history]\n" + handoff);
   expect(combined).not.toContain("以本轮请求为准");
   expect(combined).toContain("miao_conversation_history");
   expect(combined.endsWith(prompt)).toBe(true);

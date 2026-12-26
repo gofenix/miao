@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { mkdir, copyFile, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -25,29 +26,29 @@ function compactQuote(text: string): string {
 function reactionHint(messages: { reactions?: { emoji: string }[] }[]): string {
   const marks = messages.flatMap(item => item.reactions?.map(reaction => reaction.emoji) ?? []);
   if (!marks.length) return "";
-  return `\n\n[表情回应] ${[...new Set(marks)].join(" ")}`;
+  return `\n\n[Reactions] ${[...new Set(marks)].join(" ")}`;
 }
 
 function commentPrompt(prompt: string, target: AnchorTarget | undefined, source: string, range: Range | undefined, fallback?: string): string {
-  if (target === "document") return `[评论于全文]\n\n${prompt}`;
+  if (target === "document") return `[Comment on entire note]\n\n${prompt}`;
   if (!range || range.from >= range.to) {
     const quote = compactQuote(fallback ?? "");
-    return quote ? `[评论于原片段「${quote}」]\n\n${prompt}` : prompt;
+    return quote ? `[Comment on original passage “${quote}”]\n\n${prompt}` : prompt;
   }
   const selected = source.slice(range.from, range.to).replace(/\s+/gu, " ").trim();
   if (!selected) {
     const quote = compactQuote(fallback ?? selected);
-    return quote ? `[评论于原片段「${quote}」]\n\n${prompt}` : prompt;
+    return quote ? `[Comment on original passage “${quote}”]\n\n${prompt}` : prompt;
   }
   const quote = compactQuote(selected);
-  if (target === "title") return `[评论于标题「${quote}」]\n\n${prompt}`;
+  if (target === "title") return `[Comment on title “${quote}”]\n\n${prompt}`;
   let first = 1, last = 1;
   // Half-open UTF-16 range. A selected trailing LF belongs to its preceding line.
   for (let i = source.indexOf("\n"); i >= 0 && i < range.to - 1; i = source.indexOf("\n", i + 1)) {
     if (i < range.from) first++;
     last++;
   }
-  return `[评论于「${quote}」· L${first}${first === last ? "" : "-L" + last}]\n\n${prompt}`;
+  return `[Comment on “${quote}” · L${first}${first === last ? "" : "-L" + last}]\n\n${prompt}`;
 }
 
 export type DocAgentPaths = {
@@ -62,7 +63,7 @@ export function docAgentRunner(
   paths?: DocAgentPaths
 ): DocExecutor {
   return async ({ note, base, block, draft, thread, request, onLive }) => {
-    if (request.signal.aborted) throw new DOMException("已停止", "AbortError");
+    if (request.signal.aborted) throw new DOMException(tr("已停止", "Stopped"), "AbortError");
     const beforeTitle = note.title;
     // CLI resume is cwd-sensitive. Recreate only an empty, private directory, never reuse stale files.
     const stable = /^[a-f0-9-]{36}$/i.test(thread.id);
@@ -90,7 +91,7 @@ export function docAgentRunner(
         } catch { /* keep falling through */ }
         if (!ownedStable) {
           if (request.sessionId)
-            throw new Error("原会话的工作目录已被占用，未发送消息。请稍后重试。");
+            throw new Error(tr("原会话的工作目录已被占用，未发送消息。请稍后重试。", "The session’s working directory is busy. Message not sent. Try again later."));
           cwd = await mkdtemp(prefix);
           fellBack = true;
         }
@@ -155,7 +156,7 @@ export function docAgentRunner(
         // silently delete a successful target.md/title.txt mutation with no recovery path.
         const readOutput = async (name: string, limit: number) => {
           const file = await lstat(name);
-          if (!file.isFile() || file.size > limit) throw new Error("Agent 改过的笔记草稿不再是有效的文本文件。");
+          if (!file.isFile() || file.size > limit) throw new Error(tr("Agent 改过的笔记草稿不再是有效的文本文件。", "The edited draft is no longer a valid text file."));
           return new TextDecoder("utf-8", { fatal: true }).decode(await readFile(name));
         };
         // Comments can recover each output independently. An inline block must

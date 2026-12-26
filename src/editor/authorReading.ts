@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { MarkdownView } from "obsidian";
 import type { Author, Authorship } from "../core/authorship";
 import { isTableDivider, tableAuthors } from "./authorTable";
@@ -10,7 +11,7 @@ type Renderer = { sections?: Section[]; lastText?: string | null };
 type Mark = { author: Author; first: Author; last: Author; top: number; bottom: number };
 
 function authorLabel(author: Author): string {
-  return author === "me" ? "我" : AGENT_LABELS[author];
+  return author === "me" ? tr("我", "Me") : AGENT_LABELS[author];
 }
 
 export function attachReadingAuthors(view: MarkdownView, preview: HTMLElement,

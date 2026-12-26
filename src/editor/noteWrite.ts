@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { Editor, EditorTransaction } from "obsidian";
 import { editsWithOffsets, minimalEdit } from "../core/lineDiff";
 import { titleRenamePath } from "../core/noteTitle";
@@ -15,10 +16,10 @@ export async function renameMarkdownTitle<File extends { path: string }>(
   renameFile: (file: File, path: string) => Promise<void>
 ): Promise<string> {
   const next = titleRenamePath(path, before, after);
-  if (await occupied(next)) throw new Error("同名笔记或文件夹已存在，未重命名。");
-  if (file.path !== path) throw new Error("笔记已移动，请重试。");
+  if (await occupied(next)) throw new Error(tr("同名笔记或文件夹已存在，未重命名。", "A note or folder with that name already exists. The name was left unchanged."));
+  if (file.path !== path) throw new Error(tr("笔记已移动，请重试。", "The note moved. Try again."));
   await renameFile(file, next);
-  if (file.path === path) throw new Error("未确认笔记是否已重命名，请检查文件列表。");
+  if (file.path === path) throw new Error(tr("未确认笔记是否已重命名，请检查文件列表。", "Couldn’t confirm the rename. Check the file list."));
   return file.path;
 }
 
@@ -84,7 +85,7 @@ export async function updateMarkdownNote(
   } catch (failure) {
     if (failure === switched) {
       const opened = findEditor();
-      if (!opened) throw new Error("笔记编辑状态已切换，请重试。");
+      if (!opened) throw new Error(tr("笔记编辑状态已切换，请重试。", "The note’s editing state changed. Try again."));
       writeEditor(opened);
     } else if (failure !== unchanged) throw failure;
   }

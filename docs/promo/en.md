@@ -14,11 +14,11 @@ Here’s a small example from a story called *The Last Ferry*. The narrator is a
 
 > I knew Dad didn’t want me to leave.
 
-In Obsidian, I select the line, open a comment, and type “@Claude Can you show this with a gesture instead?”
+I select the line, click **Comment**, and ask Codex to show the goodbye with one gesture. Here’s what it suggested.
 
-> Dad tugged at my backpack strap. “Loose,” he said.
+> Dad kept his hand on the handle of my suitcase long after I’d taken hold of it.
 
-I like the tug. I’m less sure about the dialogue. I can ask for another take in the same thread, bring in @Codex for a second opinion, or just keep writing. The discussion stays beside the passage.
+I like that for a moment they’re both holding the suitcase. I can ask for another take in the same thread, bring in Claude for a second opinion, or just keep writing. The discussion stays beside the passage.
 
 For a direct edit, I select the line and type `/ai`. I can keep working further down the page while the agent writes. If we change the same passage and Miao can’t merge the edits, it keeps my text and saves the agent’s version as a draft.
 
@@ -47,11 +47,11 @@ https://community.obsidian.md/plugins/miao
 
 “I knew Dad didn’t want me to leave.”
 
-“Can you show this with a gesture instead?”
+“Show it with one gesture.”
 
-Dad tugged at my backpack strap. “Loose,” he said.
+Dad kept his hand on the handle of my suitcase long after I’d taken hold of it.
 
-I built Miao to have that conversation right beside the sentence in Obsidian Desktop. Bring your own AI CLI.
+I built Miao to ask Codex in the margin of an Obsidian note. Bring your own CLI.
 
 https://github.com/gofenix/miao
 

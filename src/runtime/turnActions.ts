@@ -60,7 +60,7 @@ export async function serveTurnActions(
       if (!buf.subarray(0, 32).equals(secret)) { socket.destroy(); return; }
       let action: CommentAction;
       try { action = JSON.parse(buf.subarray(36, 36 + size).toString("utf8")) as CommentAction; }
-      catch { fail("评论参数无效。"); return; }
+      catch { fail("Invalid comment arguments."); return; }
       void act(action).then(result => socket.end(frame(result)), error => {
         fail(error instanceof Error ? error.message : String(error));
       });
@@ -82,7 +82,7 @@ export async function callTurnAction(conversation: string, action: CommentAction
   const body = frame(action);
   return new Promise((resolve, reject) => {
     const socket = connect(endpoint(conversation));
-    const fail = () => { socket.destroy(); reject(new Error("无法写下评论，请检查笔记是否已绑定或本轮是否已结束。")); };
+    const fail = () => { socket.destroy(); reject(new Error("Could not add the comment. Check whether a note is attached and the turn is still active.")); };
     socket.setTimeout(10000, fail);
     socket.once("connect", () => socket.write(Buffer.concat([key, body])));
     const chunks: Buffer[] = [];

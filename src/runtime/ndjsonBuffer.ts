@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { runtimeFailure } from "../core/types";
 
 const MAX_FRAME = 16 * 1024 * 1024;
@@ -13,7 +14,7 @@ export class NDJSONBuffer {
       if (end > from) {
         this.size += end - from;
         if (this.size > this.limit) throw runtimeFailure(
-          "搭档返回的内容过长，已停止读取。",
+          tr("搭档返回的内容过长，已停止读取。", "Stopped reading because the agent’s response was too long."),
           { truncated: true }
         );
         this.chunks.push(chunk.subarray(from, end));
@@ -30,8 +31,8 @@ export class NDJSONBuffer {
     this.size = 0;
     if (!line) return;
     let value: unknown;
-    try { value = JSON.parse(line); } catch { throw new Error("搭档返回的内容不是有效数据。"); }
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("搭档返回的内容格式不对。");
+    try { value = JSON.parse(line); } catch { throw new Error(tr("搭档返回的内容不是有效数据。", "The agent returned invalid data.")); }
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(tr("搭档返回的内容格式不对。", "The agent returned data in an unexpected format."));
     this.handle(value as Record<string, unknown>);
   }
 }

@@ -5,6 +5,7 @@
  * No system-prompt text — engines discover tools via native MCP / argv.
  * History records are written only by the plugin after a successful land.
  */
+import { setLanguage } from "../i18n";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs as parseOptions } from "node:util";
@@ -14,6 +15,9 @@ import { createInterface } from "node:readline";
 import {
   NoteHistory, historyKey, showEntry, type HistoryFile
 } from "../core/noteHistory";
+
+// This standalone helper speaks to agents, independent of the Obsidian UI.
+setLanguage("en");
 
 type Args = Record<string, string | undefined>;
 
@@ -34,7 +38,7 @@ function parseArgs(argv: string[]): { command: string; flags: Args } {
 
 function requireFlag(flags: Args, name: string): string {
   const value = flags[name]?.trim();
-  if (!value) throw new Error("缺少 --" + name);
+  if (!value) throw new Error("Missing --" + name);
   return value;
 }
 
@@ -79,8 +83,8 @@ async function resolveBound(flags: Args): Promise<BoundPaths> {
     note ??= loc.note;
     bodyPath ??= loc.files?.body;
   }
-  if (!note) throw new Error("缺少 --note（或 MIAO_LOCATION.note）");
-  if (!bodyPath) throw new Error("缺少 --body（或 MIAO_LOCATION.files.body）");
+  if (!note) throw new Error("Missing --note or MIAO_LOCATION.note");
+  if (!bodyPath) throw new Error("Missing --body or MIAO_LOCATION.files.body");
   return { note, bodyPath, root, livePath: livePath || undefined, location };
 }
 
@@ -101,7 +105,7 @@ async function stageRestore(
 ): Promise<unknown> {
   const current = await readCurrent(bound);
   const result = await history.restore(bound.note, id, current);
-  if (!result.ok) return { ok: false, conflict: true, message: "与后来编辑冲突，未覆盖。" };
+  if (!result.ok) return { ok: false, conflict: true, message: "Conflict with later edits. The note was unchanged." };
   const staged = !!(bound.livePath && bound.livePath !== bound.bodyPath);
   if (result.text === current) return { ok: true, changed: false, staged };
   // Write controlled body only — never the live vault path (plugin applies + records).
@@ -118,7 +122,7 @@ async function runCli(command: string, flags: Args): Promise<unknown> {
     const note = requireFlag(flags, "note");
     const id = requireFlag(flags, "id");
     const entry = await new NoteHistory(fsStore(requireFlag(flags, "root"))).get(note, id);
-    if (!entry) throw new Error("历史版本不存在：" + id);
+    if (!entry) throw new Error("History entry not found: " + id);
     return showEntry(entry);
   }
   if (command === "restore") {
@@ -126,7 +130,7 @@ async function runCli(command: string, flags: Args): Promise<unknown> {
     const id = requireFlag(flags, "id");
     return stageRestore(new NoteHistory(fsStore(bound.root)), bound, id);
   }
-  throw new Error("未知命令：" + command + "（list|show|restore|conversation|comment|mcp）");
+  throw new Error("Unknown command: " + command + " (list, show, restore, conversation, comment, mcp)");
 }
 
 const TOOLS = [
@@ -180,12 +184,12 @@ async function callTool(
   if (name === "miao_history_show") {
     const id = String(args.id ?? "");
     const entry = await history.get(bound.note, id);
-    if (!entry) throw new Error("历史版本不存在：" + id);
+    if (!entry) throw new Error("History entry not found: " + id);
     return showEntry(entry);
   }
   if (name === "miao_history_restore") {
     const id = String(args.id ?? "");
-    if (!id) throw new Error("缺少 id");
+    if (!id) throw new Error("Missing id");
     return stageRestore(history, bound, id);
   }
   if (name === "miao_history_location") {
@@ -197,7 +201,7 @@ async function callTool(
       historyRoot: bound.root
     };
   }
-  throw new Error("未知工具：" + name);
+  throw new Error("Unknown tool: " + name);
 }
 
 const conversationTool = {
@@ -219,7 +223,7 @@ async function conversationPage(file: string, args: Record<string, unknown>): Pr
       typeof query !== "string" || query.length > 256 ||
       typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 ||
       typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 20)
-    throw new Error("仅支持关键词 query、分页位置 offset 和条数 limit（1–20）。");
+    throw new Error("Only query, offset and limit (1–20) are supported.");
   const rows: { text: string; changes?: unknown[] }[] = JSON.parse(await readFile(file, "utf8"));
   const needle = query.toLowerCase();
   const messages: unknown[] = [];
@@ -295,7 +299,7 @@ function commentArgs(args: Record<string, unknown>): CommentAction {
       (to !== undefined && (typeof to !== "number" || !Number.isSafeInteger(to) || to < 0)) ||
       (quote !== undefined && typeof quote !== "string") ||
       (threadId !== undefined && (typeof threadId !== "string" || !threadId)))
-    throw new Error("评论参数无效。");
+    throw new Error("Invalid comment arguments.");
   return {
     text,
     ...(from !== undefined ? { from } : {}),
@@ -344,29 +348,29 @@ async function runMcp(flags: Args): Promise<void> {
         const toolArgs = (params.arguments ?? {}) as Record<string, unknown>;
         let text: string;
         if (flags.plugin && name === readTool.name) {
-          if (!conversation || !bound) throw new Error("当前对话未绑定笔记。");
+          if (!conversation || !bound) throw new Error("No note is attached to this conversation.");
           const offset = toolArgs.offset ?? 0;
           // Antigravity can forward its display-only summary alongside the MCP arguments.
           if (Object.keys(toolArgs).some(k => k !== "offset" && !(k === "toolSummary" && typeof toolArgs[k] === "string")) ||
               typeof offset !== "number" ||
-              !Number.isSafeInteger(offset) || offset < 0) throw new Error("无效的读取范围。");
+              !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid read range.");
           text = JSON.stringify({ note: bound.note, ...await readCurrentNote(conversation, offset) });
         } else if (flags.plugin && name === followTool.name) {
-          if (!conversation || !bound) throw new Error("当前对话未绑定笔记。");
+          if (!conversation || !bound) throw new Error("No note is attached to this conversation.");
           const { action, question, ...options } = toolArgs;
           if ((question !== undefined && typeof question !== "string") || Object.keys(options).some(k => !["trigger","days","limit","id","context","intervalHours"].includes(k)) ||
               (action !== "start" && action !== "update" && action !== "list" && action !== "stop"))
-            throw new Error("跟进参数无效。");
+            throw new Error("Invalid follow-up arguments.");
           text = JSON.stringify(await callTurnAction(conversation, { ...options, follow: action,
             text: typeof question === "string" ? question : "" }));
         } else if (flags.plugin && name === commentTool.name) {
-          if (!conversation || !bound) throw new Error("当前对话未绑定笔记。");
+          if (!conversation || !bound) throw new Error("No note is attached to this conversation.");
           text = JSON.stringify(await callTurnAction(conversation, commentArgs(toolArgs)));
         } else if (name === conversationTool.name && conversation) text = await conversationPage(conversation, toolArgs);
         else if (flags.plugin && name === conversationTool.name) text = JSON.stringify({ messages: [], nextOffset: null });
-        else if (flags.plugin && !bound && TOOLS.some(tool => tool.name === name)) throw new Error("当前对话未绑定笔记。");
+        else if (flags.plugin && !bound && TOOLS.some(tool => tool.name === name)) throw new Error("No note is attached to this conversation.");
         else if (bound && history) text = JSON.stringify(await callTool(history, bound, name, toolArgs), null, 2);
-        else throw new Error("未知工具：" + name);
+        else throw new Error("Unknown tool: " + name);
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
       } else if (method === "ping") {
         send({ jsonrpc: "2.0", id, result: {} });
@@ -388,7 +392,7 @@ async function main(): Promise<void> {
   // Some ACP adapters only forward the environment, without registering MCP tools.
   if (process.argv[2] === "conversation") {
     const file = process.env.MIAO_CONVERSATION;
-    if (!file) throw new Error("未绑定当前对话历史。");
+    if (!file) throw new Error("No conversation history is attached.");
     const { values: { query, offset, limit } } = parseOptions({
       args: process.argv.slice(3),
       options: { query: { type: "string" }, offset: { type: "string" }, limit: { type: "string" } }
@@ -400,7 +404,7 @@ async function main(): Promise<void> {
   }
   if (process.argv[2] === "comment") {
     const file = process.env.MIAO_CONVERSATION;
-    if (!file) throw new Error("未绑定当前对话历史。");
+    if (!file) throw new Error("No conversation history is attached.");
     const { values } = parseOptions({
       args: process.argv.slice(3),
       options: {

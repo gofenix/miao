@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import path from "node:path";
 import { RuntimeDiscovery } from "./runtimeDiscovery";
 
@@ -24,12 +25,12 @@ export async function resolveNodeCommand(env: NodeJS.ProcessEnv = process.env): 
   try {
     const found = await discovery.detect();
     if (!looksLikeNodeBinary(found.binary)) {
-      throw new Error("找到的程序不是 Node.js：" + found.binary);
+      throw new Error(tr("找到的程序不是 Node.js：", "The executable is not Node.js: ") + found.binary);
     }
     return found.binary;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error("未找到可用的 Node.js。请安装 Node.js 20 或更高版本后，重启 Obsidian。这一轮暂时用不了协作工具。" + (detail ? " " + detail : ""));
+    throw new Error(tr("未找到可用的 Node.js。请安装 Node.js 20 或更高版本后，重启 Obsidian。这一轮暂时用不了协作工具。", "Miao could not find Node.js. Install Node.js 20 or later and restart Obsidian. Collaboration tools are unavailable for this turn.") + (detail ? " " + detail : ""));
   } finally {
     discovery.dispose();
   }

@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { rejectAgyModel } from "./agyModel";
 import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
@@ -49,11 +50,11 @@ export class PiAdapter implements RuntimeConnection {
         if (frame.type === "response") {
           if (frame.command === "steer") {
             if (frame.success) pending?.resolve();
-            else pending?.reject(new Error(str(frame.error) || "Pi 未接受补充说明。"));
+            else pending?.reject(new Error(str(frame.error) || tr("Pi 未接受补充说明。", "Pi did not accept the additional instructions.")));
             pending = undefined;
             return;
           }
-          if (!frame.success) throw new Error(str(frame.error) || "Pi 请求失败。");
+          if (!frame.success) throw new Error(str(frame.error) || tr("Pi 请求失败。", "Pi request failed."));
           if (frame.command === "get_state") {
             const state = obj(frame.data), model = obj(state.model);
             rejectAgyModel(str(model.id) || str(state.model), str(model.provider) || str(state.provider));
@@ -65,8 +66,8 @@ export class PiAdapter implements RuntimeConnection {
           return;
         }
         if (frame.type === "agent_start") steering.send = text => new Promise((resolve, reject) => {
-          if (pending) throw new Error("请等待上一条补充说明确认后再发送。");
-          if (request.signal?.aborted) throw new Error("本轮回复已结束，请重新发送消息。");
+          if (pending) throw new Error(tr("请等待上一条补充说明确认后再发送。", "Wait for the previous instructions to be acknowledged before sending more."));
+          if (request.signal?.aborted) throw new Error(tr("本轮回复已结束，请重新发送消息。", "This turn has ended. Send your message again."));
           steering.used = true;
           pending = { resolve, reject };
           send({ type: "steer", message: text });
@@ -87,13 +88,13 @@ export class PiAdapter implements RuntimeConnection {
       observer.event({ type: "completed" });
     } finally {
       delete steering.send;
-      pending?.reject(new Error("Pi 已结束，补充说明未能送达。"));
+      pending?.reject(new Error(tr("Pi 已结束，补充说明未能送达。", "Pi exited before the additional instructions could be delivered.")));
     }
   }
   run(request: RuntimeRequest, observer: RuntimeObserver): Promise<void> {
     if (request.steering) return this.runRpc(request, observer);
     return new Promise((resolve, reject) => {
-      if (request.signal?.aborted) { reject(new DOMException("已停止", "AbortError")); return; }
+      if (request.signal?.aborted) { reject(new DOMException(tr("已停止", "Stopped"), "AbortError")); return; }
       const owned = new OwnedProcess(request.binary, piArguments(request), request.cwd, request.env);
       let settled = false;
       let complete = false;
@@ -113,9 +114,9 @@ export class PiAdapter implements RuntimeConnection {
         if (stop) owned.stop();
         if (failure) reject(failure); else resolve();
       };
-      const cancel = () => finish(new DOMException("已停止", "AbortError"));
+      const cancel = () => finish(new DOMException(tr("已停止", "Stopped"), "AbortError"));
       const watch = responseWatch(request, this.idleMs, () =>
-        finish(new Error("Pi 已超过 " + this.idleMs / 1000 + " 秒未返回响应。")));
+        finish(new Error(tr(`Pi 已超过 ${this.idleMs / 1000} 秒未返回响应。`, `Pi has not responded for ${this.idleMs / 1000} seconds.`))));
       const buffer = new NDJSONBuffer(frame => {
         if (settled) return;
         if (frame.type !== "session") watch.started();
@@ -142,7 +143,10 @@ export class PiAdapter implements RuntimeConnection {
         try { buffer.flush(); } catch (error) { finish(error); }
         if (settled) return;
         if (code === 0 && complete) { observer.event({ type: "completed" }); finish(undefined, false); }
-        else finish(new Error("Pi 意外退出（" + (code ?? signal ?? "未知") + "），未完成回复。" + (stderr.trim() ? "\n" + stderr.trim() : "")));
+        else finish(new Error(tr(
+          `Pi 意外退出（${code ?? signal ?? "未知"}），未完成回复。`,
+          `Pi exited unexpectedly (${code ?? signal ?? "unknown"}) before finishing the reply.`
+        ) + (stderr.trim() ? "\n" + stderr.trim() : "")));
       });
     });
   }

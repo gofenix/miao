@@ -1,6 +1,9 @@
+import { tr } from "./i18n";
 import {
-  AGENT_DISPLAY, AGENT_ORDER, effortLabel, isAgentKind, type AgentKind, type RuntimeChoice, type RuntimeDefaults
+  AGENT_DISPLAY, AGENT_ORDER, MissingCliError, effortLabel, isAgentKind, type AgentKind, type RuntimeChoice, type RuntimeDefaults
 } from "./runtime/runtimeSelection";
+import { errorText } from "./core/types";
+import type { AgentAvailability } from "./ui/settingsAgents";
 import { modelPathParts } from "./ui/modelLabels";
 
 export type EntryAgent = "inherit" | AgentKind;
@@ -56,6 +59,11 @@ export const DEFAULT_SETTINGS: Settings = {
   floatingThreshold: 860
 };
 
+export function classifyDetect(customPath: string, failure: unknown): AgentAvailability {
+  if (!customPath.trim() && failure instanceof MissingCliError) return { status: "missing" };
+  return { status: "unavailable", detail: errorText(failure) };
+}
+
 export function enabledAgents(enabled: Record<AgentKind, boolean>): AgentKind[] {
   return AGENT_ORDER.filter(agent => enabled[agent] !== false);
 }
@@ -75,7 +83,7 @@ export function resolveCommentAgent(entry: CommentEntryAgent, fallback: AgentKin
 }
 
 export function shortModelLabel(model: string): string {
-  return model ? modelPathParts(model).leaf : "默认";
+  return model ? modelPathParts(model).leaf : tr("默认", "Default");
 }
 
 export function agentConfigSummary(settings: Settings, agent: AgentKind): string {
@@ -85,7 +93,7 @@ export function agentConfigSummary(settings: Settings, agent: AgentKind): string
 }
 
 export function entrySummary(settings: Settings, entry: CommentEntryAgent): string {
-  if (entry === "personal") return "仅保存评论";
+  if (entry === "personal") return tr("仅保存评论", "Save only");
   const agent = resolveEntryAgent(entry === "inherit" ? "inherit" : entry, settings.agent);
   return AGENT_DISPLAY[agent] + " · " + agentConfigSummary(settings, agent);
 }

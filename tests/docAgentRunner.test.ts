@@ -33,7 +33,7 @@ it("prepares an isolated note snapshot and attachment copies, then removes the w
       });
       expect(context).not.toHaveProperty("messages");
       expect(context).not.toHaveProperty("writeScope");
-      expect(request.prompt).toBe("[评论于「select me」· L2]\n\n@Pi edit");
+      expect(request.prompt).toBe("[Comment on “select me” · L2]\n\n@Pi edit");
       expect(request.instructions).toBeUndefined();
       expect((await readdir(cwd)).sort()).toEqual(["before.md", "context.json", "new.png", "old.png", "target.md", "title.txt"]);
       expect(request.images).toEqual([path.join(cwd, "new.png")]);
@@ -63,7 +63,7 @@ it("resolves a title anchor only against title.txt and reads the title edit inde
       files: { title: "title.txt" },
       anchor: { from: 2, to: 4, target: "title" }
     });
-    expect(request.prompt).toBe("[评论于标题「交付」]\n\n改标题");
+    expect(request.prompt).toBe("[Comment on title “交付”]\n\n改标题");
     expect(request.instructions).toBeUndefined();
     await writeFile(path.join(cwd, "title.txt"), "  项目验收手册\r\n");
     observer.event({ type: "text", delta: "标题已改" });
@@ -94,7 +94,7 @@ it("recreates a clean thread directory and restores the native session with curr
     expect(req.sessionId).toBe(paths.length === 1 ? undefined : "native");
     const ctx = JSON.parse(await readFile(path.join(cwd, "context.json"), "utf8"));
     expect(ctx).not.toHaveProperty("messages");
-    expect(req.prompt).toBe("[评论于「version」· L1]\n\ncontinue");
+    expect(req.prompt).toBe("[Comment on “version” · L1]\n\ncontinue");
     expect(await readFile(path.join(cwd, "target.md"), "utf8")).toBe("version " + paths.length);
     observer.session("native");
   }, x => x);
@@ -351,7 +351,7 @@ it("refreshes queued comment previews after heading relocation and rewrite witho
     await comments.send("换个词", [], thread.id, pi, true);
     await comments.send("那你移除掉啊", [], thread.id, pi, true);
     await first;
-    expect(prompts).toEqual(["[评论于「来源」· L1]\n\n调整标题", "[评论于「来源」· L2]\n\n换个词", "[评论于「参考」· L2]\n\n那你移除掉啊"]);
+    expect(prompts).toEqual(["[Comment on “来源” · L1]\n\n调整标题", "[Comment on “来源” · L2]\n\n换个词", "[Comment on “参考” · L2]\n\n那你移除掉啊"]);
     expect(handoffs).toEqual([undefined, undefined, undefined]);
     expect(thread.messages.filter(m => m.role === "user").map(m => m.text)).toEqual(["调整标题", "换个词", "那你移除掉啊"]);
   } finally { comments.dispose(); }
@@ -369,5 +369,5 @@ it("uses half-open CRLF line spans and bounded Unicode previews, omitting unreso
       request: { prompt, signal: new AbortController().signal, images: [] }, onLive: vi.fn()
     });
   }
-  expect(seen).toEqual(["[评论于「来源 文献」· L2-L3]\n\n" + prompt, "[评论于「" + "🌱".repeat(80) + "…」· L2]\n\n" + prompt, "[评论于原片段「旧文」]\n\n" + prompt]);
+  expect(seen).toEqual(["[Comment on “来源 文献” · L2-L3]\n\n" + prompt, "[Comment on “" + "🌱".repeat(80) + "…” · L2]\n\n" + prompt, "[Comment on original passage “旧文”]\n\n" + prompt]);
 });

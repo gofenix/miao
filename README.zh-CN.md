@@ -11,7 +11,11 @@
 
 Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机已登录的 AI CLI（Pi、Claude Code、Codex、Antigravity、OpenCode）。**Obsidian 是第一个可用宿主，独立桌面版正在路线图上。**
 
-<img src="assets/co-writing.png" width="1040" alt="选中《末班船》中的一句话，在旁边和 Claude 讨论怎么改。">
+<img src="assets/co-writing.zh-CN.png" width="1040" alt="选中《末班船》中的一句话，在旁边和 Codex 讨论怎么改。">
+
+[查看在 Obsidian 中添加评论的实录](docs/promo/media/zh.gif)
+
+**界面语言**　图中为开发版，跟随 Obsidian 语言设置。中文环境显示简体中文，其他语言环境显示英文。已发布的 0.1.2 版仅提供中文界面。
 
 ## 特点
 

@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { applyPatch } from "diff";
 import type { NoteAccess } from "./comments";
 import { threeWayMerge } from "./threeWayMerge";
@@ -72,19 +73,19 @@ export function verifiedEdit(edit: FileUndo): boolean {
 }
 
 function undoText(edit: FileUndo, current: string): string {
-  if (edit.before === null) throw new Error("不能将新建文件作为修改撤销。");
+  if (edit.before === null) throw new Error(tr("不能将新建文件作为修改撤销。", "A newly created file cannot be undone as an edit."));
   if (current === edit.after) return edit.before;
   const merge = threeWayMerge(edit.after, current, edit.before);
-  if (merge.kind === "conflict") throw new Error("文件内容此后已被修改，未撤销。");
+  if (merge.kind === "conflict") throw new Error(tr("文件内容此后已被修改，未撤销。", "The file has changed since the edit. Nothing was undone."));
   return merge.text;
 }
 
 export async function preflightVaultEdit(access: VaultUndoAccess, edit: FileUndo): Promise<void> {
   const current = await (access.readForUndo?.(edit.path) ?? access.disk(edit.path));
   if (edit.before === null) {
-    if (current !== null && current !== edit.after) throw new Error("新建文件此后已被修改。");
+    if (current !== null && current !== edit.after) throw new Error(tr("新建文件此后已被修改。", "The new file has since been modified."));
   } else {
-    if (current === null) throw new Error("找不到原文件。");
+    if (current === null) throw new Error(tr("找不到原文件。", "Original file not found."));
     undoText(edit, current);
   }
 }

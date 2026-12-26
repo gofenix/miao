@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { Attachments } from "../ui/attachments";
 import { Facet, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
@@ -159,7 +160,7 @@ function copyMessage(text: string, report: InlineActions["report"]) {
 function CopyFlash({ text, report }: { text: string; report: InlineActions["report"] }) {
   const [copied, setCopied] = useState(false);
   return h("button", { type: "button", class: "miao-text-button miao-inline-copy",
-    title: copied ? "已复制" : "复制消息", "aria-label": copied ? "已复制" : "复制消息",
+    title: copied ? tr("已复制", "Copied") : tr("复制消息", "Copy message"), "aria-label": copied ? tr("已复制", "Copied") : tr("复制消息", "Copy message"),
     onClick: () => {
       void copyText(text, report).then(() => {
         setCopied(true);
@@ -175,13 +176,13 @@ function History({ paint, actions }: PanelProps) {
     return actions.session(paint.id)?.messages.slice(0, paint.historyEnd).map(item => {
       const text = item.role === "user" ? item.text : replyProse(item.segments, item.text);
       return (!!text.trim() || !!item.attachments?.length) && h("div", { class: "miao-inline-history-entry", key: item.id },
-        h("strong", null, item.role === "user" ? "我" : item.agent ? AGENT_LABELS[item.agent] : "AI"),
+        h("strong", null, item.role === "user" ? tr("我", "Me") : item.agent ? AGENT_LABELS[item.agent] : "AI"),
         text && h("div", null, text), item.attachments?.length ? h(Attachments, { files: item.attachments, preview: actions.ui?.preview }) : null, copyMessage(item.text, actions.report));
     });
   }, [loaded, paint.id, paint.historyEnd]);
   return h("details", { class: "miao-inline-history", onToggle: event => {
     if ((event.currentTarget as HTMLDetailsElement).open) setLoaded(true);
-  } }, h("summary", null, "之前的对话"), loaded && h("div", { class: "miao-inline-history-content", tabIndex: -1 }, entries));
+  } }, h("summary", null, tr("之前的对话", "Previous conversation")), loaded && h("div", { class: "miao-inline-history-content", tabIndex: -1 }, entries));
 }
 
 function growInlineInput(input: HTMLTextAreaElement) {
@@ -280,10 +281,10 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
   const filled = !!text || !!files.length;
   const canSend = !steering && !media.pending && filled && (!editing || !!present);
   const canSteer = running && canSend && !files.length && paint.supportsSteer && actions.canSteerLive(id, text);
-  const steerLabel = paint.agent === "claude" ? "停止并发送" : "补充";
-  const sendLabel = running || (!paint.hasDraft && queue.items.length) ? "排队发送" : "发送";
-  const placeholder = running || queue.items.length ? "接着说，或补充一句…"
-    : phase === "compose" ? "和 " + AGENT_LABELS[paint.selectedAgent] + " 一起写点什么…" : "接着说，或补充一句…";
+  const steerLabel = paint.agent === "claude" ? tr("停止并发送", "Stop and send") : tr("补充", "Steer");
+  const sendLabel = running || (!paint.hasDraft && queue.items.length) ? tr("排队发送", "Add to queue") : tr("发送", "Send");
+  const placeholder = running || queue.items.length ? tr("接着说，或补充一句…", "Continue or add a detail…")
+    : phase === "compose" ? tr(`和 ${AGENT_LABELS[paint.selectedAgent]} 一起写点什么…`, `Write with ${AGENT_LABELS[paint.selectedAgent]}…`) : tr("接着说，或补充一句…", "Continue or add a detail…");
   useLayoutEffect(() => {
     const input = area.current;
     if (!input || composing.current) return;
@@ -310,7 +311,7 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
       } else if (!steering) {
         if (immediate) {
           if (files.length || !(phase === "running" && actions.canSteerLive(id, content))) {
-            actions.report(new Error("当前无法补充，请按回车加入队列。"));
+            actions.report(new Error(tr("当前无法补充，请按回车加入队列。", "Can’t steer right now. Press Enter to queue your message.")));
             return;
           }
           setSteering(true);
@@ -394,14 +395,14 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
       onDrop: (event: DragEvent) => add(event.dataTransfer?.files, event) },
       !!files.length && h(Attachments, { files, size: "draft", preview: ui?.preview,
         remove: !editing && ui ? file => media.remove(file, ui) : undefined }),
-      !!matches.length && h("div", { class: "miao-mention", id: id + "-mentions", role: "listbox", "aria-label": "提及 Agent" },
+      !!matches.length && h("div", { class: "miao-mention", id: id + "-mentions", role: "listbox", "aria-label": tr("提及 Agent", "Mention an agent") },
         matches.map((agent, index) => h("button", { key: agent, type: "button", role: "option",
           id: id + "-mention-" + index, "aria-selected": index === highlighted,
           onMouseDown: (event: MouseEvent) => event.preventDefault(), onClick: () => insert(agent) },
           h(AgentIcon, { agent, size: 16 }), h("span", null, "@" + AGENT_LABELS[agent])))),
       h("textarea", {
         ref: area, class: "miao-inline-input miao-composer-input", rows: 1, value: draft,
-        placeholder, "aria-label": editing ? "编辑待发送消息，回车更新，Esc 取消" : "行内 AI 输入",
+        placeholder, "aria-label": editing ? tr("编辑待发送消息，回车更新，Esc 取消", "Edit queued message. Press Enter to update or Esc to cancel.") : tr("行内 AI 输入", "Inline AI prompt"),
         onKeyDown: keydown,
         "aria-controls": matches.length ? id + "-mentions" : undefined,
         "aria-activedescendant": matches.length ? id + "-mention-" + highlighted : undefined,
@@ -414,34 +415,34 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
       }),
       editing ? h("div", { class: "miao-composer-tools miao-inline-actions" },
         h("div", { class: "miao-composer-leading" },
-          h("small", null, present ? "编辑待发送消息" : "消息已离开队列")),
-        h("button", { type: "button", class: "miao-text-button miao-inline-edit-cancel", onClick: () => setEditing() }, "取消"),
+          h("small", null, present ? tr("编辑待发送消息", "Editing queued message") : tr("消息已离开队列", "Message is no longer queued"))),
+        h("button", { type: "button", class: "miao-text-button miao-inline-edit-cancel", onClick: () => setEditing() }, tr("取消", "Cancel")),
         h("button", { type: "button", class: "miao-text-button miao-inline-edit-save",
-          disabled: !canSend, onClick: () => void submit() }, "更新 ↵"),
-        running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: "停止", "aria-label": "停止",
+          disabled: !canSend, onClick: () => void submit() }, tr("更新 ↵", "Update ↵")),
+        running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: tr("停止", "Stop"), "aria-label": tr("停止", "Stop"),
           onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })))
       : h("div", { class: "miao-composer-tools miao-inline-actions" },
         h("div", { class: "miao-composer-leading" },
-          ui && h("button", { type: "button", class: "miao-icon-button miao-add-image", "aria-label": "添加图片", title: "添加图片",
+          ui && h("button", { type: "button", class: "miao-icon-button miao-add-image", "aria-label": tr("添加图片", "Add image"), title: tr("添加图片", "Add image"),
             onClick: () => picker.current?.click() }, h(Icon, { name: "image" })),
           target && h("span", { class: "miao-recipient" }, h(AgentIcon, { agent: target, size: 14 }),
-            agents.includes(target) ? "本条发送给 " + AGENT_LABELS[target] : AGENT_LABELS[target] + " 已停用")),
+            agents.includes(target) ? tr("本条发送给 ", "Send this message to ") + AGENT_LABELS[target] : AGENT_LABELS[target] + tr(" 已停用", " is disabled"))),
         ui && h("input", { type: "file", ref: picker, multiple: true, hidden: true, accept: "image/png,image/jpeg,image/webp,image/gif",
           onChange: event => { add(event.currentTarget.files); event.currentTarget.value = ""; } }),
         selector && h("div", { class: "miao-inline-runtime-host" }, selector),
         running && filled && h("button", { type: "button", class: "miao-inline-send miao-send",
-          title: "排队发送", "aria-label": "排队发送", disabled: !canSend,
+          title: tr("排队发送", "Add to queue"), "aria-label": tr("排队发送", "Add to queue"), disabled: !canSend,
           onClick: () => void submit() }, h(Icon, { name: "send", size: 15 })),
         running && filled && paint.supportsSteer && !files.length && h("button", { ref: follow, type: "button", class: "miao-icon-button miao-follow-toggle",
-          "aria-label": "发送方式", title: "发送方式", "aria-haspopup": "menu", "aria-expanded": followOpen,
+          "aria-label": tr("发送方式", "Send options"), title: tr("发送方式", "Send options"), "aria-haspopup": "menu", "aria-expanded": followOpen,
           onClick: () => setFollowOpen(open => !open) }, h(Icon, { name: "down", size: 14 })),
-        followOpen && running && paint.supportsSteer && !files.length && h(Popover, { anchor: follow, close: () => setFollowOpen(false), label: "发送方式", width: 168,
+        followOpen && running && paint.supportsSteer && !files.length && h(Popover, { anchor: follow, close: () => setFollowOpen(false), label: tr("发送方式", "Send options"), width: 168,
           children: [
-            h(MenuItem, { text: "排队发送", hint: "↵", title: "排队发送", onClick: () => { setFollowOpen(false); void submit(); } }),
+            h(MenuItem, { text: tr("排队发送", "Add to queue"), hint: "↵", title: tr("排队发送", "Add to queue"), onClick: () => { setFollowOpen(false); void submit(); } }),
             paint.supportsSteer && h(MenuItem, { text: steerLabel, hint: steerHint, title: steerLabel, disabled: !canSteer,
               onClick: () => { setFollowOpen(false); void submit(true); } })
           ] }),
-        running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: "停止", "aria-label": "停止",
+        running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: tr("停止", "Stop"), "aria-label": tr("停止", "Stop"),
           onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })),
         !running && h("button", { type: "button", class: "miao-inline-send miao-send",
           title: sendLabel, "aria-label": sendLabel, disabled: !canSend,
@@ -452,7 +453,7 @@ function InlinePanel({ paint, actions }: PanelProps) {
   const { id, phase } = paint;
   const running = phase === "running" || phase === "writing";
   const conflict = phase === "conflict" || paint.hasDraft;
-  const closeTitle = paint.holds ? (conflict || paint.queue.length ? "收起写作" : "收起") : "关闭";
+  const closeTitle = paint.holds ? (conflict || paint.queue.length ? tr("收起写作", "Collapse writing panel") : tr("收起", "Collapse")) : tr("关闭", "Close");
   const area = useRef<HTMLTextAreaElement>(null);
   const quote = useQuote(text => {
     const input = area.current;
@@ -475,6 +476,7 @@ function InlinePanel({ paint, actions }: PanelProps) {
   const progressLabel = running ? statusLabel({ ...paint, segments }) : "";
   const progress = useRef<HTMLDivElement>(null);
   const elapsed = useRef<HTMLSpanElement>(null);
+  const markdownRoot = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!progress.current) return;
     syncInlineProgress(progress.current, { ...paint, segments }, {
@@ -482,13 +484,25 @@ function InlinePanel({ paint, actions }: PanelProps) {
     });
     const body = progress.current.querySelector(".miao-inline-live-body");
     if (body && !running && paint.liveText && actions.ui) {
-      render(h(MarkdownBlock, { text: paint.liveText, actions: actions.ui, source: actions.session(id)?.notePath ?? "" }), body as HTMLElement);
+      // Progress owns the streaming text node. Give Preact a separate root so
+      // each sync can replace that text without invalidating the Markdown tree.
+      const root = markdownRoot.current ??= body.ownerDocument.createElement("div");
+      body.replaceChildren(root);
       body.classList.add("miao-markdown");
+      render(h(MarkdownBlock, { text: paint.liveText, actions: actions.ui, source: actions.session(id)?.notePath ?? "" }), root);
+    } else if (markdownRoot.current) {
+      render(null, markdownRoot.current);
+      markdownRoot.current = null;
+      body?.classList.remove("miao-markdown");
     }
   }, [paint]);
   useLayoutEffect(() => {
     const host = progress.current;
-    return () => destroyInlineProgress(host);
+    return () => {
+      if (markdownRoot.current) render(null, markdownRoot.current);
+      markdownRoot.current = null;
+      destroyInlineProgress(host);
+    };
   }, [phase === "compose"]);
   return h(Fragment, null,
     h("div", { class: "miao-inline-bar miao-slash-toolbar" },
@@ -498,7 +512,7 @@ function InlinePanel({ paint, actions }: PanelProps) {
           progressLabel && h("span", { class: "miao-progress-name", title: progressLabel }, progressLabel), progressLabel && " · ",
           h("span", { key: "elapsed", ref: elapsed, class: "miao-elapsed" })),
         processLength(segments ?? []) > 0 && h("button", { type: "button", class: "miao-inline-progress-toggle", "aria-expanded": paint.expanded,
-          onClick: () => actions.setExpanded(id, !paint.expanded) }, paint.expanded ? "收起过程" : "查看过程"))
+          onClick: () => actions.setExpanded(id, !paint.expanded) }, paint.expanded ? tr("收起过程", "Hide steps") : tr("查看过程", "Show steps")))
       : h("button", { type: "button", class: "miao-inline-cancel", title: closeTitle,
           "aria-label": closeTitle, onClick: () => phase === "compose" ? actions.cancelCompose(id) : actions.dismiss(id) },
         h(Icon, { name: "close", size: 16 }))),
@@ -510,11 +524,11 @@ function InlinePanel({ paint, actions }: PanelProps) {
     phase !== "compose" && h("div", { ref: progress, class: "miao-inline-progress miao-work", tabIndex: -1, onMouseUp: quote.onMouseUp, onKeyUp: quote.onKeyUp }),
     (paint.undoable || !!retry || resumeQueue) && h("div", { class: "miao-inline-receipt" },
       paint.undoable && h("button", { type: "button", class: "miao-text-button miao-inline-undo",
-        onClick: () => void Promise.resolve(actions.undo(id)).catch(actions.report) }, "撤销修改"),
+        onClick: () => void Promise.resolve(actions.undo(id)).catch(actions.report) }, tr("撤销修改", "Undo changes")),
       retry && h("button", { type: "button", class: "miao-text-button miao-inline-retry",
-        onClick: () => void actions.send(id, paint.prompt, sent).catch(actions.report) }, "重试"),
+        onClick: () => void actions.send(id, paint.prompt, sent).catch(actions.report) }, tr("重试", "Retry")),
       resumeQueue && h("button", { type: "button", class: "miao-text-button miao-inline-resume-queue",
-        onClick: () => actions.resumeQueue(id) }, "继续队列")),
+        onClick: () => actions.resumeQueue(id) }, tr("继续队列", "Resume queue"))),
     h(InlineComposer, { paint, actions, selector, area }), quote.popup);
 }
 
@@ -548,8 +562,8 @@ class InlineResumeChip extends WidgetType {
     discard.type = "button";
     discard.className = "miao-inline-resume-discard";
     discard.textContent = "×";
-    discard.title = "放下这次写作";
-    discard.setAttribute("aria-label", "放下这次写作");
+    discard.title = tr("放下这次写作", "Dismiss writing session");
+    discard.setAttribute("aria-label", tr("放下这次写作", "Dismiss writing session"));
     discard.onclick = event => {
       event.preventDefault();
       event.stopPropagation();
@@ -698,16 +712,16 @@ function actionsFor(bridge: InlineBridge): InlineActions {
 
 const inlineField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
-  update(value, tr) {
-    value = value.map(tr.changes);
-    for (const effect of tr.effects) if (effect.is(syncInline)) {
-      const bridge = tr.state.facet(inlineBridgeFacet);
+  update(value, transaction) {
+    value = value.map(transaction.changes);
+    for (const effect of transaction.effects) if (effect.is(syncInline)) {
+      const bridge = transaction.state.facet(inlineBridgeFacet);
       if (!bridge) { value = Decoration.none; continue; }
       const actions = actionsFor(bridge);
       const widgets = [];
       for (const paint of effect.value) {
-        const from = Math.max(0, Math.min(paint.from, tr.state.doc.length));
-        const to = Math.max(from, Math.min(paint.to, tr.state.doc.length));
+        const from = Math.max(0, Math.min(paint.from, transaction.state.doc.length));
+        const to = Math.max(from, Math.min(paint.to, transaction.state.doc.length));
         if (to > from) {
           widgets.push(Decoration.mark({
             class: "miao-inline-target",
@@ -716,7 +730,7 @@ const inlineField = StateField.define<DecorationSet>({
         }
         widgets.push(Decoration.widget({
           widget: paint.resume
-            ? new InlineResumeChip(paint.id, AGENT_LABELS[paint.agent] + (paint.hasDraft ? " · 继续讨论" : " · 继续写作"), actions)
+            ? new InlineResumeChip(paint.id, AGENT_LABELS[paint.agent] + (paint.hasDraft ? tr(" · 继续讨论", " · Resume discussion") : tr(" · 继续写作", " · Resume writing")), actions)
             : new InlineBlock(paint, actions),
           block: true,
           side: -1

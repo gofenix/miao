@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { createHash } from "node:crypto";
 import { diffArrays } from "diff";
 import type { AgentKind } from "../runtime/runtimeSelection";
@@ -71,7 +72,7 @@ function replay(file: HistoryFile): Rows {
   const rows = lines(file.base).map(clean);
   let tip: Rows = { rows, by: Array(rows.length).fill(undefined) };
   for (const entry of file.entries) {
-    if (!Array.isArray(entry?.patch)) throw new Error("无效的笔记历史补丁");
+    if (!Array.isArray(entry?.patch)) throw new Error(tr("无效的笔记历史补丁", "Invalid note history patch"));
     if (!entry.patch.length) continue;
     const next: Rows = { rows: [], by: [] };
     let cursor = 0;
@@ -84,7 +85,7 @@ function replay(file: HistoryFile): Rows {
     for (const { from, to, lines: added } of entry.patch) {
       if (!Number.isInteger(from) || !Number.isInteger(to) || from < cursor || to < from ||
           to > tip.rows.length || !Array.isArray(added) || added.some(line => typeof line !== "string"))
-        throw new Error("无效的笔记历史行范围");
+        throw new Error(tr("无效的笔记历史行范围", "Invalid line range in note history"));
       unchanged(from);
       const owner = entry.bridge || entry.source === "restore" ? undefined : entry.engine;
       // Adding a final newline or converting CRLF does not change authorship.

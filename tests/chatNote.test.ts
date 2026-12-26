@@ -55,7 +55,7 @@ it("binds the latest gated body and original selection after a queue wait, with 
     hold.open();
     await writing;
     await reading.wait;
-    expect(prompts).toEqual(["first", "[Obsidian · 当前笔记：renamed/b.md · L3-L3]\n\nsecond"]);
+    expect(prompts).toEqual(["first", "[Obsidian · Current note: renamed/b.md · L3-L3]\n\nsecond"]);
     expect(JSON.stringify(repo.save.mock.calls)).not.toContain("[Obsidian");
     expect(seen[0]).toBe(current);
     expect(JSON.parse(seen[1]!)).toMatchObject({ note: "renamed/b.md", anchor: { from: 10, to: 18, target: "body" } });
@@ -154,9 +154,9 @@ it("sends one location to Pi per bound turn, keeps steering verbatim and detache
     finish.open();
     await vi.waitFor(() => expect(argv.length === 4 && !chat.active).toBe(true));
     expect(argv.map(args => args.at(-1))).toEqual([
-      "[Obsidian · 当前笔记：项目/周报 第 2 期.md · L2-L3]\n\n只看这里\n原话",
-      "[Obsidian · 当前笔记：项目/周报 第 2 期.md]\n\n光标",
-      "[Obsidian · 当前笔记：另一篇.md]\n\n无选区",
+      "[Obsidian · Current note: 项目/周报 第 2 期.md · L2-L3]\n\n只看这里\n原话",
+      "[Obsidian · Current note: 项目/周报 第 2 期.md]\n\n光标",
+      "[Obsidian · Current note: 另一篇.md]\n\n无选区",
       "不附带"
     ]);
     for (const args of argv.slice(1)) expect(args).toContain("pi-session");

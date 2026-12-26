@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import { paintsPresenceCaret, type AgentPresence, type PresenceBoard } from "../core/presence";
@@ -121,11 +122,11 @@ export function presenceTipLabel(
   viewport: { top: number; bottom: number }
 ): string {
   const name = AGENT_LABELS[entry.agent];
-  if (entry.phase === "conflict") return name + " 先保留了你的修改";
-  if (entry.approximate || !coords) return name + " 正在看这篇笔记";
-  if (coords.bottom < viewport.top) return "↑ " + name + " 在上方修改";
-  if (coords.top > viewport.bottom) return "↓ " + name + " 在下方写着";
-  return name + (entry.phase === "writing" ? " 正在写入" : " 正在处理");
+  if (entry.phase === "conflict") return name + tr(" 先保留了你的修改", " kept your changes");
+  if (entry.approximate || !coords) return name + tr(" 正在看这篇笔记", " is viewing this note");
+  if (coords.bottom < viewport.top) return "↑ " + name + tr(" 在上方修改", " is editing above");
+  if (coords.top > viewport.bottom) return "↓ " + name + tr(" 在下方写着", " is writing below");
+  return name + (entry.phase === "writing" ? tr(" 正在写入", " is writing") : tr(" 正在处理", " is working"));
 }
 
 function syncOffscreenTip(view: EditorView, entries: AgentPresence[]): void {

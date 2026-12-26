@@ -118,7 +118,7 @@ it("provides Pi ACP the same paged search via the bound CLI without a path param
   expect(result).toContain("match old");
   expect(() => run(["--path", "another.json"])).toThrow();
   expect(() => run(["--limit", "21"])).toThrow();
-  expect(() => run([], {})).toThrow("未绑定当前对话历史");
+  expect(() => run([], {})).toThrow("No conversation history is attached");
 });
 
 it("includes same-thread personal notes after an invite, without copying private images", async () => {
@@ -132,7 +132,7 @@ it("includes same-thread personal notes after an invite, without copying private
     turns.push({ files: await readdir(cwd), context: await readFile(path.join(cwd, "context.json"), "utf8"),
       handoff: request.handoff, sessionId: request.sessionId, binding });
     observer.session(request.runtime!.agent);
-    expect(request.prompt).toMatch(/^\[评论于全文\]\n\n(first|second|third)$/);
+    expect(request.prompt).toMatch(/^\[Comment on entire note\]\n\n(first|second|third)$/);
     observer.event({ type: "text", delta: "reply " + request.prompt.split("\n\n")[1] });
   }, file => path.join(root, path.basename(file)));
   const comments = new Comments({
@@ -199,7 +199,7 @@ it("keeps tool schemas stable across turns and passes Pi location explicitly wit
       const [tools, location] = ask(args, { name: "miao_history_location" });
       expect(tools.result.tools).toEqual(list.result.tools);
       if (binding === attached) expect(JSON.parse(location.result.content[0].text).note).toBe("n.md");
-      else expect(location.error.message).toContain("未绑定笔记");
+      else expect(location.error.message).toContain("No note is attached");
     }
   }
   expect(ask([cli, "mcp", "--conversation", first.env.MIAO_CONVERSATION])[0].result.tools).toEqual([list.result.tools.find((t: { name: string }) => t.name === tool)]);

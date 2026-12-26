@@ -64,6 +64,6 @@ try {
   console.log(JSON.stringify(report, null, 2));
 } catch {
   // Do not expose file paths or malformed input via diagnostics.
-  console.error("请指定可读的 Pi 会话 JSONL 文件。");
+  console.error("Provide a readable Pi session JSONL file.");
   process.exitCode = 1;
 }

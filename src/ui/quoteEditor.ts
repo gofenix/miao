@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { chipLabel, compact, partsLength, type DraftPart, type QuoteChip } from "./quoteDraft";
 
 const CHIP = "[data-miao-quote-id]";
@@ -104,7 +105,7 @@ function chipNode(doc: Document, chip: QuoteChip): HTMLElement {
     node.dataset.quoteExcerpt = chip.source.excerpt;
   }
   node.title = chip.text;
-  node.setAttribute("aria-label", "引用：" + chipLabel(chip.text));
+  node.setAttribute("aria-label", tr("引用：", "Quote: ") + chipLabel(chip.text));
   const label = doc.createElement("span");
   label.className = "miao-quote-chip-label";
   label.textContent = chipLabel(chip.text);
@@ -113,7 +114,7 @@ function chipNode(doc: Document, chip: QuoteChip): HTMLElement {
   remove.type = "button";
   remove.className = "miao-quote-chip-remove";
   remove.dataset.miaoQuoteRemove = chip.id;
-  remove.setAttribute("aria-label", "删除引用");
+  remove.setAttribute("aria-label", tr("删除引用", "Remove quote"));
   remove.textContent = "×";
   node.append(remove);
   if (chip.comment.trim()) {

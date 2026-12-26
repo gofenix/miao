@@ -1,9 +1,10 @@
+import { tr } from "../i18n";
 import { diffChars } from "diff";
 import { editsWithOffsets, minimalEdit } from "./lineDiff";
 import { mapPoint, mapRange, mapPos, type TextChange } from "./positionMap";
 import type { Range } from "./types";
 
-export const titleError = "行内写作只能修改当前笔记正文。如需改标题，可以直接在标题栏改，或在对话里继续说。";
+export const titleError = () => tr("行内写作只能修改当前笔记正文。如需改标题，可以直接在标题栏改，或在对话里继续说。", "Inline writing can only edit the note body. Edit the title directly or ask in chat.");
 
 // Offsets belong to the immutable dispatch snapshot. Prefix and suffix must
 // not overlap, even when both contain the same text.

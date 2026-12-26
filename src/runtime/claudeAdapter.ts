@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { isAgyModel, rejectAgyModel } from "./agyModel";
 import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
@@ -98,11 +99,11 @@ export function claudeStream(observer: RuntimeObserver) {
     if (frame.type !== "result") return false;
     if (frame.is_error || frame.subtype !== "success") {
       const subtype = str(frame.subtype);
-      const mapped = subtype === "error_max_turns" ? "Claude Code 达到了本轮步数上限。"
-        : subtype === "error_during_execution" ? "Claude Code 执行过程中出错了。"
-        : subtype === "error_max_budget_usd" ? "Claude Code 达到了费用上限。"
+      const mapped = subtype === "error_max_turns" ? tr("Claude Code 达到了本轮步数上限。", "Claude Code reached the step limit for this turn.")
+        : subtype === "error_during_execution" ? tr("Claude Code 执行过程中出错了。", "Claude Code encountered an error.")
+        : subtype === "error_max_budget_usd" ? tr("Claude Code 达到了费用上限。", "Claude Code reached its spending limit.")
         : "";
-      throw new Error(mapped || str(frame.result) || "Claude Code 未完成回复。");
+      throw new Error(mapped || str(frame.result) || tr("Claude Code 未完成回复。", "Claude Code did not finish responding."));
     }
     if (!replied && str(frame.result)) observer.event({ type: "text", delta: str(frame.result) });
     return true;

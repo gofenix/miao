@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { render } from "preact";
 import type { MarkdownView } from "obsidian";
 import { findPlainRange, makeAnchor, makeAnchorFromPlainSelection, projectMarkdown, projectPlainText } from "../core/anchorEngine";
@@ -437,7 +438,7 @@ export class ReadingCommentLayer {
     const placement = { top: above >= min ? above : below + 28 <= max ? below : min,
       left: Math.max(6, Math.min(box.width - 154, rect.left - box.left)) };
     const armed = this.bridge.ui().comments.rebindArmed;
-    return <SelectionToolbar key="toolbar" placement={placement} selectLabel={armed ? "绑定到此处" : "评论"} onQuote={() => {
+    return <SelectionToolbar key="toolbar" placement={placement} rebind={!!armed} onQuote={() => {
       this.dismissed = key;
       const text = this.win.getSelection()?.toString() || anchor.quote;
       this.win.getSelection()?.removeAllRanges();
@@ -551,11 +552,11 @@ export class ReadingCommentLayer {
       const picking = this.overlap;
       const left = Math.max(8, Math.min(picking.left, (layer.clientWidth || 240) - 228));
       const top = Math.max(8, Math.min(picking.top, (layer.clientHeight || 240) - 160));
-      nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top, left }} role="menu" aria-label="此处有多条评论">
-        <strong>此处有多条评论</strong>
+      nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top, left }} role="menu" aria-label={tr("此处有多条评论", "Multiple comments here")}>
+        <strong>{tr("此处有多条评论", "Multiple comments here")}</strong>
         {picking.ids.map(id => {
           const item = comments.threads.find(thread => thread.id === id);
-          const label = item ? commentLabel(item) : "评论";
+          const label = item ? commentLabel(item) : tr("评论", "Comment");
           return <button type="button" key={id} title={label} onClick={() => { this.overlap = undefined; this.select(id); }}>{label}</button>;
         })}
       </div>);

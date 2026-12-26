@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { createPortal } from "preact/compat";
 import { useLayoutEffect, useState } from "preact/hooks";
 import { Icon } from "./shared";
@@ -64,8 +65,8 @@ export function useQuote(onQuote: (text: string, source?: QuoteSource) => void) 
   const popup = pick && createPortal(
     <div class="miao-menu-host miao-quote-popup" style={{ top: pick.top, left: pick.left }}
       onMouseDown={e => e.preventDefault()}>
-      <button type="button" class="miao-menu-item" aria-label="引用" onClick={e => { e.stopPropagation(); act(); }}>
-        <Icon name="quote" />引用</button>
+      <button type="button" class="miao-menu-item" aria-label={tr("引用", "Quote")} onClick={e => { e.stopPropagation(); act(); }}>
+        <Icon name="quote" />{tr("引用", "Quote")}</button>
     </div>, pick.doc.body);
   return { popup, onMouseUp: (e: MouseEvent & { currentTarget: HTMLElement }) => {
     if (e.button === 0) select(e);

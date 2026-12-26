@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { createHash } from "node:crypto";
 import type { NoteGate } from "./noteGate";
 import { mapSubmittedRange } from "./submittedRange";
@@ -31,10 +32,10 @@ export function readChatNote(note: NoteContext, gate: NoteGate,
   return gate.run(note.path, async () => {
     const path = note.path;
     const view = findView(path);
-    const changed = new Error("笔记在准备期间发生变化，请确认已保存后重新发送。");
+    const changed = new Error(tr("笔记在准备期间发生变化，请确认已保存后重新发送。", "The note changed while preparing your message. Save it and send again."));
     if (view?.savePromise) await view.savePromise;
     let snapshot = await disk(path);
-    if (snapshot == null) throw new Error("找不到附带的笔记，请重新选择。");
+    if (snapshot == null) throw new Error(tr("找不到附带的笔记，请重新选择。", "Attached note not found. Choose it again."));
     if (path !== note.path || findView(path) !== view || view?.savePromise) throw changed;
     if (view) {
       const text = view.editor.getValue();
@@ -48,9 +49,9 @@ export function readChatNote(note: NoteContext, gate: NoteGate,
     }
     const loc = note.location;
     if (!note.editor && loc && (loc.to > snapshot.length || fingerprint(snapshot, loc.from, loc.to) !== loc.digest))
-      throw new Error("原位置已变化，请在笔记中重新选择，再点输入框中的笔记名更换位置。");
+      throw new Error(tr("原位置已变化，请在笔记中重新选择，再点输入框中的笔记名更换位置。", "The original location changed. Select the text again and click the note name in the composer to update it."));
     const range = note.editor ? mapSubmittedRange(note.editor.snapshot, snapshot, note.editor.anchor) : loc;
-    if (note.editor && !range) throw new Error("原选区已删除或无法定位，请重新选择后发送。");
+    if (note.editor && !range) throw new Error(tr("原选区已删除或无法定位，请重新选择后发送。", "The selection was deleted or could not be located. Select the text again before sending."));
     return { path, snapshot, anchor: range && { from: range.from, to: range.to, target: "body" as const } };
   });
 }

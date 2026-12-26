@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -18,7 +19,7 @@ export function bundledHelpers(home = homedir(), sources = __MIAO_HELPERS__) {
     const stat = await lstat(file).catch(error => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error("Miao 工具文件路径异常：" + file);
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error(tr("Miao 工具文件路径异常：", "Invalid Miao helper path: ") + file);
     if (stat && (await readFile(file)).equals(Buffer.from(text))) return;
     const temp = file + "." + randomUUID();
     try {
@@ -34,7 +35,10 @@ export function bundledHelpers(home = homedir(), sources = __MIAO_HELPERS__) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const info = await lstat(dir);
       if (!info.isDirectory() || (process.platform !== "win32" && (info.mode & 0o022))) {
-        throw new Error("Miao 工具目录路径或权限异常：" + dir + "。请在终端执行 chmod 700 " + dir + " 后重试。");
+        throw new Error(tr(
+          `Miao 工具目录路径或权限异常：${dir}。请在终端执行 chmod 700 ${dir} 后重试。`,
+          `Invalid Miao helper directory or permissions: ${dir}. Run chmod 700 ${dir} in your terminal and try again.`
+        ));
       }
     }
     await install(historyTool, sources.history, 0o700);

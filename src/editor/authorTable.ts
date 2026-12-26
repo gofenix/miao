@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { AGENT_LABELS } from "../runtime/runtimeSelection";
@@ -64,7 +65,7 @@ export function tableLayer(view: EditorView) {
       const mark = layer.ownerDocument.createElement("span");
       mark.className = "miao-authored-line";
       mark.dataset.miaoAuthor = author;
-      mark.dataset.miaoAuthorLabel = author === "me" ? "我" : AGENT_LABELS[author];
+      mark.dataset.miaoAuthorLabel = author === "me" ? tr("我", "Me") : AGENT_LABELS[author];
       mark.style.left = left + "px";
       mark.style.top = top + "px";
       mark.style.height = bottom - top + "px";

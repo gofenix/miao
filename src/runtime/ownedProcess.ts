@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -11,7 +12,7 @@ export class OwnedProcess {
     if (windows && /\.cmd$/i.test(binary)) {
       const shim = readFileSync(binary, "utf8");
       const entry = /"%dp0%[\\/]([^"\r\n]+)"\s+%\*/i.exec(shim)?.[1];
-      if (!entry) throw new Error("无法启动这个命令行工具。请改用可执行文件，或安装对应的 Node.js 启动脚本。");
+      if (!entry) throw new Error(tr("无法启动这个命令行工具。请改用可执行文件，或安装对应的 Node.js 启动脚本。", "Could not start the CLI. Choose an executable or install the corresponding Node.js launcher."));
       args = [path.resolve(path.dirname(binary), entry), ...args];
       const node = path.join(path.dirname(binary), "node.exe");
       binary = existsSync(node) ? node : "node.exe";

@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { Observable } from "../core/observable";
 
 export const AGENT_LABELS = { pi: "Pi", claude: "Claude", codex: "Codex", agy: "Agy", opencode: "OpenCode" } as const;
@@ -14,13 +15,18 @@ export type RuntimeChoice = { agent: AgentKind; model: string; thinking: string 
 export type RuntimeDefaults = Partial<Record<AgentKind, Pick<RuntimeChoice, "model" | "thinking">>>;
 export const PI_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const EMPTY_PI_CATALOG: RuntimeCatalogSnapshot = { models: [], defaultEfforts: PI_EFFORTS };
-const EFFORT_LABELS: Record<string, string> = { low: "低", medium: "中", high: "高", xhigh: "很高", max: "极高" };
-export const effortLabel = (level: string) => EFFORT_LABELS[level] ?? level;
+const EFFORT_LABELS: Record<string, [string, string]> = {
+  low: ["低", "Low"], medium: ["中", "Medium"], high: ["高", "High"], xhigh: ["很高", "Extra high"], max: ["极高", "Max"]
+};
+export function effortLabel(level: string): string {
+  return Object.hasOwn(EFFORT_LABELS, level) ? tr(...EFFORT_LABELS[level]!) : level;
+}
 const EMPTY: RuntimeCatalogSnapshot = { models: [], defaultEfforts: [] };
 type CatalogLoader = (refresh: boolean) => Promise<RuntimeCatalogSnapshot>;
+/** Raised only for a missing executable, never for a failed version or model probe. */
+export class MissingCliError extends Error {}
 function missingCli(error: unknown): boolean {
-  const text = error instanceof Error ? error.message : String(error);
-  return /未找到 .+ CLI|指定路径的 CLI 不存在|CLI 不存在或无执行权限|ENOENT|not found/i.test(text);
+  return error instanceof MissingCliError || (error instanceof Error && "code" in error && error.code === "ENOENT");
 }
 
 export type RuntimeScope = { runtimeChoices?: RuntimeDefaults; runtimeChoice?: RuntimeChoice };

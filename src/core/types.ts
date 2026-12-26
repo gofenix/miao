@@ -98,7 +98,8 @@ export function incompleteAgentResult(status: string | undefined, error?: string
   if (status !== "done") return true;
   if (isTruncatedResult(failure)) return true;
   const text = error ?? "";
-  return /输出被截断/.test(text)
+  // Support both locales, including errors persisted before a language switch.
+  return /输出被截断|reached the output limit/i.test(text)
     || /stopReason.*length/i.test(text)
     || /\bpi turn ended with length\b/i.test(text)
     || /\bwith length\b/i.test(text);

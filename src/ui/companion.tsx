@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { remainingChecks, type Companion, type Finding, type Watch } from "../core/companion";
 import { errorText } from "../core/types";
@@ -9,7 +10,8 @@ import type { UIActions } from "./shared";
 
 function noteTitle(path: string) {
   const base = path.split("/").at(-1) ?? path;
-  return "《" + base.replace(/\.md$/i, "") + "》";
+  const title = base.replace(/\.md$/i, "");
+  return tr(`《${title}》`, `“${title}”`);
 }
 
 function untilLabel(expires: number) {
@@ -20,13 +22,14 @@ function untilLabel(expires: number) {
 function watchLine(w: Watch) {
   const left = remainingChecks(w);
   const until = untilLabel(w.expires);
-  const pace = w.trigger === "once" ? "看过一次就停" :
-    w.trigger === "daily" ? "每 " + (w.intervalHours ?? 24) + " 小时留意" : "改动后留意";
-  return noteTitle(w.paths[0] ?? "") + " · " + pace + " · 还剩 " + left + " 次（至 " + until + "）";
+  const hours = w.intervalHours ?? 24;
+  const pace = w.trigger === "once" ? tr("看过一次就停", "Check once") :
+    w.trigger === "daily" ? tr(`每 ${hours} 小时留意`, hours === 1 ? "Hourly" : `Every ${hours} hours`) : tr("改动后留意", "Check after edits");
+  return noteTitle(w.paths[0] ?? "") + " · " + pace + tr(` · 还剩 ${left} 次（至 ${until}）`, ` · ${left} left (until ${until})`);
 }
 
 function watchDetail(w: Watch) {
-  return [AGENT_DISPLAY[w.runtime.agent], w.runtime.model || "默认模型",
+  return [AGENT_DISPLAY[w.runtime.agent], w.runtime.model || tr("默认模型", "Default model"),
     w.runtime.thinking && effortLabel(w.runtime.thinking)].filter(Boolean).join(" · ");
 }
 
@@ -49,7 +52,7 @@ function WatchLine({ board, w, open, focusFinding, jump, openFile, actions }: {
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const done = !w.running && (w.used >= w.limit || w.expires <= Date.now());
-  const state = done ? "已结束" : w.paused ? "先停一停" : w.running ? "正在看" : "留意中";
+  const state = done ? tr("已结束", "Ended") : w.paused ? tr("先停一停", "Paused") : w.running ? tr("正在看", "Checking") : tr("留意中", "Watching");
   const reports = board.data.findings.filter(f => f.kind === "watch" && f.target === w.id);
   const opened = useRef<string>();
   useEffect(() => {
@@ -69,24 +72,24 @@ function WatchLine({ board, w, open, focusFinding, jump, openFile, actions }: {
     {w.reason && !reports.length && <div>{w.reason}</div>}
     {reports.map(f => <details key={f.id} class="miao-follow-report" open={focusFinding === f.id || !f.read || undefined}
       onToggle={e => { if (e.currentTarget.open) board.seen(f); }}>
-      <summary>{f.read ? "看过的跟进" : "新的跟进"} · {commentWhen(f.at)}</summary>
+      <summary>{f.read ? tr("看过的跟进", "Read follow-up") : tr("新的跟进", "New follow-up")} · {commentWhen(f.at)}</summary>
       {f.text && <FollowResult text={f.text} source={f.path ?? w.paths[0] ?? ""} actions={actions} />}
       <div class="miao-follow-links">
-        {(f.path || w.paths[0]) && openFile && <button type="button" onClick={() => openFile(f.path ?? w.paths[0]!)}>打开笔记</button>}
+        {(f.path || w.paths[0]) && openFile && <button type="button" onClick={() => openFile(f.path ?? w.paths[0]!)}>{tr("打开笔记", "Open note")}</button>}
         {(f.kind === "chat" || f.kind === "comment" || w.origin) &&
-          <button type="button" onClick={() => jump(w.origin ? { ...f, kind: w.origin.kind, target: w.origin.target } : f)}>回到对话</button>}
+          <button type="button" onClick={() => jump(w.origin ? { ...f, kind: w.origin.kind, target: w.origin.target } : f)}>{tr("回到对话", "Back to chat")}</button>}
       </div>
     </details>)}
     <div class="miao-follow-actions">
       {!done && !w.invalid && <button type="button" onClick={() => {
         try { setError(""); if (w.paused) board.resume(w); else board.pause(w); }
         catch (e) { setError(errorText(e)); }
-      }}>{w.paused ? "继续留意" : "先暂停"}</button>}
+      }}>{w.paused ? tr("继续留意", "Resume") : tr("先暂停", "Pause")}</button>}
       {reports.length && confirm ? <>
-        <button type="button" onClick={() => board.cancel(w)}>确认删除</button>
-        <button type="button" onClick={() => setConfirm(false)}>取消</button>
+        <button type="button" onClick={() => board.cancel(w)}>{tr("确认删除", "Confirm deletion")}</button>
+        <button type="button" onClick={() => setConfirm(false)}>{tr("取消", "Cancel")}</button>
       </> : <button type="button" onClick={() => reports.length ? setConfirm(true) : board.cancel(w)}>
-        {reports.length ? "删除记录" : done ? "收起" : "停止留意"}
+        {reports.length ? tr("删除记录", "Delete history") : done ? tr("收起", "Collapse") : tr("停止留意", "Stop watching")}
       </button>}
     </div>
     {error && <div role="alert">{error}</div>}
@@ -102,17 +105,17 @@ export function CompanionPanel({ board, jump, focusWatch, openFile, actions }: {
   const watchUnread = board.unread.some(f => f.kind === "watch");
   return <div class="miao-companion-panel">
     {!!unread.length && <details class="miao-follow-line" open>
-      <summary>未读动态 · {unread.length}</summary>
+      <summary>{tr("未读动态 · ", "Unread · ")}{unread.length}</summary>
       {unread.map(f => <MenuItem key={f.id} text={f.title} subtext={f.path} onClick={() => jump(f)} />)}
-      <button type="button" onClick={() => board.markRepliesRead()}>都看过了</button>
+      <button type="button" onClick={() => board.markRepliesRead()}>{tr("都看过了", "Mark all as read")}</button>
     </details>}
     {!!board.data.watches.length && <details class="miao-follow-line" open={!!focusWatch || watchUnread || undefined}>
-      <summary>正在留意{watchUnread ? " · 有新消息" : ""}</summary>
+      <summary>{tr("正在留意", "Watching")}{watchUnread ? tr(" · 有新消息", " · New activity") : ""}</summary>
       {board.data.watches.map(w => <WatchLine board={board} w={w} key={w.id}
         open={focusWatch?.watchId === w.id} focusFinding={focusWatch?.watchId === w.id ? focusWatch.findingId : undefined}
         jump={jump} openFile={openFile} actions={actions} />)}
     </details>}
-    {!unread.length && !board.data.watches.length && <p class="miao-follow-empty">我在这儿。有需要留意的笔记，跟我说一声就好。</p>}
+    {!unread.length && !board.data.watches.length && <p class="miao-follow-empty">{tr("我在这儿。有需要留意的笔记，跟我说一声就好。", "Ask me to keep an eye on a note when you need a follow-up.")}</p>}
   </div>;
 }
 

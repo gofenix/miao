@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { Observable } from "./observable";
 import { errorText, uid } from "./types";
 import type { RuntimeChoice } from "../runtime/runtimeSelection";
@@ -80,16 +81,16 @@ export class Companion extends Observable {
     if (action.follow === "start" || action.follow === "update") {
       if (!sourceId || typeof action.text !== "string" ||
           (action.limit !== undefined && (!Number.isSafeInteger(action.limit) || action.limit < 1)))
-        throw new Error("跟进参数无效。");
+        throw new Error("Invalid follow-up arguments.");
     }
     if (action.follow === "stop" || action.follow === "update") {
       const w = watches.find(w => w.id === action.id);
-      if (!w) throw new Error("这段对话里没有这项跟进。");
+      if (!w) throw new Error("Follow-up not found in this conversation.");
       if (action.follow === "stop") {
         this.stop(w);
         return { stopped: true };
       }
-      if (w.invalid) throw new Error("原笔记已移动，请重新安排这项跟进。");
+      if (w.invalid) throw new Error("The original note moved. Schedule a new follow-up.");
       const key = JSON.stringify([sourceId, action.text, action.context, action.trigger, action.intervalHours, action.days, action.limit]);
       if (w.lastUpdate === key) return summary(w);
       const now = Date.now();
@@ -115,7 +116,7 @@ export class Companion extends Observable {
       this.schedule();
       return summary(next);
     }
-    if (action.follow !== "start") throw new Error("跟进参数无效。");
+    if (action.follow !== "start") throw new Error("Invalid follow-up arguments.");
     const trigger = action.trigger ?? (action.intervalHours != null ? "daily" : "change");
     const spec: WatchSpec = { origin, sourceId, paths: [path], runtime, question: action.text.trim(),
       context: action.context, trigger, intervalHours: action.intervalHours,
@@ -137,11 +138,11 @@ export class Companion extends Observable {
     for (const w of this.data.watches) {
       if (w.running) {
         w.running = false;
-        this.block(w, "上次跟进被中断，没有自动重试。");
+        this.block(w, tr("上次跟进被中断，没有自动重试。", "The previous check was interrupted and was not retried."));
       } else if (!w.paused && w.expires > Date.now() && w.used < w.limit) {
         try {
           if (this.host.stamp(w.paths) !== w.stamp && w.trigger === "change") this.modified(w.paths[0]!);
-        } catch { w.invalid = true; this.block(w, "笔记已移动或删除，需要重新选择跟进范围。"); }
+        } catch { w.invalid = true; this.block(w, tr("笔记已移动或删除，需要重新选择跟进范围。", "A note was moved or deleted. Choose which notes to follow again.")); }
       }
     }
     this.schedule();
@@ -256,17 +257,17 @@ export class Companion extends Observable {
     return changed;
   }
   private validate(spec: WatchSpec) {
-    if (this.closed) throw new Error("插件已关闭。");
-    if (!validScope(spec.paths)) throw new Error("请选择一到两篇不同的 Markdown 笔记。");
-    if (!spec.question.trim() || spec.question.length > 1200) throw new Error("请写下要跟进的事，最多 1200 字。");
-    if (!["pi","claude","codex"].includes(spec.runtime.agent)) throw new Error("这位同事暂时不支持只读跟进。");
-    if (!["change","daily","once"].includes(spec.trigger)) throw new Error("请指定跟进方式。");
+    if (this.closed) throw new Error("The plugin is closed.");
+    if (!validScope(spec.paths)) throw new Error("Choose one or two distinct Markdown notes.");
+    if (!spec.question.trim() || spec.question.length > 1200) throw new Error("Provide a follow-up question of up to 1,200 characters.");
+    if (!["pi","claude","codex"].includes(spec.runtime.agent)) throw new Error("This agent does not support read-only follow-ups.");
+    if (!["change","daily","once"].includes(spec.trigger)) throw new Error("Specify a follow-up trigger.");
     if (spec.context != null && (typeof spec.context !== "string" || spec.context.length > 2000))
-      throw new Error("跟进背景最多 2000 字。");
+      throw new Error("Follow-up context is limited to 2,000 characters.");
     if (!Number.isSafeInteger(spec.days) || spec.days < 1 || !Number.isSafeInteger(Date.now() + spec.days * day)
-      || !Number.isSafeInteger(spec.limit) || spec.limit < 1) throw new Error("请核对期限和次数。");
+      || !Number.isSafeInteger(spec.limit) || spec.limit < 1) throw new Error("Check the duration and number of checks.");
     if (spec.intervalHours != null && (spec.trigger !== "daily" || !Number.isSafeInteger(spec.intervalHours)
-      || spec.intervalHours < 1 || !Number.isSafeInteger(Date.now() + interval(spec)))) throw new Error("请核对跟进间隔。");
+      || spec.intervalHours < 1 || !Number.isSafeInteger(Date.now() + interval(spec)))) throw new Error("Check the follow-up interval.");
   }
   private settled(w: Watch, now = Date.now()) {
     return !!w.invalid || w.expires <= now || w.used >= w.limit;
@@ -288,7 +289,7 @@ export class Companion extends Observable {
   create(spec: WatchSpec) {
     this.validate(spec);
     this.pruneSettled();
-    if (this.activeCount() >= WATCH_CAP) throw new Error("手头的跟进已经不少了，先收起几条已结束的吧。");
+    if (this.activeCount() >= WATCH_CAP) throw new Error("Follow-up limit reached. Stop an active follow-up first.");
     const now = Date.now();
     const w: Watch = { ...spec, paths: [...spec.paths], runtime: { ...spec.runtime },
       id: uid(), used: 0, expires: now + spec.days * day,
@@ -340,7 +341,7 @@ export class Companion extends Observable {
         } catch { /* Fall through and pause if the new path cannot be read. */ }
       }
       w.invalid = true;
-      this.block(w, "原笔记已移动或删除，需要重新安排跟进。");
+      this.block(w, tr("原笔记已移动或删除，需要重新安排跟进。", "The original note was moved or deleted. Schedule a new follow-up."));
     }
     for (const f of this.data.findings) if (f.path && match(f.path)) {
       dirty = true;
@@ -358,7 +359,7 @@ export class Companion extends Observable {
   }
   resume(w: Watch) {
     if (w.used >= w.limit || w.expires <= Date.now() || w.running || !this.data.watches.includes(w)) return;
-    if (w.invalid) throw new Error("请重新安排这项跟进。");
+    if (w.invalid) throw new Error(tr("请重新安排这项跟进。", "Schedule this follow-up again."));
     const stamp = this.host.stamp(w.paths);
     w.paused = false;
     delete w.reason;
@@ -429,12 +430,12 @@ export class Companion extends Observable {
       this.host.save(this.data);
       this.publish();
       const result = await this.host.run(w, controller.signal, snapshot?.notes);
-      if (controller.signal.aborted || Date.now() >= w.expires) throw new Error("这次跟进超时或已经到期。");
+      if (controller.signal.aborted || Date.now() >= w.expires) throw new Error(tr("这次跟进超时或已经到期。", "This follow-up timed out or expired."));
       const { reply: answer, memory } = typeof result === "string" ? { reply: result } : result;
       if (memory != null) w.memory = memory.slice(0, 2000);
       if (!answer?.trim()) return;
       const stale = this.host.stamp(w.paths) !== stamp;
-      const text = (stale ? "跟进期间笔记有更新，以下内容基于当时的版本。\n\n" : "") + answer;
+      const text = (stale ? tr("跟进期间笔记有更新，以下内容基于当时的版本。\n\n", "The note changed during this check. The following is based on the earlier version.\n\n") : "") + answer;
       if (w.origin && this.host.deliver) {
         const valid = () => !controller.signal.aborted && !this.closed && this.data.watches.includes(w);
         try {
@@ -445,12 +446,12 @@ export class Companion extends Observable {
             if (!this.host.isVisible?.(signal)) this.add(signal);
           }
         } catch {
-          if (valid()) this.block(w, "没能发回原对话，已暂停跟进。\n\n" + text);
+          if (valid()) this.block(w, tr("没能发回原对话，已暂停跟进。\n\n", "Could not deliver the reply to the original conversation. Follow-up paused.\n\n") + text);
         }
       } else this.add({ kind: "watch", path: w.paths[0], target: w.id, title: w.question }, text);
     } catch (e) {
       if (!this.closed && !w.paused && this.data.watches.includes(w))
-        this.block(w, controller.signal.aborted ? "这次跟进超时或已经到期。" : errorText(e));
+        this.block(w, controller.signal.aborted ? tr("这次跟进超时或已经到期。", "This follow-up timed out or expired.") : errorText(e));
     } finally {
       clearTimeout(timeout);
       w.running = false;

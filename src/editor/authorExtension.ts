@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { StateEffect, Transaction, type ChangeSet, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { Author, Authorship } from "../core/authorship";
@@ -40,7 +41,7 @@ function visibleAuthors(view: EditorView, authors: readonly (Author | undefined)
       const author = authors[n - 1];
       if (author) {
         const attributes: Record<string, string> = { "data-miao-author": author };
-        if (author !== previous) attributes["data-miao-author-label"] = author === "me" ? "我" : AGENT_LABELS[author];
+        if (author !== previous) attributes["data-miao-author-label"] = author === "me" ? tr("我", "Me") : AGENT_LABELS[author];
         const deco = Decoration.line({ class: "miao-authored-line", attributes });
         // Only bridge blank lines between two visible rows with the same author.
         for (let i = previous === author ? last + 1 : n; i <= n; i++) marks.push(deco.range(doc.line(i).from));

@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { CompanionPanel } from "./companion";
 import type { MarkdownView } from "obsidian";
 import type { JSX } from "preact";
@@ -47,7 +48,7 @@ const MessageRow = memo(function MessageRow({ item, chat, text, draft, actions, 
   return <article class={"miao-message " + item.role} data-miao-message={item.id}>
     {item.role === "user" && (text || !!item.attachments?.length) && <div class="miao-question-tools">
       {text && <CopyMessage text={text} actions={actions} />}
-      <button type="button" class="miao-icon-button" aria-label="填回输入框" onClick={() => recallMessage(chat, draft, item, actions)}><Icon name="pencil" size={14} /></button>
+      <button type="button" class="miao-icon-button" aria-label={tr("填回输入框", "Edit in composer")} onClick={() => recallMessage(chat, draft, item, actions)}><Icon name="pencil" size={14} /></button>
     </div>}
     <ReplyBody chatRow chatActions={!streaming && item.role === "assistant" ? {
         quote: value => draft.quote(value, { messageId: item.id, excerpt: value }),
@@ -63,7 +64,7 @@ function selectionLines(view?: MarkdownView) {
   const from = view.editor.getCursor("from"), to = view.editor.getCursor("to");
   if (from.line === to.line && from.ch === to.ch) return "";
   const first = from.line + 1, last = to.line + (to.ch ? 1 : 0);
-  return last > first ? "第 " + first + "–" + last + " 行" : "第 " + first + " 行";
+  return last > first ? tr(`第 ${first}–${last} 行`, `Lines ${first}–${last}`) : tr(`第 ${first} 行`, `Line ${first}`);
 }
 
 const noCompanion = { subscribe: () => () => {} };
@@ -148,7 +149,7 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   }, [activeReply?.id, last?.id, session?.id]);
   const state = companion?.board.state ?? (activeReply ? "writing" : finished && finished === last?.id ? "done" : "idle");
   const unread = !!companion?.board.hasUnread;
-  const signal = state === "attention" ? "等你看看" : unread ? "有新回复" : state === "done" ? "刚忙完" : state === "writing" ? "在写" : "";
+  const signal = state === "attention" ? tr("等你看看", "Needs attention") : unread ? tr("有新回复", "New reply") : state === "done" ? tr("刚忙完", "Just finished") : state === "writing" ? tr("在写", "Writing") : "";
   const nextUnread = companion?.board.nextUnread;
   const hasCurrentUnread = !!(companion && session && companion.board.unread.some(f => f.kind === "chat" && f.target === session.id));
   useLayoutEffect(() => {
@@ -171,12 +172,12 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   };
   const catAction = nextUnread
     ? (nextUnread.kind === "watch"
-      ? "查看跟进动态 · " + nextUnread.title
-      : (nextUnread.attention ? "处理动态 · " : "查看未读 · ") + nextUnread.title)
-    : collapsed ? "展开当前对话" : "回到输入框";
+      ? tr("查看跟进动态 · ", "View follow-up · ") + nextUnread.title
+      : (nextUnread.attention ? tr("处理动态 · ", "Review · ") : tr("查看未读 · ", "View unread · ")) + nextUnread.title)
+    : collapsed ? tr("展开当前对话", "Expand current chat") : tr("回到输入框", "Back to composer");
   const queueBadge = collapsed && (items.length > 0 || !!(session && chat.paused.has(session.id)));
   if (shape === "minimized") return <button class="miao-capsule" type="button" data-state={state}
-    aria-label={nextUnread ? agent + " · " + signal + " · " + nextUnread.title : agent + (signal ? " · " + signal : "") + " · 展开对话"}
+    aria-label={nextUnread ? agent + " · " + signal + " · " + nextUnread.title : agent + (signal ? " · " + signal : "") + tr(" · 展开对话", " · Open chat")}
     onClick={() => openUnread(() => setShape("expanded"))}>
     <Miao state={state} unread={unread} /><span>{signal || agent}</span>
     {queueBadge && <i class="miao-queue-badge" aria-hidden="true" />}
@@ -197,7 +198,7 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   async function submit(text: string, files: Attachment[], immediate = false) {
     const any = mentionedAnyAgent(text, AGENT_ORDER);
     if (any && !runtime.agents.includes(any)) {
-      throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他伙伴或在设置中启用。");
+      throw new Error(AGENT_DISPLAY[any] + tr(" 已停用，请改选其他伙伴或在设置中启用。", " is disabled. Choose another agent or enable it in settings."));
     }
     const mentioned = mentionedAgent(text, runtime.agents);
     const choice = mentioned ? runtime.choiceFor(mentioned) : runtime.value;
@@ -209,11 +210,11 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       const to = editor.posToOffset(editor.getCursor("to"));
       context = { ...context, editor: { anchor: { from, to, target: "body" }, snapshot: editor.getValue() } };
     }
-    if (session?.id !== chat.session?.id) throw new Error("对话已切换，消息未发送。");
+    if (session?.id !== chat.session?.id) throw new Error(tr("对话已切换，消息未发送。", "You switched chats. Your message wasn’t sent."));
     if (immediate) {
-      if (!active || active !== chat.active || active.chatId !== session?.id) throw new Error("当前回复已结束，请重新发送。");
+      if (!active || active !== chat.active || active.chatId !== session?.id) throw new Error(tr("当前回复已结束，请重新发送。", "The reply has finished. Send your message again."));
       if (!chat.matchesActiveNote(attach ? context : undefined))
-        throw new Error("笔记或选区已变化。未发送补充，请按回车加入队列。");
+        throw new Error(tr("笔记或选区已变化。未发送补充，请按回车加入队列。", "The note or selection changed. Your follow-up wasn’t sent. Press Enter to queue it."));
       stickBottom();
       return chat.steer(text);
     }
@@ -223,25 +224,25 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   }
 
   const waiting = session && items.length > 0 && active && active.chatId !== session.id && !chat.paused.has(session.id);
-  const waitingTitle = waiting ? (chat.entries.find(e => e.id === active.chatId)?.title ?? "上一段对话") : "";
+  const waitingTitle = waiting ? (chat.entries.find(e => e.id === active.chatId)?.title ?? tr("上一段对话", "Previous chat")) : "";
   const queueByChat = menu ? new Map([...chat.queue].reverse().map(item => [item.chatId, item])) : undefined;
   const history = menu ? chat.entries.flatMap(entry => {
     const saved = entry.id === session?.id ? draft : peekDraft?.(entry.id);
     const queued = queueByChat?.get(entry.id);
-    const pending = saved?.text.slice(0, 80).trim() || saved?.chips[0]?.text || saved?.attachments[0]?.name || (saved?.failed.length ? "未发送的消息" : undefined);
+    const pending = saved?.text.slice(0, 80).trim() || saved?.chips[0]?.text || saved?.attachments[0]?.name || (saved?.failed.length ? tr("未发送的消息", "Unsent message") : undefined);
     if (!pending && !queued && !saved?.pending && entry.empty) return [];
     const original = entry.title.replace(/^\s*>\s*/, "");
-    const draftTitle = pending?.slice(0, 40) || (queued ? (queued.text || "图片").slice(0, 40) : "");
+    const draftTitle = pending?.slice(0, 40) || (queued ? (queued.text || tr("图片", "Image")).slice(0, 40) : "");
     const title = entry.empty && draftTitle ? draftTitle : original;
     const subtitle = [
-      entry.empty ? original : pending ? "草稿 · " + pending.slice(0, 40) : queued ? "排队 · " + (queued.text || "图片") : "",
+      entry.empty ? original : pending ? tr("草稿 · ", "Draft · ") + pending.slice(0, 40) : queued ? tr("排队 · ", "Queued · ") + (queued.text || tr("图片", "Image")) : "",
       commentWhen(entry.updatedAt)
     ].filter(Boolean).join(" · ");
     return [{ ...entry, title, subtitle, thumbnail: saved?.attachments[0]?.path ?? queued?.attachments[0]?.path ?? entry.thumbnail, live: entry.id === active?.chatId }];
   }) : [];
-  const placeholder = busyHere ? "接着说，或补充一句…"
-    : busyElsewhere ? "「" + waitingTitle + "」还在回复，可以先写着…"
-    : "和 " + agent + " 聊聊…";
+  const placeholder = busyHere ? tr("接着说，或补充一句…", "Add a follow-up…")
+    : busyElsewhere ? tr(`「${waitingTitle}」还在回复，可以先写着…`, `Waiting for “${waitingTitle}”. Start typing…`)
+    : tr(`和 ${agent} 聊聊…`, `Chat with ${agent}…`);
   return <section class="miao-chat">
     <header class="miao-chat-header" onPointerDown={drag}>
       {companion && <button type="button" class="miao-icon-button miao-companion-button" ref={cat} aria-label={catAction}
@@ -254,28 +255,28 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
             if (collapsed) setShape("expanded");
           });
         }}><Miao state={state} unread={unread} /></button>}
-      {companion && companionOpen && <Popover anchor={cat} close={close} width={320} align="start" label="陪伴动态">
+      {companion && companionOpen && <Popover anchor={cat} close={close} width={320} align="start" label={tr("陪伴动态", "Activity")}>
         <CompanionPanel board={companion.board} focusWatch={focusWatch} openFile={openFile} actions={actions}
           jump={item => { close(); companion.jump(item); }} />
       </Popover>}
       <button class="miao-pill miao-session-trigger" type="button" ref={trigger}
-        aria-label={"当前对话 · " + (session?.title ?? "新对话")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => { setFocusWatch(undefined); setCompanionOpen(false); setConfirmDelete(false); setRenaming(false); setMenu(!menu); }}>
+        aria-label={tr("当前对话 · ", "Current chat · ") + (session?.title ?? tr("新对话", "New chat"))} aria-haspopup="dialog" aria-expanded={menu} onClick={() => { setFocusWatch(undefined); setCompanionOpen(false); setConfirmDelete(false); setRenaming(false); setMenu(!menu); }}>
         {!companion && (collapsed || !!session?.messages.length) && <Miao state={state} unread={unread} />}
-        <span>{session?.title ?? "新对话"}</span><Icon name="down" size={13} />
+        <span>{session?.title ?? tr("新对话", "New chat")}</span><Icon name="down" size={13} />
       </button>
-      {menu && <Popover anchor={trigger} close={close} width={248} align="start" label="对话列表">
-        <MenuItem text="新建对话" onClick={() => pick(startNew)} />
-        {session && !renaming && <MenuItem text="重命名当前对话" onClick={() => { setRenaming(true); setRenameText(session.title); }} />}
+      {menu && <Popover anchor={trigger} close={close} width={248} align="start" label={tr("对话列表", "Chats")}>
+        <MenuItem text={tr("新建对话", "New chat")} onClick={() => pick(startNew)} />
+        {session && !renaming && <MenuItem text={tr("重命名当前对话", "Rename chat")} onClick={() => { setRenaming(true); setRenameText(session.title); }} />}
         {renaming && <form class="miao-rename-chat" onSubmit={event => {
           event.preventDefault();
           chat.renameCurrent(renameText);
           setRenaming(false);
         }}>
-          <input class="miao-model-search" value={renameText} aria-label="对话标题"
+          <input class="miao-model-search" value={renameText} aria-label={tr("对话标题", "Chat title")}
             onInput={event => setRenameText(event.currentTarget.value)} />
-          <button type="submit" class="miao-text-button">保存</button>
+          <button type="submit" class="miao-text-button">{tr("保存", "Save")}</button>
         </form>}
-        {!!history.length && <><div class="miao-menu-divider" /><div class="miao-menu-caption">历史对话</div>
+        {!!history.length && <><div class="miao-menu-divider" /><div class="miao-menu-caption">{tr("历史对话", "Chat history")}</div>
           <div class="miao-model-list">{history.map(entry =>
             <div key={entry.id} class={"miao-history-item" + (entry.live ? " is-live" : "")}>
               {entry.live && <i class="miao-live-dot" aria-hidden="true" />}
@@ -287,21 +288,21 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
             </div>
           )}</div></>}
         <div class="miao-menu-divider" />
-        {!confirmDelete ? <MenuItem text="删除当前对话" disabled={!session || session.id === active?.chatId || !!chat.undoing}
+        {!confirmDelete ? <MenuItem text={tr("删除当前对话", "Delete chat")} disabled={!session || session.id === active?.chatId || !!chat.undoing}
           onClick={() => setConfirmDelete(true)} />
           : <div class="miao-delete-confirm">
-            <small>{sessionHasImages(chat) ? "删除这段对话及其图片附件？此操作无法撤销。" : "删除这段对话？此操作无法撤销。"}</small>
-            <button type="button" class="miao-text-button" onClick={() => setConfirmDelete(false)}>取消</button>
-            <button type="button" class="miao-text-button" onClick={() => pick(() => void chat.deleteCurrent().catch(actions.report))}>删除</button>
+            <small>{sessionHasImages(chat) ? tr("删除这段对话及其图片附件？此操作无法撤销。", "Delete this chat and its images? This can’t be undone.") : tr("删除这段对话？此操作无法撤销。", "Delete this chat? This can’t be undone.")}</small>
+            <button type="button" class="miao-text-button" onClick={() => setConfirmDelete(false)}>{tr("取消", "Cancel")}</button>
+            <button type="button" class="miao-text-button" onClick={() => pick(() => void chat.deleteCurrent().catch(actions.report))}>{tr("删除", "Delete")}</button>
           </div>}
       </Popover>}
       <div class="miao-header-spacer" />
-      {collapsed && busy && queueBadge && <i class="miao-queue-badge" aria-label="有排队消息" />}
-      {collapsed && queueBadge && !busy && <i class="miao-queue-badge" aria-label="有排队消息" />}
-      <IconButton icon="plus" label="新建对话" onClick={startNew} />
-      {collapsed && <IconButton icon="expand" label="展开对话" onClick={() => setShape("expanded")} />}
-      {floating && <IconButton icon="minimize" label={collapsed ? "最小化对话" : "收起对话"} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}
-      <IconButton icon={floating ? "panel" : "float"} label={floating ? "停靠到右侧栏" : "切换为悬浮窗"} onClick={() => setShape(floating ? "docked" : "expanded")} />
+      {collapsed && busy && queueBadge && <i class="miao-queue-badge" aria-label={tr("有排队消息", "Messages queued")} />}
+      {collapsed && queueBadge && !busy && <i class="miao-queue-badge" aria-label={tr("有排队消息", "Messages queued")} />}
+      <IconButton icon="plus" label={tr("新建对话", "New chat")} onClick={startNew} />
+      {collapsed && <IconButton icon="expand" label={tr("展开对话", "Expand chat")} onClick={() => setShape("expanded")} />}
+      {floating && <IconButton icon="minimize" label={collapsed ? tr("最小化对话", "Minimize chat") : tr("收起对话", "Collapse chat")} onClick={() => setShape(collapsed ? "minimized" : "collapsed")} />}
+      <IconButton icon={floating ? "panel" : "float"} label={floating ? tr("停靠到右侧栏", "Dock in right sidebar") : tr("切换为悬浮窗", "Float chat")} onClick={() => setShape(floating ? "docked" : "expanded")} />
     </header>
     {!collapsed && <div class="miao-chat-log" ref={log} onClickCapture={event => preserveReadingPosition(event, nearBottom, 64)}
       onMouseUp={quote.onMouseUp} onKeyUp={quote.onKeyUp} onScroll={event => {
@@ -313,8 +314,8 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       {quote.popup}
       <div ref={transcript}>
         {!session?.messages.length && !items.length && <div class="miao-empty"><Miao state="curious" size={68} />
-          <strong>{noteName ? "聊聊《" + noteName + "》" : "随时聊一聊"}</strong>
-          <span>{noteName ? "可以一起改段落、留批注，或聊聊下一步。" : "理清思路、翻找旧笔记，或把想法写下来。"}</span>
+          <strong>{noteName ? tr(`聊聊《${noteName}》`, `Discuss “${noteName}”`) : tr("随时聊一聊", "Start a conversation")}</strong>
+          <span>{noteName ? tr("可以一起改段落、留批注，或聊聊下一步。", "Revise a paragraph, leave a comment, or discuss what comes next.") : tr("理清思路、翻找旧笔记，或把想法写下来。", "Explore an idea, find old notes, or start a draft.")}</span>
         </div>}
         {session?.messages.map((item, index) => {
           const streaming = item === activeReply && item.role === "assistant" && !item.status;
@@ -339,9 +340,9 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       {!collapsed && away && <button type="button" class="miao-latest" onClick={() => {
         stickBottom();
         if (hasCurrentUnread) companion?.checkVisible?.();
-      }}>↓ 回到最新</button>}
+      }}>{tr("↓ 回到最新", "↓ Latest")}</button>}
       {waiting && <button class="miao-text-button miao-chat-wait" type="button" onClick={() => void chat.select(active.chatId).catch(actions.report)}>
-        等待「{waitingTitle}」结束 · 查看
+        {tr(`等待「${waitingTitle}」结束 · 查看`, `Waiting for “${waitingTitle}” · View`)}
       </button>}
       <Composer key={session?.id ?? ""} scope={session?.id} recall={() => {
         const last = session?.messages.slice().reverse().find(m => m.role === "user");
@@ -356,13 +357,13 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
         steer={activeReply?.agent && active?.canSteer && active.item.runtime ? { runtime: active.item.runtime, send: text => submit(text, [], true) } : undefined}
         stop={active && session?.id === active.chatId ? () => chat.stop() : undefined} preserveHeightOnSubmit={collapsed}
         leading={pinned !== undefined ? <button type="button" class={"miao-pill miao-note-context" + (pinned ? " is-on" : "")}
-          aria-label={(pinned?.path ?? "未附带笔记") + " · 点击恢复当前笔记设置"} onClick={() => draft.releaseTarget()}>
-          <Icon name="file" size={14} /><span>{pinned ? (pinned.title || noteTitle(pinned.path)) : "未附带笔记"}</span>
-          {pinned?.location && <small>{pinned.location.from === pinned.location.to ? "原位置" : "原选区"}</small>}
+          aria-label={(pinned?.path ?? tr("未附带笔记", "No note attached")) + tr(" · 点击恢复当前笔记设置", " · Click to use the current note again")} onClick={() => draft.releaseTarget()}>
+          <Icon name="file" size={14} /><span>{pinned ? (pinned.title || noteTitle(pinned.path)) : tr("未附带笔记", "No note attached")}</span>
+          {pinned?.location && <small>{pinned.location.from === pinned.location.to ? tr("原位置", "Original location") : tr("原选区", "Original selection")}</small>}
         </button> : note && <button class={"miao-pill miao-note-context" + (chat.attachNote ? " is-on" : "")} type="button"
-          aria-label={chat.attachNote ? "已附带当前笔记：" + noteName + "（点击取消）" : "附带当前笔记：" + noteName}
+          aria-label={chat.attachNote ? tr("已附带当前笔记：", "Attached note: ") + noteName + tr("（点击取消）", " (click to detach)") : tr("附带当前笔记：", "Attach current note: ") + noteName}
           aria-pressed={chat.attachNote} onClick={() => chat.toggleAttachNote()}>
-          {chat.attachNote ? <><Icon name="file" size={14} /><span>{noteName}</span>{lines && <small>{lines}</small>}</> : <><Icon name="plus" size={13} /><span class="miao-note-attach">附带</span><span class="miao-note-name">{noteName}</span><span class="miao-note-short">笔记</span></>}
+          {chat.attachNote ? <><Icon name="file" size={14} /><span>{noteName}</span>{lines && <small>{lines}</small>}</> : <><Icon name="plus" size={13} /><span class="miao-note-attach">{tr("附带", "Attach")}</span><span class="miao-note-name">{noteName}</span><span class="miao-note-short">{tr("笔记", "Note")}</span></>}
         </button>}
         submit={submit} />
     </footer>

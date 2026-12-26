@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   AGENT_DISPLAY, AGENT_ORDER, effortLabel, type AgentKind, type RuntimeSelection
@@ -37,13 +38,13 @@ export type SettingsAgentsHost = {
 function statusText(state: AgentAvailability): string {
   switch (state.status) {
     case "unknown": return "";
-    case "checking": return "正在检测…";
+    case "checking": return tr("正在检测…", "Checking…");
     case "ready": {
       const version = state.version.match(/\b[vV]?(\d+\.\d+(?:\.\d+)?(?:-[\w.-]+)?)/);
       return version ? "v" + version[1] : state.version;
     }
-    case "missing": return "未安装";
-    case "unavailable": return "检测失败";
+    case "missing": return tr("未安装", "Not installed");
+    case "unavailable": return tr("检测失败", "Check failed");
     case "disabled": return "";
   }
 }
@@ -63,7 +64,7 @@ function ModelPicker({ agent, host, efforts }: {
   const loading = host.runtime.loading.has(agent);
   const labels = useMemo(() => buildModelLabels(catalog.models), [catalog.models]);
   const selected = def.model ? labels.get(def.model) : undefined;
-  const short = selected?.short || (def.model ? modelPathParts(def.model).leaf : "默认");
+  const short = selected?.short || (def.model ? modelPathParts(def.model).leaf : tr("默认", "Default"));
   const filtered = useMemo(() => {
     if (!query.trim()) return catalog.models;
     return catalog.models.filter(entry => modelMatchesQuery(entry, query));
@@ -83,7 +84,7 @@ function ModelPicker({ agent, host, efforts }: {
   return <div class="miao-settings-model">
     <div class="miao-settings-model-controls">
       <button type="button" ref={trigger} class="dropdown miao-settings-select"
-        aria-haspopup="dialog" aria-expanded={open} aria-label={selected?.title || def.model || "默认"}
+        aria-haspopup="dialog" aria-expanded={open} aria-label={selected?.title || def.model || tr("默认", "Default")}
         onClick={() => {
           setQuery("");
           setHighlight(0);
@@ -92,14 +93,14 @@ function ModelPicker({ agent, host, efforts }: {
         }}>
         <span>{short}</span>
       </button>
-      {!!efforts.length && <select class="dropdown" value={def.thinking} aria-label="默认思考强度"
+      {!!efforts.length && <select class="dropdown" value={def.thinking} aria-label={tr("默认思考强度", "Default reasoning effort")}
         onChange={event => host.setDefault(agent, { thinking: event.currentTarget.value })}>
-        <option value="">思考强度 · 默认</option>
-        {efforts.map(level => <option key={level} value={level}>思考强度 · {effortLabel(level)}</option>)}
+        <option value="">{tr("思考强度 · 默认", "Effort · Default")}</option>
+        {efforts.map(level => <option key={level} value={level}>{tr("思考强度 · ", "Effort · ")}{effortLabel(level)}</option>)}
       </select>}
     </div>
-    {open && <Popover anchor={trigger} close={close} label="默认模型" width={320} className="miao-settings-model-panel">
-      <input class="miao-model-search" type="search" placeholder="搜索模型或提供商" aria-label="搜索模型或提供商" value={query}
+    {open && <Popover anchor={trigger} close={close} label={tr("默认模型", "Default model")} width={320} className="miao-settings-model-panel">
+      <input class="miao-model-search" type="search" placeholder={tr("搜索模型或提供商", "Search models or providers")} aria-label={tr("搜索模型或提供商", "Search models or providers")} value={query}
         onInput={event => { setQuery(event.currentTarget.value); setHighlight(0); }}
         onKeyDown={event => {
           if (event.isComposing || event.keyCode === 229) return;
@@ -113,17 +114,17 @@ function ModelPicker({ agent, host, efforts }: {
           }
         }} />
       <div class="miao-model-list" ref={list}>
-        {showDefault && <MenuItem text="默认" checked={!def.model} active={highlight === 0} onClick={() => pick("")} />}
+        {showDefault && <MenuItem text={tr("默认", "Default")} checked={!def.model} active={highlight === 0} onClick={() => pick("")} />}
         {filtered.map((entry, index) => {
           const label = labels.get(entry.id)!;
           return <MenuItem key={entry.id} text={label.primary} subtext={label.secondary || undefined} wrap
             title={label.title} checked={entry.id === def.model} active={highlight === index + Number(showDefault)}
             onClick={() => pick(entry.id)} />;
         })}
-        {!filtered.length && <div class="miao-menu-empty">{loading ? "正在获取模型…" : !showDefault ? "未找到匹配的模型" : "暂时没拉到模型列表，可以先用默认配置"}</div>}
+        {!filtered.length && <div class="miao-menu-empty">{loading ? tr("正在获取模型…", "Loading models…") : !showDefault ? tr("未找到匹配的模型", "No matching models") : tr("暂时没拉到模型列表，可以先用默认配置", "Can’t load models. You can still use the default.")}</div>}
       </div>
       <div class="miao-menu-divider" />
-      <MenuItem text={loading ? "正在获取模型…" : "刷新模型列表"} disabled={loading}
+      <MenuItem text={loading ? tr("正在获取模型…", "Loading models…") : tr("刷新模型列表", "Refresh models")} disabled={loading}
         onClick={() => void host.runtime.load(true, agent)} />
     </Popover>}
   </div>;
@@ -157,18 +158,18 @@ function AgentRow({ agent, host, expanded, toggle }: {
         <small class="miao-agent-model" title={def.model || meta}>{def.model || def.thinking ? meta : ""}</small>
         {status && <small class="miao-check-state" data-status={state.status} title={detail}>{status}</small>}
       </button>
-      <Switch label={"启用 " + AGENT_DISPLAY[agent]} checked={enabled} disabled={alone}
+      <Switch label={tr("启用 ", "Enable ") + AGENT_DISPLAY[agent]} checked={enabled} disabled={alone}
         change={on => host.setEnabled(agent, on)} />
       <span class="miao-agent-chevron"><Icon name="chevron" size={14} /></span>
     </div>
     {expanded && <div class="miao-agent-row-body">
-      <Row name="默认模型" className="miao-model-row">
+      <Row name={tr("默认模型", "Default model")} className="miao-model-row">
         <ModelPicker agent={agent} host={host} efforts={efforts} />
       </Row>
-      <Row name="CLI 路径" className="miao-path-row" hint={detail}>
+      <Row name={tr("CLI 路径", "CLI path")} className="miao-path-row" hint={detail}>
         <div class="miao-settings-path">
-          <input type="text" spellcheck={false} placeholder="自动查找"
-            aria-label={AGENT_DISPLAY[agent] + " CLI 路径"} ref={pathInput} defaultValue={path}
+          <input type="text" spellcheck={false} placeholder={tr("自动查找", "Auto-detect")}
+            aria-label={AGENT_DISPLAY[agent] + tr(" CLI 路径", " CLI path")} ref={pathInput} defaultValue={path}
             onBlur={event => {
               const trimmed = event.currentTarget.value.trim();
               event.currentTarget.value = trimmed;
@@ -183,7 +184,7 @@ function AgentRow({ agent, host, expanded, toggle }: {
                 host.setPath(agent, trimmed);
               }
               void host.detect(agent);
-            }}>{state.status === "checking" ? "检测中…" : "检测"}</button>
+            }}>{state.status === "checking" ? tr("检测中…", "Checking…") : tr("检测", "Detect")}</button>
         </div>
       </Row>
     </div>}
@@ -201,7 +202,7 @@ function Switch({ label, checked, disabled, change }: {
         change(!checked);
       }
     }}
-    title={disabled ? "需至少启用一个 Agent" : label} onClick={() => !disabled && change(!checked)} />;
+    title={disabled ? tr("需至少启用一个 Agent", "Keep at least one agent enabled") : label} onClick={() => !disabled && change(!checked)} />;
 }
 
 function Row({ name, hint, children, className }: {
@@ -214,11 +215,11 @@ function Row({ name, hint, children, className }: {
   </div>;
 }
 
-const SHAPE_OPTIONS: { value: DefaultShape; label: string }[] = [
-  { value: "remember", label: "记住上次状态" },
-  { value: "minimized", label: "最小化胶囊" },
-  { value: "expanded", label: "悬浮窗" },
-  { value: "docked", label: "右侧停靠栏" }
+const shapeOptions = (): { value: DefaultShape; label: string }[] => [
+  { value: "remember", label: tr("记住上次状态", "Last used") },
+  { value: "minimized", label: tr("最小化胶囊", "Minimized") },
+  { value: "expanded", label: tr("悬浮窗", "Floating") },
+  { value: "docked", label: tr("右侧停靠栏", "Right sidebar") }
 ];
 
 export function SettingsPage({ host }: { host: SettingsAgentsHost }) {
@@ -227,7 +228,7 @@ export function SettingsPage({ host }: { host: SettingsAgentsHost }) {
   const entries = prefs.entryAgents;
   const summary = (["chat", "slash"] as const).flatMap(key => {
     const agent = entries[key];
-    return agent === "inherit" ? [] : [(key === "chat" ? "对话" : "AI 写作") + " · " + AGENT_DISPLAY[agent]];
+    return agent === "inherit" ? [] : [(key === "chat" ? tr("对话", "Chat") : tr("AI 写作", "AI writing")) + " · " + AGENT_DISPLAY[agent]];
   });
   const entry = (key: keyof typeof entries, label: string) =>
     <select class="dropdown" aria-label={label} value={entries[key]} onChange={event => {
@@ -241,67 +242,67 @@ export function SettingsPage({ host }: { host: SettingsAgentsHost }) {
       }
       host.change();
     }}>
-      {key === "comment" && <option value="personal">仅保存评论</option>}
-      <option value="inherit">跟随默认（{AGENT_DISPLAY[prefs.agent]}）</option>
+      {key === "comment" && <option value="personal">{tr("仅保存评论", "Save comment only")}</option>}
+      <option value="inherit">{tr(`跟随默认（${AGENT_DISPLAY[prefs.agent]}）`, `Default (${AGENT_DISPLAY[prefs.agent]})`)}</option>
       {host.runtime.agents.map(agent => <option key={agent} value={agent}>{AGENT_DISPLAY[agent]}</option>)}
     </select>;
   const [width, setWidth] = useState(prefs.floatingThreshold);
   const checking = host.runtime.agents.some(a => host.availability[a].status === "checking");
   const probed = host.runtime.agents.some(a => host.availability[a].status !== "unknown");
   return <>
-    <h3>协作</h3>
+    <h3>{tr("协作", "Collaboration")}</h3>
     <section class="miao-setting-list">
-      <Row name="默认 Agent" hint="对话、评论和 AI 写作会记住你最近选过的搭档和模型。">
+      <Row name={tr("默认 Agent", "Default agent")} hint={tr("对话、评论和 AI 写作会记住你最近选过的搭档和模型。", "Chat, comments, and AI writing remember your last agent and model.")}>
         <RuntimeSelector runtime={host.runtime} settings />
       </Row>
-      <Row name="新建评论" hint={entries.comment === "personal"
-        ? "先记在这篇笔记里，之后仍可单独发给某位搭档。"
-        : "选中文字后，会把这段交给当前搭档一起看。"}>
-        {entry("comment", "新建评论")}
+      <Row name={tr("新建评论", "New comments")} hint={entries.comment === "personal"
+        ? tr("先记在这篇笔记里，之后仍可单独发给某位搭档。", "Save a private comment now. You can send it to an agent later.")
+        : tr("选中文字后，会把这段交给当前搭档一起看。", "Share the selected passage with the current agent when you send your comment.")}>
+        {entry("comment", tr("新建评论", "New comments"))}
       </Row>
       <details class="miao-entry-settings">
-        <summary><Icon name="chevron" size={14} /><span>按场景指定 Agent</span><small>{summary.join("、") || "跟随默认"}</small></summary>
-        <Row name="对话">{entry("chat", "对话")}</Row>
-        <Row name="AI 写作">{entry("slash", "AI 写作")}</Row>
+        <summary><Icon name="chevron" size={14} /><span>{tr("按场景指定 Agent", "Agents by task")}</span><small>{summary.join(tr("、", ", ")) || tr("跟随默认", "Use default")}</small></summary>
+        <Row name={tr("对话", "Chat")}>{entry("chat", tr("对话", "Chat"))}</Row>
+        <Row name={tr("AI 写作", "AI writing")}>{entry("slash", tr("AI 写作", "AI writing"))}</Row>
       </details>
     </section>
-    <div class="miao-agent-heading"><h3>Agent</h3>
-      <button type="button" title={probed ? "重新检测已启用的 Agent" : "检测已启用的 Agent"} disabled={checking} onClick={() => {
+    <div class="miao-agent-heading"><h3>{tr("Agent", "Agents")}</h3>
+      <button type="button" title={probed ? tr("重新检测已启用的 Agent", "Recheck enabled agents") : tr("检测已启用的 Agent", "Detect enabled agents")} disabled={checking} onClick={() => {
         for (const agent of host.runtime.agents) void host.detect(agent);
-      }}><Icon name="refresh" size={14} />{checking ? "检测中…" : probed ? "重新检测" : "检测"}</button>
+      }}><Icon name="refresh" size={14} />{checking ? tr("检测中…", "Checking…") : probed ? tr("重新检测", "Recheck") : tr("检测", "Detect")}</button>
     </div>
     <div class="miao-agent-list">
       {AGENT_ORDER.map(agent => <AgentRow key={agent} agent={agent} host={host}
         expanded={host.expanded === agent} toggle={() => host.setExpanded(agent, host.expanded !== agent)} />)}
     </div>
-    <h3>界面</h3>
+    <h3>{tr("界面", "Appearance")}</h3>
     <section class="miao-setting-list">
-      <Row name="默认对话窗口" hint="下次启动 Obsidian 时生效。">
-        <select class="dropdown" aria-label="默认对话窗口" value={prefs.defaultShape} onChange={event => {
+      <Row name={tr("默认对话窗口", "Chat window")} hint={tr("下次启动 Obsidian 时生效。", "Applies the next time you start Obsidian.")}>
+        <select class="dropdown miao-chat-window" aria-label={tr("默认对话窗口", "Chat window")} value={prefs.defaultShape} onChange={event => {
           const value = event.currentTarget.value;
           prefs.defaultShape = value === "remember" || value === "minimized" || value === "docked" ? value : "expanded";
           host.change();
-        }}>{SHAPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+        }}>{shapeOptions().map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
       </Row>
-      <Row name="在段落前显示作者"><Switch checked={prefs.showAuthors} label="在段落前显示作者" change={host.setShowAuthors} /></Row>
-      <Row name="评论栏自动收起宽度" hint="窗口窄于这个宽度时，评论会先收成细条，避免挡住正文。">
+      <Row name={tr("在段落前显示作者", "Show paragraph authors")}><Switch checked={prefs.showAuthors} label={tr("在段落前显示作者", "Show paragraph authors")} change={host.setShowAuthors} /></Row>
+      <Row name={tr("评论栏自动收起宽度", "Collapse comments below")} hint={tr("窗口窄于这个宽度时，评论会先收成细条，避免挡住正文。", "When the window is narrower than this, comments collapse to keep your note visible.")}>
         <output>{width} px</output>
-        <input type="range" class="slider" aria-label="评论栏自动收起宽度" min="640" max="1600" step="20"
+        <input type="range" class="slider" aria-label={tr("评论栏自动收起宽度", "Collapse comments below")} min="640" max="1600" step="20"
           value={width} onInput={event => setWidth(event.currentTarget.valueAsNumber)}
           onChange={event => { prefs.floatingThreshold = event.currentTarget.valueAsNumber; host.change(); }} />
       </Row>
     </section>
-    <h3>权限与数据</h3>
+    <h3>{tr("权限与数据", "Permissions and data")}</h3>
     <section class="miao-setting-list">
-      <Row name="完全访问权限" hint={host.fullAccess
-        ? "搭档可以按本机配置执行命令、读写文件。只对这台设备上的当前库生效，下一次发送时应用。"
-        : "搭档仍可阅读笔记、留下评论和安排跟进；写入文件或运行命令会受限制。"}>
-        <Switch label="完全访问权限" checked={host.fullAccess} change={host.setFullAccess} />
+      <Row name={tr("完全访问权限", "Full Access")} hint={host.fullAccess
+        ? tr("搭档可以按本机配置执行命令、读写文件。只对这台设备上的当前库生效，下一次发送时应用。", "Agents can run commands and access files outside your vault, subject to local permissions. Applies to this vault on this device from your next message.")
+        : tr("搭档仍可阅读笔记、留下评论和安排跟进；写入文件或运行命令会受限制。", "Agents can still read notes, leave comments, and schedule follow-ups. File writes and commands are restricted.")}>
+        <Switch label={tr("完全访问权限", "Full Access")} checked={host.fullAccess} change={host.setFullAccess} />
       </Row>
       <details class="miao-permissions">
-        <summary><Icon name="chevron" size={14} /><span>数据与隐私说明</span></summary>
-        <p>对话、评论、附件和编辑历史保存在库内的插件目录。任务结束后清理临时笔记副本。</p>
-        <p>切换搭档时会传递部分问答和修改记录，不含个人评论。</p>
+        <summary><Icon name="chevron" size={14} /><span>{tr("数据与隐私说明", "Data and privacy")}</span></summary>
+        <p>{tr("对话、评论、附件和编辑历史保存在库内的插件目录。任务结束后清理临时笔记副本。", "Chats, comments, attachments, and edit history are stored in the plugin folder in your vault. Temporary note copies are removed after each task.")}</p>
+        <p>{tr("切换搭档时会传递部分问答和修改记录，不含个人评论。", "When you switch agents, Miao shares some conversation and edit history. Private comments are excluded.")}</p>
       </details>
     </section>
   </>;

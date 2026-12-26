@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { Attachment } from "./types";
 import { uid } from "./types";
 export interface VaultStorage {
@@ -17,7 +18,7 @@ export class Serial {
   }
 }
 export function storageId(id: string): string {
-  if (!/^[a-z0-9-]{1,100}$/i.test(id)) throw new Error("无效的存储 ID");
+  if (!/^[a-z0-9-]{1,100}$/i.test(id)) throw new Error(tr("无效的存储 ID", "Invalid storage ID"));
   return id;
 }
 export class PluginStorage {
@@ -40,10 +41,10 @@ export class PluginStorage {
   }
   async attach(file: File): Promise<Attachment> {
     const extension = ({ "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" } as Record<string, string>)[file.type];
-    if (!extension || file.size > 20 * 1024 * 1024) throw new Error("请使用 20 MB 以内的 PNG、JPEG、WebP 或 GIF 图片。");
+    if (!extension || file.size > 20 * 1024 * 1024) throw new Error(tr("请使用 20 MB 以内的 PNG、JPEG、WebP 或 GIF 图片。", "Choose a PNG, JPEG, WebP, or GIF image up to 20 MB."));
     const path = "attachments/" + uid() + "." + extension;
     await this.adapter.writeBinary(this.path(path), await file.arrayBuffer());
-    return { path, name: file.name || "粘贴图片." + extension };
+    return { path, name: file.name || tr("粘贴图片.", "Pasted image.") + extension };
   }
   async removeAttachment(path: string): Promise<void> {
     if (/^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i.test(path)) await this.remove(path);

@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { elapsedText, liveStatus } from "../ui/toolSummary";
 import type { CommentEditRecord, LiveChatSegment, ToolStep } from "../core/types";
 import type { InlinePhase } from "../core/inlineAgent";
@@ -54,16 +55,16 @@ export function processLength(segments: LiveChatSegment[]): number {
 }
 
 export function statusLabel(state: Pick<InlineProgressState, "phase" | "nativeStatus" | "waiting" | "retrying" | "liveText" | "segments" | "editRecord" | "hasDraft" | "error">): string {
-  if (state.phase === "writing") return "正在落笔";
+  if (state.phase === "writing") return tr("正在落笔", "Writing");
   if (state.phase === "done") {
-    if (state.hasDraft) return "正文保留了你的修改";
-    if (state.editRecord?.reverted) return "已撤销";
-    if (state.editRecord?.status === "kept") return "已保留原文";
-    return state.editRecord?.status === "applied" ? "已写入" : "已完成";
+    if (state.hasDraft) return tr("正文保留了你的修改", "Your changes were preserved");
+    if (state.editRecord?.reverted) return tr("已撤销", "Undone");
+    if (state.editRecord?.status === "kept") return tr("已保留原文", "Original kept");
+    return state.editRecord?.status === "applied" ? tr("已写入", "Applied") : tr("已完成", "Done");
   }
-  if (state.phase === "stopped") return "已停下";
-  if (state.phase === "error") return "没能完成";
-  if (state.phase === "conflict") return "正文保留了你的修改";
+  if (state.phase === "stopped") return tr("已停下", "Stopped");
+  if (state.phase === "error") return tr("没能完成", "Couldn’t finish");
+  if (state.phase === "conflict") return tr("正文保留了你的修改", "Your changes were preserved");
   return state.phase === "running"
     ? liveStatus(state.segments, state.liveText, state.nativeStatus, state.waiting, state.retrying)
     : "";
@@ -128,7 +129,7 @@ function renderToolStep(step: ToolStep, finished: boolean, key: string, open: Se
   const pending = step.output === undefined && !step.failed;
   const status = document.createElement("span");
   status.className = "miao-step-status" + (step.failed ? " is-failed" : "");
-  status.title = step.failed ? "失败" : pending ? (finished ? "未完成" : "运行中") : "已完成";
+  status.title = step.failed ? tr("失败", "Failed") : pending ? (finished ? tr("未完成", "Incomplete") : tr("运行中", "Running")) : tr("已完成", "Done");
   if (pending && !finished) {
     const pulse = document.createElement("i");
     pulse.className = "miao-pulse";
@@ -152,14 +153,14 @@ function renderToolStep(step: ToolStep, finished: boolean, key: string, open: Se
   body.className = "miao-step-detail";
   if (step.input) {
     const label = document.createElement("small");
-    label.textContent = "输入";
+    label.textContent = tr("输入", "Input");
     const pre = document.createElement("pre");
     pre.textContent = step.input;
     body.append(label, pre);
   }
   if (step.output) {
     const label = document.createElement("small");
-    label.textContent = "输出";
+    label.textContent = tr("输出", "Output");
     const pre = document.createElement("pre");
     pre.textContent = step.output;
     body.append(label, pre);
@@ -168,11 +169,11 @@ function renderToolStep(step: ToolStep, finished: boolean, key: string, open: Se
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "miao-text-button miao-inline-copy";
-    copy.textContent = "复制";
+    copy.textContent = tr("复制", "Copy");
     copy.onclick = event => {
       event.preventDefault();
       event.stopPropagation();
-      void copyText([step.input && "输入\n" + step.input, step.output && "输出\n" + step.output].filter(Boolean).join("\n\n"), report);
+      void copyText([step.input && tr("输入\n", "Input\n") + step.input, step.output && tr("输出\n", "Output\n") + step.output].filter(Boolean).join("\n\n"), report);
     };
     body.append(copy);
   }
@@ -301,7 +302,7 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
     toggle.disabled = !count;
     if (count) {
       toggle.setAttribute("aria-expanded", String(expanded));
-      toggle.setAttribute("aria-label", expanded ? "收起思考与步骤" : "展开思考与步骤");
+      toggle.setAttribute("aria-label", expanded ? tr("收起思考与步骤", "Hide reasoning and steps") : tr("展开思考与步骤", "Show reasoning and steps"));
       toggle.removeAttribute("title");
     } else {
       toggle.removeAttribute("aria-expanded");
@@ -389,8 +390,8 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       const copy = document.createElement("button");
       copy.type = "button";
       copy.className = "miao-text-button miao-inline-copy";
-      copy.setAttribute("aria-label", "复制回复");
-      copy.title = "复制回复";
+      copy.setAttribute("aria-label", tr("复制回复", "Copy reply"));
+      copy.title = tr("复制回复", "Copy reply");
       copy.append(svg("copy", 14));
       live.append(body, copy);
       host.append(live);
@@ -406,11 +407,11 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       event.stopPropagation();
       void copyText(prose, handlers.report).then(() => {
         copy.replaceChildren(svg("check", 14));
-        copy.title = "已复制";
+        copy.title = tr("已复制", "Copied");
         setTimeout(() => {
           if (!copy.isConnected) return;
           copy.replaceChildren(svg("copy", 14));
-          copy.title = "复制回复";
+          copy.title = tr("复制回复", "Copy reply");
         }, 1500);
       });
     };

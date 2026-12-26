@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Observable } from "../core/observable";
@@ -140,7 +141,7 @@ export class Draft extends Observable {
     this.publish();
     const copies: Attachment[] = [];
     try {
-      if (!actions.duplicate) throw new Error("无法复制图片。");
+      if (!actions.duplicate) throw new Error(tr("无法复制图片。", "Couldn’t copy the image."));
       for (const file of files) copies.push(await actions.duplicate(file));
       if (!this.closed) this.attachments = [...this.attachments, ...copies.splice(0)];
     } catch (error) { actions.report(error); }
@@ -194,9 +195,9 @@ export function commentDraftFilled(root: ParentNode | null | undefined): boolean
   return false;
 }
 export function refill(draft: Draft, item: Message | undefined, actions: UIActions) {
-  if (!item || (!item.text && !item.attachments?.length)) return actions.report(new Error("没有可编辑的文字。"));
+  if (!item || (!item.text && !item.attachments?.length)) return actions.report(new Error(tr("没有可编辑的文字。", "No text to edit.")));
   if (draft.text || draft.pending || draft.attachments.length || draft.quotes.length)
-    return actions.report(new Error("请先处理输入框中的草稿。"));
+    return actions.report(new Error(tr("请先处理输入框中的草稿。", "Send or clear your current draft first.")));
   draft.focusQuote = true;
   draft.target = item.retryNote;
   draft.load(item.text);

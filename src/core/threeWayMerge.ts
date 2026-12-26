@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { applyHunks, hunks, lines, type LineHunk } from "./lineDiff";
 export type MergeResult =
   | { kind: "clean"; text: string; autoMerged: boolean }
@@ -69,7 +70,7 @@ function mapBaseLine(baseLine: number, side: LineHunk[], bias: "left" | "right",
       // Unequal lengths give no reliable correspondence inside this replacement.
       // A preview can include the whole hunk, but a write must never guess.
       if (preview) return edit.from + shift + (bias === "right" ? 0 : inserted);
-      throw new Error("冲突位置无法安全映射，未采用 AI。");
+      throw new Error(tr("冲突位置无法安全映射，未采用 AI。", "Could not safely locate the conflict. The AI edit was not applied."));
     }
     shift += inserted - removed;
   }
@@ -159,7 +160,7 @@ export function resolvePrefer(
       const from = mapBaseLine(edit.from, ours, "right");
       const to = edit.from === edit.to ? from : mapBaseLine(edit.to, ours, "left");
       if (from > to || from < 0 || to > cur.length) {
-        throw new Error("冲突位置无法安全映射，未采用 AI。");
+        throw new Error(tr("冲突位置无法安全映射，未采用 AI。", "Could not safely locate the conflict. The AI edit was not applied."));
       }
       plans.push({ from, to, lines: edit.lines });
       continue;
@@ -168,12 +169,12 @@ export function resolvePrefer(
     // Replacements: map only the AI edit's base span so adjacent human edits survive.
     if (edit.from === edit.to) {
       const inserts = conflicts.filter(item => item.from === item.to);
-      if (!inserts.length) throw new Error("同点插入冲突无法安全映射，未采用 AI。");
+      if (!inserts.length) throw new Error(tr("同点插入冲突无法安全映射，未采用 AI。", "Both edits insert text at the same point. The AI edit was not applied."));
       const spans = inserts.map(item => hunkSpanIn(ours, item));
       const from = Math.min(...spans.map(span => span.from));
       const to = Math.max(...spans.map(span => span.to));
       if (from > to || from < 0 || to > cur.length) {
-        throw new Error("冲突位置无法安全映射，未采用 AI。");
+        throw new Error(tr("冲突位置无法安全映射，未采用 AI。", "Could not safely locate the conflict. The AI edit was not applied."));
       }
       plans.push({ from, to, lines: edit.lines });
       continue;
@@ -181,7 +182,7 @@ export function resolvePrefer(
     const from = mapBaseLine(edit.from, ours, "right");
     const to = mapBaseLine(edit.to, ours, "left");
     if (from > to || from < 0 || to > cur.length) {
-      throw new Error("冲突位置无法安全映射，未采用 AI。");
+      throw new Error(tr("冲突位置无法安全映射，未采用 AI。", "Could not safely locate the conflict. The AI edit was not applied."));
     }
     plans.push({ from, to, lines: edit.lines });
   }
@@ -189,7 +190,7 @@ export function resolvePrefer(
   const ordered = [...plans].sort((a, b) => a.from - b.from || a.to - b.to);
   for (let i = 1; i < ordered.length; i++) {
     if (ordered[i]!.from < ordered[i - 1]!.to) {
-      throw new Error("多处冲突互相重叠，未采用 AI。");
+      throw new Error(tr("多处冲突互相重叠，未采用 AI。", "Conflicts overlap. The AI edit was not applied."));
     }
   }
   for (const plan of plans.sort((a, b) => b.from - a.from || b.to - a.to)) {

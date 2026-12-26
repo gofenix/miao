@@ -24,7 +24,7 @@ describe("zero injection across engines", () => {
       request: { prompt: "@Pi 恢复昨天的图", signal: new AbortController().signal, images: [] },
       onLive: vi.fn()
     });
-    expect(seen[0]?.prompt).toBe("[评论于「body」· L1]\n\n@Pi 恢复昨天的图");
+    expect(seen[0]?.prompt).toBe("[Comment on “body” · L1]\n\n@Pi 恢复昨天的图");
     expect(seen[0]?.instructions).toBeUndefined();
   });
 

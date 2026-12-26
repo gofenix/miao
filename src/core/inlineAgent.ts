@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { insertionAnchor, makeAnchor, resolveAnchor } from "./anchorEngine";
 import { blockText, currentBlock, mapBlock, writtenRanges } from "./inlineBlock";
 import type { DocExecutor, NoteAccess } from "./comments";
@@ -351,16 +352,16 @@ export class InlineAgent extends Observable {
   async send(id: string, text: string, runtime?: RuntimeChoice, queue = false, attachments?: Attachment[]): Promise<void> {
     const session = this.sessions.get(id);
     if (!session || this.closed || (!text.trim() && !attachments?.length)) return;
-    if (this.active.get(id)?.directInput?.text === text.trim()) throw new Error("这条补充说明正在发送。");
+    if (this.active.get(id)?.directInput?.text === text.trim()) throw new Error(tr("这条补充说明正在发送。", "These instructions are already being sent."));
     // Per-message @Agent routing — does not mutate the session selector or settings.
     const any = mentionedAnyAgent(text, AGENT_ORDER);
     if (any && !this.agents().includes(any)) {
-      throw new Error(AGENT_DISPLAY[any] + " 已停用，请改选其他 Agent 或在设置中启用。");
+      throw new Error(AGENT_DISPLAY[any] + tr(" 已停用，请改选其他 Agent 或在设置中启用。", " is disabled. Choose another agent or enable it in settings."));
     }
     const mentioned = mentionedAgent(text, this.agents());
     const turn = { ...(runtime ?? (mentioned ? this.choice(session, mentioned) : session.runtime)) };
     const pending = this.active.has(id) || (!session.draft && this.queues.has(id));
-    if (pending && !queue) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
+    if (pending && !queue) throw new Error(tr("Agent 正在处理回复或仍有待发送消息，请稍后再试。", "The agent is busy or messages are queued. Try again shortly."));
     // Transfer ownership before publishing or unmounting. Failed validation keeps the draft.
     if (attachments?.length) session.media?.take(attachments);
     if (session.inputDraft?.trim() === text.trim()) delete session.inputDraft;
@@ -389,7 +390,7 @@ export class InlineAgent extends Observable {
     const active = this.active.get(id);
     const session = active?.session;
     if (!text.trim() || !active || !session?.runningRuntime || !this.canSteer(id, text))
-      throw new Error("当前无法补充说明，请作为新消息发送。");
+      throw new Error(tr("当前无法补充说明，请作为新消息发送。", "Can’t add instructions right now. Send this as a new message."));
     if (active.steering.send) {
       const input = { text: text.trim(), edited: false };
       active.directInput = input;
@@ -403,7 +404,7 @@ export class InlineAgent extends Observable {
       }
       return;
     }
-    if (session.runningRuntime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    if (session.runningRuntime.agent !== "claude") throw new Error(tr("当前暂无法补充说明，请稍后重试或加入队列。", "Can’t add instructions right now. Try again later or queue the message."));
     if (session.inputDraft?.trim() === text.trim()) delete session.inputDraft;
     const item = { id: uid(), text, runtime: session.runningRuntime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
@@ -508,15 +509,15 @@ export class InlineAgent extends Observable {
       return;
     }
     if (displayedCurrent !== undefined && displayedCurrent !== draft.current) {
-      throw new Error("预览有更新，请查看最新内容后再采用 AI 版本。");
+      throw new Error(tr("预览有更新，请查看最新内容后再采用 AI 版本。", "The preview changed. Review it again before accepting the AI version."));
     }
     const block = draft.block;
     const text = blockText(draft.base, draft.proposed, block);
-    if (draft.readOnly) throw new Error(session.error ?? "旧草稿只读，请保留当前版本。");
+    if (draft.readOnly) throw new Error(session.error ?? tr("旧草稿只读，请保留当前版本。", "This older draft is read-only. Keep the current version."));
     let focus = block;
     let next = draft.current;
     let latest: string | undefined;
-    const stale = new Error("正文在查看之后有更新，已刷新预览，请重新确认后再采用 AI 版本。");
+    const stale = new Error(tr("正文在查看之后有更新，已刷新预览，请重新确认后再采用 AI 版本。", "The note changed since your review. Check the refreshed preview before accepting the AI version."));
     await this.writes.run(session.notePath, async () => {
       await this.notes.update(session.notePath, current => {
         // A second click queued before a refresh cannot confirm the new preview.
@@ -527,12 +528,12 @@ export class InlineAgent extends Observable {
         }
         const range = currentBlock(draft.base, current, block, true);
         if (!range && writtenRanges(draft.base, draft.proposed, block).touched)
-          throw new Error("无法安全定位写作块，请保留当前版本并重新选择正文。");
+          throw new Error(tr("无法安全定位写作块，请保留当前版本并重新选择正文。", "Could not safely locate the passage. Keep the current version and select the text again."));
         focus = range ?? session.range;
         if (text === undefined) {
           next = resolvePrefer(draft.base, current, draft.proposed, "theirs").text;
         } else {
-          if (!range) throw new Error("无法安全定位写作块，请保留当前版本并重新选择正文。");
+          if (!range) throw new Error(tr("无法安全定位写作块，请保留当前版本并重新选择正文。", "Could not safely locate the passage. Keep the current version and select the text again."));
           const replacement = resolvePrefer(draft.base.slice(block.from, block.to),
             current.slice(range.from, range.to), text, "theirs").text;
           next = current.slice(0, range.from) + replacement + current.slice(range.to);
@@ -547,7 +548,7 @@ export class InlineAgent extends Observable {
         }
         throw error;
       });
-      if (!(await this.noteMatches(session.notePath, next))) throw new Error("未能写入正文，请重试。");
+      if (!(await this.noteMatches(session.notePath, next))) throw new Error(tr("未能写入正文，请重试。", "Could not write to the note. Try again."));
     });
     const changed = afterWrite(session, draft.current, next, focus);
     session.phase = "done";
@@ -576,7 +577,7 @@ export class InlineAgent extends Observable {
     if (applied == null || before === applied) return;
     await this.writes.run(session.notePath, () => this.notes.update(session.notePath, current => {
       const inverse = threeWayMerge(applied, current, before);
-      if (inverse.kind === "conflict") throw new Error("这段正文此后已被修改，未撤销。");
+      if (inverse.kind === "conflict") throw new Error(tr("这段正文此后已被修改，未撤销。", "This passage has changed since the edit. Nothing was undone."));
       return inverse.text;
     }));
     edit.reverted = true;
@@ -596,7 +597,7 @@ export class InlineAgent extends Observable {
       this.publish();
       return;
     }
-    // × 真正收尾冲突草稿；未发出的跟进输入仍可收起后再打开。
+    // Closing a conflict discards its draft. Unsent follow-ups can still be reopened.
     if (session.draft) {
       delete session.draft;
       void this.clearDraft(id);
@@ -705,7 +706,7 @@ export class InlineAgent extends Observable {
       id, notePath: saved.notePath, range, approximate: false,
       anchor: inlineAnchor(saved.current, range),
       phase: "conflict", prompt: saved.prompt, runtime,
-      error: invalid ? "旧草稿已保留，可以继续讨论。" : undefined,
+      error: invalid ? tr("旧草稿已保留，可以继续讨论。", "The older draft was saved. You can continue the discussion.") : undefined,
       startedAt: Date.now(), liveText: saved.replyText ?? "", messages, expanded: true,
       draft: { base: saved.base, current: saved.current, proposed: saved.proposed, block, readOnly: invalid },
       editRecord: editRecord(saved.base, saved.proposed, "conflict", saved.current, saved.proposed)
@@ -827,7 +828,7 @@ export class InlineAgent extends Observable {
         const path = session.notePath;
         return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);
       });
-      if (this.closed || active.abort.signal.aborted) throw new DOMException("已停止", "AbortError");
+      if (this.closed || active.abort.signal.aborted) throw new DOMException(tr("已停止", "Stopped"), "AbortError");
       const prompt = ask?.text ?? session.prompt;
       const mapped = session.draft && currentBlock(session.draft.base, base, session.draft.block, true);
       if (mapped) {
@@ -838,7 +839,7 @@ export class InlineAgent extends Observable {
         const { prefix, suffix, quote } = session.anchor;
         if (!resolved || (!quote && (prefix || suffix) &&
             !(prefix && base.endsWith(prefix, resolved.from)) && !(suffix && base.startsWith(suffix, resolved.to)))) {
-          throw new Error("原选区已改变或无法定位，请重新选择正文后再发送。");
+          throw new Error(tr("原选区已改变或无法定位，请重新选择正文后再发送。", "The selection changed or could not be located. Select the text again before sending."));
         }
         if (resolved.from !== session.range.from || resolved.to !== session.range.to) {
           session.range = resolved;
@@ -848,7 +849,7 @@ export class InlineAgent extends Observable {
       }
       // mapNote replaces session.range; keep this exact snapshot for all write paths.
       const block = session.range;
-      if (blockText(base, base, block) === undefined) throw new Error("无法定位写作块，请重新选择正文。");
+      if (blockText(base, base, block) === undefined) throw new Error(tr("无法定位写作块，请重新选择正文。", "Could not locate the passage. Select the text again."));
       const anchor = inlineAnchor(base, block);
       session.anchor = anchor;
       const thread = {
@@ -925,7 +926,7 @@ export class InlineAgent extends Observable {
             // Claimed apply without a real body delta — keep recoverable draft, never toast success.
             session.phase = "conflict";
             session.draft = { block, base, current: reply.editRecord.beforeApply ?? base, proposed };
-            session.error = "未能写入正文，已保留可恢复草稿。";
+            session.error = tr("未能写入正文，已保留可恢复草稿。", "Could not write to the note. A recoverable draft was saved.");
             reply.editRecord = editRecord(base, proposed, "conflict", session.draft.current, proposed);
             session.editRecord = reply.editRecord;
             await this.persistDraft(session);
@@ -935,7 +936,7 @@ export class InlineAgent extends Observable {
           session.phase = "conflict";
           session.draft = { block, base, current: base, proposed };
           session.error = active.abort.signal.aborted
-            ? "已停止，未写入正文；已保留可恢复草稿。"
+            ? tr("已停止，未写入正文；已保留可恢复草稿。", "Stopped. The note was unchanged and a recoverable draft was saved.")
             : errorText(error);
           reply.status = active.abort.signal.aborted ? "stopped" : reply.status === "done" ? "error" : reply.status;
           reply.error = session.error;
@@ -948,8 +949,8 @@ export class InlineAgent extends Observable {
         session.phase = "conflict";
         session.draft = { block, base, current: base, proposed };
         const reason = aborted || reply.status === "stopped"
-          ? "已停止，未写入正文；已保留可恢复草稿。"
-          : "生成未完成，未写入正文；已保留可恢复草稿。";
+          ? tr("已停止，未写入正文；已保留可恢复草稿。", "Stopped. The note was unchanged and a recoverable draft was saved.")
+          : tr("生成未完成，未写入正文；已保留可恢复草稿。", "Generation incomplete. The note was unchanged and a recoverable draft was saved.");
         session.error = reply.error ? reason + "（" + reply.error + "）" : reason;
         reply.editRecord = editRecord(base, proposed, "conflict");
         session.editRecord = reply.editRecord;
@@ -1009,12 +1010,12 @@ export class InlineAgent extends Observable {
 
   private async apply(session: InlineSession, base: string, proposed: string, block: Range, text: string | undefined, signal?: AbortSignal): Promise<{ edit: CommentEditRecord; changed: Range[] }> {
     let decision: { current: string; next: string; focus: Range } | undefined;
-    const conflict = new Error("正文有冲突。");
+    const conflict = new Error(tr("正文有冲突。", "Conflicting edits in this note."));
     const pending = (current: string) => ({ edit: editRecord(base, proposed, "conflict", current), changed: [] });
 
     try {
       await this.notes.update(session.notePath, current => {
-        if (signal?.aborted) throw new DOMException("已停止", "AbortError");
+        if (signal?.aborted) throw new DOMException(tr("已停止", "Stopped"), "AbortError");
         const range = currentBlock(base, current, block, text === undefined);
         decision = { current, next: current, focus: range ?? session.range };
         if (text === undefined) {
@@ -1056,7 +1057,7 @@ export class InlineAgent extends Observable {
         notePath: session.notePath,
         range: { from: session.range.from, to: session.range.from },
         approximate: session.approximate,
-        label: AGENT_DISPLAY[agent] + " · AI 写作",
+        label: AGENT_DISPLAY[agent] + tr(" · AI 写作", " · AI writing"),
         phase: session.phase === "writing" ? "writing" : "working",
         taskId: session.id,
         startedAt: session.turnStartedAt ?? session.startedAt

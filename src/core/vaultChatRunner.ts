@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { retryNote } from "./chatNote";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
@@ -42,7 +43,7 @@ function boundPrompt({ location, snapshot }: HistoryBinding, text: string): stri
     }
     lines = ` · L${first}-L${last}`;
   }
-  return `[Obsidian · 当前笔记：${path}${lines}]\n\n${text}`;
+  return `[Obsidian · Current note: ${path}${lines}]\n\n${text}`;
 }
 
 export class VaultChat extends Observable {
@@ -90,7 +91,7 @@ export class VaultChat extends Observable {
     const loaded = await this.peek(id);
     const session = this.sessions.get(id) ?? loaded;
     if (!session || this.closed || this.deleting.has(id) || !this.entries.some(e => e.id === id) || !valid())
-      throw new Error("原对话已关闭或删除。");
+      throw new Error(tr("原对话已关闭或删除。", "The original chat was closed or deleted."));
     this.sessions.set(id, session);
     const reply = { ...message("assistant", text), agent, background: true as const, sourcePath: path, status: "done" as const };
     const last = session.messages.at(-1);
@@ -103,7 +104,7 @@ export class VaultChat extends Observable {
   }
   newChat(runtimeChoice?: RuntimeChoice, runtimeChoices?: RuntimeDefaults, persist = true): void {
     this.generation++;
-    const session: ChatSession = { id: uid(), title: "新对话", updatedAt: Date.now(), messages: [], runtimeChoice: runtimeChoice && { ...runtimeChoice }, runtimeChoices };
+    const session: ChatSession = { id: uid(), title: tr("新对话", "New chat"), updatedAt: Date.now(), messages: [], runtimeChoice: runtimeChoice && { ...runtimeChoice }, runtimeChoices };
     if (session.runtimeChoice) syncScopeChoice(session, session.runtimeChoice);
     this.sessions.set(session.id, session);
     this.session = session;
@@ -153,7 +154,7 @@ export class VaultChat extends Observable {
     if (this.closed || (!text.trim() && !attachments.length)) return;
     if (!this.session) this.newChat(selector, choices);
     else if (!this.session.runtimeChoice && selector) this.rememberRuntime(selector);
-    if (this.deleting.has(this.session!.id)) throw new Error("正在删除当前对话，请切换到其他对话。");
+    if (this.deleting.has(this.session!.id)) throw new Error(tr("正在删除当前对话，请切换到其他对话。", "This chat is being deleted. Switch to another chat."));
     this.queue = [...this.queue, { id: uid(), chatId: this.session!.id, sendOnce: this.paused.has(this.session!.id), text: text.trim(), attachments,
       note: attach && note ? { ...note } : undefined, sourcePath: note?.path, runtime: runtime && { ...runtime } }];
     this.publish();
@@ -177,17 +178,17 @@ export class VaultChat extends Observable {
   }
   queuedReason(key: string): string {
     const item = this.queue.find(entry => entry.id === key);
-    if (!item) return "这条已经不在队列里";
+    if (!item) return tr("这条已经不在队列里", "This message is no longer queued");
     const action = this.queuedAction(key);
-    if (action === "steer") return "现在插话补充";
-    if (action === "restart") return "先停下，改说这条";
-    if (action === "send") return this.paused.has(item.chatId) ? "优先发送这条并继续队列" : "立即发送";
-    if (action === "busy") return "正在发送，请稍候";
+    if (action === "steer") return tr("现在插话补充", "Add instructions now");
+    if (action === "restart") return tr("先停下，改说这条", "Stop and send this instead");
+    if (action === "send") return this.paused.has(item.chatId) ? tr("优先发送这条并继续队列", "Send this first and resume the queue") : tr("立即发送", "Send now");
+    if (action === "busy") return tr("正在发送，请稍候", "Sending… Please wait");
     const active = this.active;
-    if (!active) return this.paused.has(item.chatId) ? "后续消息已暂停" : "可以发送";
-    if (active.chatId !== item.chatId) return "另一段对话还在回复";
+    if (!active) return this.paused.has(item.chatId) ? tr("后续消息已暂停", "Queue paused") : tr("可以发送", "Ready to send");
+    if (active.chatId !== item.chatId) return tr("另一段对话还在回复", "Another chat is still generating a reply");
     if (liveAction(active, active.item.runtime, item) === "steer" && !this.matchesActiveNote(item.note))
-      return "附带笔记或选区变了，需等当前回复结束";
+      return tr("附带笔记或选区变了，需等当前回复结束", "The attached note or selection changed. Wait for this reply to finish");
     return liveBlockReason(active, active.item.runtime, item);
   }
   editQueued(key: string, text: string): void {
@@ -235,14 +236,15 @@ export class VaultChat extends Observable {
       if (pending.length > 1) for (const edit of pending) {
         if (this.closed) return;
         try { await preflightVaultEdit(files, edit); }
-        catch (error) { throw new Error(`本次未撤销任何文件。${edit.path} · ${errorText(error)}`); }
+        catch (error) { throw new Error(tr("本次未撤销任何文件。", "No files were reverted. ") + `${edit.path} · ${errorText(error)}`); }
       }
       for (const [index, edit] of pending.entries()) {
         if (this.closed) break;
         try { await undoVaultEdit(files, edit); edit.reverted = true; }
         catch (error) {
           if (index) await this.store.save(session);
-          throw new Error(`本次已撤销 ${index}/${pending.length} 个文件，剩余 ${pending.length - index} 个可重试。${edit.path} · ${errorText(error)}`);
+          throw new Error(tr(`本次已撤销 ${index}/${pending.length} 个文件，剩余 ${pending.length - index} 个可重试。`,
+            `Reverted ${index}/${pending.length} files. Retry the remaining ${pending.length - index}. `) + `${edit.path} · ${errorText(error)}`);
         }
       }
       await this.store.save(session);
@@ -257,13 +259,13 @@ export class VaultChat extends Observable {
     const active = this.active, session = this.session;
     const reply = session?.messages.at(-1);
     if (!session || !active?.canSteer || active.chatId !== session.id || reply?.role !== "assistant" || reply.status || active.abort.signal.aborted)
-      throw new Error("当前回复已结束，请作为新消息发送。");
+      throw new Error(tr("当前回复已结束，请作为新消息发送。", "The reply is complete. Send this as a new message."));
     if (active.item.runtime?.agent === "claude") {
       const item = active.item;
       this.queue = [{ ...item, id: uid(), text, attachments: [], correction: true, sendOnce: true }, ...this.queue];
       active.abort.abort();
     } else {
-      if (!active.steering.send) throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+      if (!active.steering.send) throw new Error(tr("当前暂无法补充说明，请稍后重试或加入队列。", "Can’t add instructions right now. Try again later or queue the message."));
       await active.steering.send(text);
       const supplement = { ...message("user", text), replyId: reply.id, retryNote: retryNote(active.item.note) };
       active.steering.latestMessageId = supplement.id;
@@ -349,7 +351,7 @@ export class VaultChat extends Observable {
   }
   private async run(session: ChatSession, item: QueueItem, active: ActiveChat): Promise<void> {
     if (!session.messages.length) {
-      const seed = (item.text || (item.note ? item.note.title + " · 图片" : item.attachments[0]?.name) || "新对话").replace(/^\s*>\s*/, "");
+      const seed = (item.text || (item.note ? item.note.title + tr(" · 图片", " · Image") : item.attachments[0]?.name) || tr("新对话", "New chat")).replace(/^\s*>\s*/, "");
       session.title = Array.from(seed).slice(0, 32).join("");
     }
     const reply = message("assistant", "");
@@ -385,7 +387,7 @@ export class VaultChat extends Observable {
             const disk = await this.files.disk(path).catch(() => null);
             baseline.set(path, disk === binding.snapshot ? disk : undefined);
           }
-          if (path !== item.note.path) throw new Error("笔记已移动，请重新发送。");
+          if (path !== item.note.path) throw new Error(tr("笔记已移动，请重新发送。", "The note moved. Send again."));
           reply.sourceAttached = true;
           if (anchor?.from != null && anchor.to != null) {
             item.note.editor = { snapshot: binding.snapshot, anchor: { from: anchor.from, to: anchor.to, target: "body" } };
@@ -445,7 +447,7 @@ export class VaultChat extends Observable {
               // Re-check abort under the shared noteGate lock before mutating.
               if (active.abort.signal.aborted) return current;
               const merge = threeWayMerge(snapshot, current, proposed);
-              if (merge.kind === "conflict") throw new Error("恢复与后来编辑冲突，未写入。");
+              if (merge.kind === "conflict") throw new Error(tr("恢复与后来编辑冲突，未写入。", "Restore conflicts with later edits. The note was unchanged."));
               if (merge.text === current) return current;
               restoreApplied = { before: current, after: merge.text };
               return merge.text;

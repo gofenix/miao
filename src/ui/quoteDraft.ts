@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 export type QuoteSource = { messageId: string; threadId?: string; excerpt: string };
 export type QuoteChip = { id: string; text: string; comment: string; source?: QuoteSource };
 export type DraftPart = { type: "text"; value: string } | { type: "quote"; id: string };
@@ -8,7 +9,7 @@ const CHIP = 1;
 export function chipLabel(text: string, max = 16): string {
   const compact = text.replace(/\s+/g, " ").trim();
   const chars = Array.from(compact);
-  if (!chars.length) return "引用";
+  if (!chars.length) return tr("引用", "Quote");
   if (chars.length <= max) return compact;
   return chars.slice(0, Math.max(12, max) - 1).join("") + "…";
 }

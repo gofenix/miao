@@ -1,6 +1,8 @@
 # Miao 使用指南
 
-[返回中文首页](../README.zh-CN.md) · [English README](../README.md) · [数据与执行边界](#数据与执行边界) · [开发与验收](#开发与验收)
+[English](guide.en.md) · [返回中文首页](../README.zh-CN.md) · [English README](../README.md) · [数据与执行边界](#数据与执行边界) · [开发与验收](#开发与验收)
+
+开发版启动时读取 Obsidian 的语言设置。中文环境显示简体中文，其余语言显示英文。切换语言后请按 Obsidian 提示重启。笔记内容和已有对话保持原样。商店 0.1.2 版仅有中文界面。
 
 ## 安装与检测
 

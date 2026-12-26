@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { Attachments } from "./attachments";
 import type { ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
@@ -87,7 +88,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   const target = mentionedAnyAgent(draft.text);
   const mentioned = target && runtime.agents.includes(target) ? target : undefined;
   const recipient = target && !comment && <span class="miao-recipient">
-    <AgentIcon agent={target} size={14} />{runtime.agents.includes(target) ? "本条发送给 " + AGENT_LABELS[target] : AGENT_LABELS[target] + " 已停用"}
+    <AgentIcon agent={target} size={14} />{runtime.agents.includes(target) ? tr("本条发送给 ", "To ") + AGENT_LABELS[target] : AGENT_LABELS[target] + tr(" 已停用", " is disabled")}
   </span>;
   useLayoutEffect(() => {
     if (!comment || !mentioned) return;
@@ -222,12 +223,12 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     if (!editing && next.length) void draft.attach(next, actions);
   }
   const personal = !!comment && !comment.toAgent && !target;
-  const followLabel = steer?.runtime.agent === "claude" ? "先停下，改说这条" : "现在插话补充";
+  const followLabel = steer?.runtime.agent === "claude" ? tr("先停下，改说这条", "Stop and send this instead") : tr("现在插话补充", "Send follow-up now");
   const steerReason = !canSend ? ""
-    : draft.attachments.length ? "含图片时请按回车加入队列"
-    : target && target !== mentioned ? AGENT_LABELS[target] + " 已停用"
-    : !steer ? "这位伙伴这轮没法中途补充"
-    : !choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime) ? "发送设置和当前回复不同，请按回车加入队列"
+    : draft.attachments.length ? tr("含图片时请按回车加入队列", "Press Enter to queue a message with images")
+    : target && target !== mentioned ? AGENT_LABELS[target] + tr(" 已停用", " is disabled")
+    : !steer ? tr("这位伙伴这轮没法中途补充", "This agent can’t take follow-ups during this turn")
+    : !choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime) ? tr("发送设置和当前回复不同，请按回车加入队列", "Your settings differ from this turn. Press Enter to queue the message.")
     : "";
   useLayoutEffect(() => { if (!canSend) setFollowOpen(false); }, [canSend]);
   useLayoutEffect(() => {
@@ -243,12 +244,12 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     {!!draft.failed.length && <div class="miao-failed-draft">
       <button type="button" class="miao-text-button"
         disabled={!empty || !!files.length || !!draft.pending || sending || !!editing}
-        aria-label={!empty || !!files.length || !!draft.pending || sending || !!editing ? "先清空输入框再取回未发送的消息" : "取回未发送的消息"}
+        aria-label={!empty || !!files.length || !!draft.pending || sending || !!editing ? tr("先清空输入框再取回未发送的消息", "Clear the composer before restoring unsent messages") : tr("取回未发送的消息", "Restore unsent messages")}
         onClick={() => { draft.focusQuote = true; draft.recover(draft.failed.shift()!); }}>
-        取回未发送的消息 · {draft.failed.length}
+        {tr("取回未发送的消息 · ", "Restore unsent messages · ")}{draft.failed.length}
       </button>
-      <button type="button" class="miao-text-button" aria-label="丢弃未发送的消息"
-        onClick={() => draft.discardFailed()}>丢弃</button>
+      <button type="button" class="miao-text-button" aria-label={tr("丢弃未发送的消息", "Discard unsent messages")}
+        onClick={() => draft.discardFailed()}>{tr("丢弃", "Discard")}</button>
     </div>}
     {queue && !queue.hidden && <Queued preview={actions.preview} queue={queue} editing={!!editing} onEdit={edit} onPromote={promote} />}
     <div class={"miao-composer" + (comment ? " is-comment" : "")} onDragOver={event => {
@@ -261,7 +262,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
       remove={editing ? undefined : file => draft.remove(file, actions)} />}
     <span id={inputLabelId} hidden>{placeholder}</span>
     <div aria-labelledby={inputLabelId} ref={area} className="miao-composer-input" role="textbox" aria-multiline="true"
-      aria-placeholder={editing ? "编辑待发送消息" : placeholder} data-placeholder={editing ? "编辑待发送消息" : placeholder}
+      aria-placeholder={editing ? tr("编辑待发送消息", "Edit queued message") : placeholder} data-placeholder={editing ? tr("编辑待发送消息", "Edit queued message") : placeholder}
       data-empty={empty ? "true" : undefined} contentEditable={!disabled} aria-busy={sending || undefined} aria-controls={matches.length ? menuId : undefined}
       aria-expanded={comment ? !!matches.length : undefined}
       onInput={() => { holdHeight.current = false; if (!composing.current) sync(); }}
@@ -286,7 +287,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
           messageId: node.dataset.quoteMessage, threadId: node.dataset.quoteThread, excerpt: node.dataset.quoteExcerpt ?? ""
         } : undefined;
         const found = revealQuoteSource(node.ownerDocument, source, node.dataset.quoteText ?? "", node);
-        setQuoteHint(found ? "" : "原文还在，只是暂时对不上位置。");
+        setQuoteHint(found ? "" : tr("原文还在，只是暂时对不上位置。", "The passage is still there, but its location couldn’t be matched."));
       }}
       onPaste={event => {
         const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
@@ -380,35 +381,35 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
         if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!canSend) return;
           const immediate = event.metaKey || event.ctrlKey;
           if (stop && immediate && !canSteer) {
-            actions.report(new Error(steerReason || "当前无法插话，请按回车加入队列")); return;
+            actions.report(new Error(steerReason || tr("当前无法插话，请按回车加入队列", "Can’t interrupt now. Press Enter to queue your message."))); return;
           }
           void send(!!canSteer && immediate); }
       }} />
     {editing ? <div class="miao-composer-tools">
-      <div class="miao-composer-leading"><small>{queued ? "编辑 · " + AGENT_LABELS[queued.runtime?.agent ?? "pi"] : "消息已离开队列"}</small></div>
-      {!queued && editing && <button type="button" class="miao-text-button" aria-label="转存为草稿" onClick={() => {
+      <div class="miao-composer-leading"><small>{queued ? tr("编辑 · ", "Editing · ") + AGENT_LABELS[queued.runtime?.agent ?? "pi"] : tr("消息已离开队列", "Message no longer queued")}</small></div>
+      {!queued && editing && <button type="button" class="miao-text-button" aria-label={tr("转存为草稿", "Save as draft")} onClick={() => {
         if (!draft.text && !draft.chips.length && !draft.attachments.length) {
           draft.load(editing.text);
           setEditing(undefined);
           painted.current = -1;
-        } else actions.report(new Error("请先处理输入框中的草稿。"));
-      }}>转存为草稿</button>}
-      <button type="button" class="miao-text-button" aria-label="取消编辑" onClick={() => finish(false)}>取消</button>
-      <button type="button" class="miao-text-button" disabled={!editable} aria-label={!editable ? "这条已经发出或内容为空，无法更新" : "更新待发送消息"} onClick={() => finish(true)}>更新 ↵</button>
-      {stop && <button class="miao-stop" type="button" aria-label="停止生成" onClick={stop}><Icon name="square" size={15} /></button>}
+        } else actions.report(new Error(tr("请先处理输入框中的草稿。", "Send or clear your current draft first.")));
+      }}>{tr("转存为草稿", "Save as draft")}</button>}
+      <button type="button" class="miao-text-button" aria-label={tr("取消编辑", "Cancel edit")} onClick={() => finish(false)}>{tr("取消", "Cancel")}</button>
+      <button type="button" class="miao-text-button" disabled={!editable} aria-label={!editable ? tr("这条已经发出或内容为空，无法更新", "This message is empty or already sent and can’t be updated.") : tr("更新待发送消息", "Update queued message")} onClick={() => finish(true)}>{tr("更新 ↵", "Update ↵")}</button>
+      {stop && <button class="miao-stop" type="button" aria-label={tr("停止生成", "Stop generating")} onClick={stop}><Icon name="square" size={15} /></button>}
     </div> : <>
     <div class="miao-composer-tools">
       <div class="miao-composer-leading">
-        {!comment && <button class="miao-icon-button miao-add-image" type="button" aria-label="添加图片"
+        {!comment && <button class="miao-icon-button miao-add-image" type="button" aria-label={tr("添加图片", "Add image")}
           onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="image" /></button>}
         {leading}
         {recipient}
         {comment && <div class="miao-comment-target">
           <label class="miao-comment-send">
             <input type="checkbox" checked={comment.toAgent || !!mentioned}
-              aria-label={"发给 " + AGENT_LABELS[mentioned ?? runtime.value.agent]}
+              aria-label={tr("发给 ", "Send to ") + AGENT_LABELS[mentioned ?? runtime.value.agent]}
               onChange={event => comment.set(event.currentTarget.checked)} />
-            <span>发给</span>
+            <span>{tr("发给", "To")}</span>
           </label>
           <RuntimeSelector runtime={runtime} persist={false} brief />
         </div>}
@@ -416,35 +417,35 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
       <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden ref={picker}
         onChange={event => { add(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
       {!comment && <RuntimeSelector runtime={runtime} personal={personal} />}
-      {comment && <button class="miao-icon-button miao-add-image" type="button" aria-label="添加图片"
+      {comment && <button class="miao-icon-button miao-add-image" type="button" aria-label={tr("添加图片", "Add image")}
         onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="image" /></button>}
       {stop && canSend && <>
-        <button class="miao-send" type="button" aria-label="排队发送"
+        <button class="miao-send" type="button" aria-label={tr("排队发送", "Queue message")}
           onMouseDown={event => event.preventDefault()}
           onClick={() => { holdComposerFocus(); void send(); }}>
           <Icon name="send" size={15} />
         </button>
         {steer && <>
-          <button ref={follow} class="miao-icon-button miao-follow-toggle" type="button" aria-label="发送方式"
+          <button ref={follow} class="miao-icon-button miao-follow-toggle" type="button" aria-label={tr("发送方式", "Send options")}
             aria-haspopup="menu" aria-expanded={followOpen}
             onClick={() => setFollowOpen(open => !open)}><Icon name="down" size={14} /></button>
-          {followOpen && <Popover anchor={follow} close={() => setFollowOpen(false)} label="发送方式" width={168}>
-            <MenuItem text="排队发送" hint="↵" onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); void send(); }} />
+          {followOpen && <Popover anchor={follow} close={() => setFollowOpen(false)} label={tr("发送方式", "Send options")} width={followLabel.length > 12 ? 224 : 168}>
+            <MenuItem text={tr("排队发送", "Queue message")} hint="↵" onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); void send(); }} />
             <MenuItem text={followLabel} hint="⌘↵" disabled={!canSteer} title={steerReason || followLabel}
               onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); void send(true); }} />
           </Popover>}
         </>}
       </>}
-      {stop && <button class={allowQueue ? "miao-stop" : "miao-send"} type="button" aria-label="停止生成"
+      {stop && <button class={allowQueue ? "miao-stop" : "miao-send"} type="button" aria-label={tr("停止生成", "Stop generating")}
         onClick={stop}><Icon name="square" size={15} /></button>}
       {!stop && <button class="miao-send" type="button"
-        aria-label={comment?.sendHint ?? "发送"} title={comment?.sendHint}
+        aria-label={comment?.sendHint ?? tr("发送", "Send")} title={comment?.sendHint}
         disabled={!canSend}
         onMouseDown={event => event.preventDefault()}
         onClick={() => { holdComposerFocus(); void send(); }}><Icon name="send" size={15} /></button>}
     </div>
     {!!matches.length && area.current && createPortal(<div ref={mentionMenu} class="miao-mention is-portal" id={menuId} role="listbox" aria-labelledby={menuId + "-label"}>
-      <span id={menuId + "-label"} hidden>提及伙伴</span>
+      <span id={menuId + "-label"} hidden>{tr("提及伙伴", "Mention an agent")}</span>
       {matches.map((agent, index) => <button key={agent} type="button" role="option" aria-selected={index === highlighted}
         onMouseDown={event => event.preventDefault()} onClick={() => insert(agent)}>
         <AgentIcon agent={agent} size={16} /><span>@{AGENT_LABELS[agent]}</span>

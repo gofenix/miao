@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { resolveAnchor } from "./anchorEngine";
 import type { Comments } from "./comments";
 import { agentLabel, type PresenceBoard } from "./presence";
@@ -26,7 +27,7 @@ export function syncWorkPresence(board: PresenceBoard, comments: Comments, chat:
       notePath: note.path,
       range,
       approximate: approximate || thread.anchor.target === "document",
-      label: agentLabel(agent) + " · 评论",
+      label: agentLabel(agent) + tr(" · 评论", " · Comment"),
       phase: active.writing ? "writing" : "working",
       taskId: id,
       startedAt: thread.messages.at(-1)?.at ?? Date.now()
@@ -47,7 +48,7 @@ export function syncWorkPresence(board: PresenceBoard, comments: Comments, chat:
         notePath: change.path,
         range: undefined,
         approximate: true,
-        label: agentLabel(agent) + " · 知识库对话",
+        label: agentLabel(agent) + tr(" · 知识库对话", " · Vault chat"),
         phase: "working",
         taskId: activeChat.chatId,
         startedAt: activeChat.at

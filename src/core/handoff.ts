@@ -120,5 +120,5 @@ export function buildHandoff(history: Message[], agent: AgentKind, cursor?: numb
 
 export function promptWithHandoff(request: { handoff?: string; prompt: string }, tool = "miao_conversation_history"): string {
   if (!request.handoff) return request.prompt;
-  return "【对话历史】\n" + request.handoff + "\n【历史查询工具】" + tool + "\n\n【本轮请求】\n" + request.prompt;
+  return "[Conversation history]\n" + request.handoff + "\n[History tool] " + tool + "\n\n[Current request]\n" + request.prompt;
 }

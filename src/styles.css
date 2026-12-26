@@ -483,6 +483,10 @@ dialog.miao-image-viewer .miao-viewer-stage button.is-zoomed { cursor: zoom-out;
   color: var(--text-muted); font-size: 12px; line-height: 1.5; font-weight: 400; overflow-wrap: anywhere;
 }
 .miao-settings :is(.miao-runtime-selector, select.dropdown) { min-width: 0; max-width: 100%; }
+/* Reserve space for the native arrow even with long names such as Default (Antigravity). */
+.miao-setting-list .setting-item-control:has(> select.dropdown) { flex-shrink: 0; }
+.miao-settings .miao-setting-list .setting-item-control > select.dropdown { width: 15em; }
+.miao-settings .miao-setting-list .setting-item-control > select.miao-chat-window { width: 10.5em; }
 .miao-settings .miao-runtime-selector button.miao-pill {
   display: flex; align-items: center; gap: 6px; height: var(--input-height); font-size: var(--font-ui-small);
   border-radius: var(--input-radius); padding: 0 10px; color: var(--text-normal);

@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { isAgyModel, rejectAgyModel } from "./agyModel";
 import { promptWithHandoff } from "../core/handoff";
 import { readFile } from "node:fs/promises";
@@ -31,7 +32,7 @@ async function mcpConfigFromFile(file: string | undefined, _fullAccess: boolean)
 const init = { id: 1, method: "initialize", params: { clientInfo: { name: "miao", title: "Miao", version: "1" } } };
 const args = ["app-server", "--listen", "stdio://"];
 function check(frame: Frame, send: (frame: Frame) => void): boolean {
-  if (frame.error) throw new Error(str(obj(frame.error).message) || "Codex 请求失败。");
+  if (frame.error) throw new Error(str(obj(frame.error).message) || tr("Codex 请求失败。", "Codex request failed."));
   if (frame.method && frame.id != null) {
     // Never authorize extra file, network or tool permissions on behalf of the user.
     const { method, id } = frame;
@@ -80,10 +81,10 @@ export function codexStream(observer: RuntimeObserver) {
         }
       }
     } else if (method === "error" && params.willRetry) observer.event({ type: "retry" });
-    else if (method === "error") throw new Error(str(obj(params.error).message) || "Codex 调用失败。");
+    else if (method === "error") throw new Error(str(obj(params.error).message) || tr("Codex 调用失败。", "Codex call failed."));
     else if (method === "turn/completed") {
       const turn = obj(params.turn);
-      if (turn.status !== "completed") throw new Error(str(obj(turn.error).message) || "Codex 未完成回复。");
+      if (turn.status !== "completed") throw new Error(str(obj(turn.error).message) || tr("Codex 未完成回复。", "Codex did not finish responding."));
       return true;
     }
     return false;
@@ -127,7 +128,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
     try {
       await this.exchange<void>(request, args, init, (frame, { send, done, started }) => {
         if (!frame.method && frame.id === 4 && pending) {
-          if (frame.error) pending.reject(new Error(str(obj(frame.error).message) || "Codex 未接受补充说明。"));
+          if (frame.error) pending.reject(new Error(str(obj(frame.error).message) || tr("Codex 未接受补充说明。", "Codex did not accept the additional instructions.")));
           else pending.resolve();
           pending = undefined;
           return;
@@ -144,7 +145,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
           const result = obj(frame.result), thread = obj(result.thread);
           rejectAgyModel(str(result.model), str(result.modelProvider) || str(thread.modelProvider));
           threadId = str(thread.id);
-          if (!threadId) throw new Error("未获得 Codex 会话 ID。");
+          if (!threadId) throw new Error(tr("未获得 Codex 会话 ID。", "Codex did not return a session ID."));
           // Persist the thread with turn/start before publishing the ID. A stop that
           // happens as soon as the ID appears can then resume; thread/start alone leaves no rollout.
           send({ id: 3, method: "turn/start", params: { threadId, cwd: request.cwd,
@@ -158,7 +159,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
           if (steering) {
             const expectedTurnId = str(obj(obj(frame.result).turn).id);
             if (expectedTurnId) steering.send = text => new Promise((resolve, reject) => {
-              if (pending) throw new Error("请等待上一条补充说明确认后再发送。");
+              if (pending) throw new Error(tr("请等待上一条补充说明确认后再发送。", "Wait for the previous instructions to be acknowledged before sending more."));
               pending = { resolve, reject };
               send({ id: 4, method: "turn/steer", params: { threadId, expectedTurnId,
                 input: [{ type: "text", text, text_elements: [] }] } });
@@ -168,7 +169,7 @@ export class CodexAdapter extends Stdio implements RuntimeConnection {
       });
     } finally {
       if (steering) delete steering.send;
-      pending?.reject(new Error("本轮回复已结束，补充说明未能送达。"));
+      pending?.reject(new Error(tr("本轮回复已结束，补充说明未能送达。", "The turn ended before the additional instructions could be delivered.")));
     }
     observer.event({ type: "completed" });
   }

@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { Attachments } from "./attachments";
 import { memo } from "preact/compat";
 import { elapsedText, liveStatus, toolLabel, toolSummary } from "./toolSummary";
@@ -14,7 +15,12 @@ import { editLocations } from "../core/editLocations";
 
 export type OpenFile = (path: string, edit?: FileUndo, index?: number) => void;
 
-const CHANGE_KIND = { create: "新增", modify: "修改", rename: "重命名", delete: "删除" } as const;
+const CHANGE_KIND = {
+  create: () => tr("新增", "Created"),
+  modify: () => tr("修改", "Modified"),
+  rename: () => tr("重命名", "Renamed"),
+  delete: () => tr("删除", "Deleted")
+};
 
 /** Prefer basename; only deepen path when names collide. Cheap O(n) and unused while collapsed. */
 export function changeFileLabels(paths: string[]): string[] {
@@ -114,29 +120,34 @@ export function Elapsed({ at, compact }: { at?: number; compact?: boolean }) {
   }, [at]);
   return <span class="miao-elapsed">{elapsedText(now - (at ?? now))}</span>;
 }
+const monthDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+function shortDate(date: Date) {
+  return tr(`${date.getMonth() + 1}月${date.getDate()}日`, monthDay.format(date));
+}
+
 export function commentWhen(at: number, now = Date.now()): string {
   if (!Number.isFinite(at)) return "";
   const delta = Math.max(0, now - at);
-  if (delta < 60_000) return "刚刚";
-  if (delta < 3_600_000) return Math.floor(delta / 60_000) + " 分钟前";
-  if (delta < 86_400_000) return Math.floor(delta / 3_600_000) + " 小时前";
+  if (delta < 60_000) return tr("刚刚", "Just now");
+  if (delta < 3_600_000) return Math.floor(delta / 60_000) + tr(" 分钟前", " min ago");
+  if (delta < 86_400_000) return Math.floor(delta / 3_600_000) + tr(" 小时前", " hr ago");
   const date = new Date(at);
-  return (date.getMonth() + 1) + "月" + date.getDate() + "日";
+  return shortDate(date);
 }
 
 export function dayLabel(at: number, now = Date.now()): string {
   const date = new Date(at), today = new Date(now);
   const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
   const delta = start(today) - start(date);
-  if (delta === 0) return "今天";
-  if (delta === 86_400_000) return "昨天";
-  return (date.getMonth() + 1) + "月" + date.getDate() + "日";
+  if (delta === 0) return tr("今天", "Today");
+  if (delta === 86_400_000) return tr("昨天", "Yesterday");
+  return shortDate(date);
 }
 
 const MessageTime = memo(function MessageTime({ at }: { at: number }) {
   if (!Number.isFinite(at)) return null;
   const date = new Date(at);
-  return <time class="miao-comment-when" aria-label={date.toLocaleString()}>
+  return <time class="miao-comment-when" aria-label={date.toLocaleString(tr("zh-CN", "en-US"))}>
     {String(date.getHours()).padStart(2, "0")}:{String(date.getMinutes()).padStart(2, "0")}
   </time>;
 });
@@ -146,7 +157,7 @@ export function CopyMessage({ text, actions }: { text: string; actions: UIAction
   const timer = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(timer.current), []);
   if (!text) return null;
-  const label = copied ? "已复制" : "复制原文";
+  const label = copied ? tr("已复制", "Copied") : tr("复制原文", "Copy original");
   return <button type="button" class="miao-icon-button miao-copy-message" aria-label={label}
     onClick={event => {
       const win = event.currentTarget.ownerDocument.defaultView!;
@@ -163,7 +174,7 @@ export function CopyMessage({ text, actions }: { text: string; actions: UIAction
 function ToolRow({ step, finished }: { step: ToolStep; finished: boolean }) {
   const [open, setOpen] = useState(false);
   const pending = step.output === undefined && !step.failed;
-  const status = step.failed ? "失败" : pending ? finished ? "未完成" : "运行中" : "已完成";
+  const status = step.failed ? tr("失败", "Failed") : pending ? finished ? tr("未完成", "Incomplete") : tr("运行中", "Running") : tr("已完成", "Completed");
   return <details class="miao-tool-step" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
       <span class={"miao-step-status" + (step.failed ? " is-failed" : "")} aria-label={status}>
@@ -175,8 +186,8 @@ function ToolRow({ step, finished }: { step: ToolStep; finished: boolean }) {
       <Icon name="chevron" size={12} />
     </summary>
     {open && <div class="miao-step-detail">
-      {step.input && <><small>输入</small><pre>{step.input}</pre></>}
-      {step.output && <><small>输出</small><pre>{step.output}</pre></>}
+      {step.input && <><small>{tr("输入", "Input")}</small><pre>{step.input}</pre></>}
+      {step.output && <><small>{tr("输出", "Output")}</small><pre>{step.output}</pre></>}
     </div>}
   </details>;
 }
@@ -266,7 +277,7 @@ export const WorkProcess = memo(function WorkProcess({ segments, count, answerFr
   const hideFrom = answerFrom ?? count;
   return <div class="miao-work">
     <button type="button" class="miao-work-toggle" aria-expanded={expanded}
-      aria-label={(expanded ? "收起思考与步骤" : "展开思考与步骤") + (duration ? " · " + duration : "")}
+      aria-label={(expanded ? tr("收起思考与步骤", "Collapse reasoning and steps") : tr("展开思考与步骤", "Expand reasoning and steps")) + (duration ? " · " + duration : "")}
       onClick={() => setExpanded(!expanded)}>
       {children}<Icon name="chevron" size={14} />
     </button>
@@ -280,7 +291,7 @@ export const WorkProcess = memo(function WorkProcess({ segments, count, answerFr
           <MarkdownBlock text={segment.text} actions={actions} source={source} />
         </div>;
         return <div key={index} class="miao-thought">
-          <div class="miao-thought-title">思路</div>
+          <div class="miao-thought-title">{tr("思路", "Reasoning")}</div>
           <PreviewMarkdown text={segment.text} source={source} open={actions.openLink} />
         </div>;
       })}
@@ -294,11 +305,11 @@ function ChangeUndo({ reversible, undo, undoDisabled, multi }: {
 }) {
   if (!reversible.length) return null;
   const pending = reversible.filter(item => !item.reverted);
-  if (!pending.length) return <small>已撤销 {reversible.length} 个文件</small>;
+  if (!pending.length) return <small>{tr(`已撤销 ${reversible.length} 个文件`, reversible.length === 1 ? "Undid changes to 1 file" : `Undid changes to ${reversible.length} files`)}</small>;
   const partial = pending.length < reversible.length;
-  const label = partial ? `已撤销 ${reversible.length - pending.length}/${reversible.length} · 重试`
-    : multi ? `撤销 ${pending.length} 个文件` : "撤销";
-  const reason = undoDisabled ? "正在回复或撤销，稍后再试" : ["撤销对以下笔记的修改", ...pending.map(item => item.path)].join("\n");
+  const label = partial ? tr(`已撤销 ${reversible.length - pending.length}/${reversible.length} · 重试`, `Undone ${reversible.length - pending.length}/${reversible.length} · Retry`)
+    : multi ? tr(`撤销 ${pending.length} 个文件`, pending.length === 1 ? "Undo 1 file" : `Undo ${pending.length} files`) : tr("撤销", "Undo");
+  const reason = undoDisabled ? tr("正在回复或撤销，稍后再试", "Wait for the reply or undo to finish, then try again.") : [tr("撤销对以下笔记的修改", "Undo changes to these notes"), ...pending.map(item => item.path)].join("\n");
   return <button class="miao-text-button miao-change-undo" type="button"
     aria-label={reason}
     disabled={undoDisabled || !undo} onClick={undo}>{label}</button>;
@@ -317,12 +328,12 @@ function ChangeFileButton({ file, label, edit, openFile }: {
       disabled={file.kind === "delete" || (edit?.before === null && !!edit.reverted) || !openFile}
       onClick={() => openFile?.(file.path)}>
       <Icon name="file" size={13} /><span>{label}</span>
-      {(edit?.reverted || file.kind !== "modify") && <small>{edit?.reverted ? "已撤销" : CHANGE_KIND[file.kind]}</small>}
+      {(edit?.reverted || file.kind !== "modify") && <small>{edit?.reverted ? tr("已撤销", "Undone") : CHANGE_KIND[file.kind]()}</small>}
     </button>
     {edit && count > 0 && <button type="button" class="miao-text-button miao-change-jump"
-      aria-label={`${file.path} · 查看第 ${next + 1}/${count} 处修改`}
+      aria-label={tr(`${file.path} · 查看第 ${next + 1}/${count} 处修改`, `${file.path} · View change ${next + 1}/${count}`)}
       onClick={() => { setIndex(next); openFile?.(file.path, edit, next); }}>
-      {index < 0 ? `查看 ${count} 处` : `${index + 1}/${count} 处`}
+      {index < 0 ? tr(`查看 ${count} 处`, count === 1 ? "View change" : `View ${count} changes`) : tr(`${index + 1}/${count} 处`, `${index + 1}/${count}`)}
     </button>}
   </div>;
 }
@@ -347,8 +358,8 @@ const ChangeList = memo(function ChangeList({ changes, reversible, openFile, und
   return <div class="miao-change-list">
     <div class="miao-change-head">
       <button type="button" class="miao-change-toggle" aria-expanded={open}
-        aria-label={open ? "收起文件列表" : "展开文件列表"} onClick={() => setOpen(value => !value)}>
-        <Icon name="chevron" size={12} /><span>{changes.length} 个文件有改动</span>
+        aria-label={open ? tr("收起文件列表", "Collapse file list") : tr("展开文件列表", "Expand file list")} onClick={() => setOpen(value => !value)}>
+        <Icon name="chevron" size={12} /><span>{tr(`${changes.length} 个文件有改动`, `${changes.length} files changed`)}</span>
       </button>
       <ChangeUndo multi reversible={reversible} undo={undo} undoDisabled={undoDisabled} />
     </div>
@@ -392,18 +403,18 @@ export function ReplyBody({ chatRow, chatActions, message, source, actions, stre
   const calls = chatRow && !live ? segments.reduce((n, segment) => n + (segment.type === "tools" ? segment.steps.length : 0), 0) : 0;
   const duration = message.durationMs != null ? elapsedText(message.durationMs) : "";
   const status = live ? <>{progress && <span class="miao-progress-name" aria-label={progress}>{progress}</span>}</> :
-    message.status === "stopped" ? "已停下" : message.status === "error" ? "没能完成" :
-    work ? "思考与步骤" : null;
+    message.status === "stopped" ? tr("已停下", "Stopped") : message.status === "error" ? tr("没能完成", "Couldn’t finish") :
+    work ? tr("思考与步骤", "Reasoning and steps") : null;
   const activity = work ? <WorkProcess showLiveText={chatRow} segments={segments} count={work} answerFrom={count} actions={actions} source={message.sourcePath ?? source}
-      finished={!live} duration={duration && !live ? "用时 " + duration : undefined}>{status}{calls > 0 && <span class="miao-progress-name"> · {calls} 步</span>}</WorkProcess> :
+      finished={!live} duration={duration && !live ? tr("用时 ", "Took ") + duration : undefined}>{status}{calls > 0 && <span class="miao-progress-name"> · {tr(`${calls} 步`, calls === 1 ? "1 step" : `${calls} steps`)}</span>}</WorkProcess> :
       message.role === "assistant" && status && <div class="miao-run-status">{status}</div>;
   const visible = live && chatRow ? segments : trailing ? segments.slice(count, last) : segments.slice(count);
   return <>
     {header ? <div class="miao-message-label" data-status={live ? "running" : message.status}>
-      <strong>{message.role === "user" ? "你" : <><AgentIcon agent={message.agent ?? "pi"} size={16} />{AGENT_LABELS[message.agent ?? "pi"]}</>}</strong>
+      <strong>{message.role === "user" ? tr("你", "You") : <><AgentIcon agent={message.agent ?? "pi"} size={16} />{AGENT_LABELS[message.agent ?? "pi"]}</>}</strong>
       <MessageTime at={message.at} />
-      {message.background && <span class="miao-follow-badge">主动跟进</span>}
-      {message.editedAt != null && <time class="miao-comment-edited" aria-label={new Date(message.editedAt).toLocaleString()}>已编辑</time>}
+      {message.background && <span class="miao-follow-badge">{tr("主动跟进", "Follow-up")}</span>}
+      {message.editedAt != null && <time class="miao-comment-edited" aria-label={new Date(message.editedAt).toLocaleString(tr("zh-CN", "en-US"))}>{tr("已编辑", "Edited")}</time>}
       {activity}
       <span class="miao-message-actions">{!chatActions && <CopyMessage text={answer} actions={actions} />}{tools}</span>
     </div> : activity}
@@ -415,10 +426,10 @@ export function ReplyBody({ chatRow, chatActions, message, source, actions, stre
     {message.notice && message.error && <div class="miao-notice" role="status">{message.notice}</div>}
     {chatActions && <div class="miao-answer-tools">
       {answer && <><CopyMessage text={answer} actions={actions} />
-        <button type="button" class="miao-icon-button" aria-label="引用回答" onClick={() => chatActions.quote(answer)}><Icon name="quote" size={14} /></button></>}
+        <button type="button" class="miao-icon-button" aria-label={tr("引用回答", "Quote reply")} onClick={() => chatActions.quote(answer)}><Icon name="quote" size={14} /></button></>}
       {(message.status === "error" || message.status === "stopped") && <>
-        {chatActions.resend && <button type="button" class="miao-text-button" aria-label="重试" onClick={chatActions.resend}>重试</button>}
-        <button type="button" class="miao-text-button" aria-label="编辑后重发" onClick={chatActions.retry}>编辑后重发</button>
+        {chatActions.resend && <button type="button" class="miao-text-button" aria-label={tr("重试", "Retry")} onClick={chatActions.resend}>{tr("重试", "Retry")}</button>}
+        <button type="button" class="miao-text-button" aria-label={tr("编辑后重发", "Edit and resend")} onClick={chatActions.retry}>{tr("编辑后重发", "Edit and resend")}</button>
       </>}
     </div>}
     {!!message.changes?.length && <ChangeList changes={message.changes} reversible={reversible}

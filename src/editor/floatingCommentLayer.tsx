@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { render } from "preact";
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
@@ -594,7 +595,7 @@ class FloatingCommentLayer {
     });
     if (toolbar) {
       const { anchor, key } = toolbar;
-      nodes.push(<SelectionToolbar key="toolbar" placement={toolbar} selectLabel={comments.rebindArmed ? "绑定到此处" : "评论"} onQuote={() => {
+      nodes.push(<SelectionToolbar key="toolbar" placement={toolbar} rebind={!!comments.rebindArmed} onQuote={() => {
         if (anchor.target === "title") this.dismissedTitle = key;
         else this.dismissedSelection = key;
         this.bridge.ui().quoteChat(anchor.quote);
@@ -610,12 +611,12 @@ class FloatingCommentLayer {
       const picking = this.overlap;
       const left = Math.max(8, Math.min(picking.left, (this.el.clientWidth || 240) - 228));
       const top = Math.max(8, Math.min(picking.top, (this.el.clientHeight || 240) - 160));
-      nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top, left }} role="menu" aria-label="此处有多条评论"
+      nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top, left }} role="menu" aria-label={tr("此处有多条评论", "Multiple comments here")}
         onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); this.overlap = undefined; this.schedule(); } }}>
-        <strong>此处有多条评论</strong>
+        <strong>{tr("此处有多条评论", "Multiple comments here")}</strong>
         {picking.ids.map(id => {
           const item = comments.threads.find(thread => thread.id === id);
-          const label = item ? commentLabel(item) : "评论";
+          const label = item ? commentLabel(item) : tr("评论", "Comment");
           return <button type="button" key={id} title={label} onClick={() => { this.overlap = undefined; this.select(id); }}>{label}</button>;
         })}
       </div>);

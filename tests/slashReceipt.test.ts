@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+import { setLanguage } from "../src/i18n";
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { AppliedEditBoard } from "../src/core/appliedEdits";
@@ -307,4 +308,20 @@ it("survives synthetic mouse/caret events after touch and cycles exact comment h
     expect(q.bar()?.textContent).toContain("2/2 处");
     expect(Array.from(q.view.contentDOM.querySelectorAll(".miao-applied-mark"), el => el.textContent)).toEqual(["irs", "ast"]);
   } finally { q.destroy(); }
+});
+
+it("renders English edit controls and preserves the undo action", () => {
+  const q = setup();
+  try {
+    setLanguage("en");
+    vi.advanceTimersByTime(1600);
+    q.enter();
+    vi.advanceTimersByTime(250);
+    const bar = q.bar()!;
+    expect(bar.getAttribute("aria-label")).toBe("Pi’s edits");
+    const buttons = Array.from(bar.querySelectorAll("button"));
+    expect(buttons.map(button => button.textContent)).toEqual(["1/2", "Show steps", "Undo this turn", "Keep editing"]);
+    buttons[2]!.click();
+    expect(q.actions.undo).toHaveBeenCalledOnce();
+  } finally { setLanguage("zh"); q.destroy(); }
 });

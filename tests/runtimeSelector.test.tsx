@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
-import { RuntimeSelection, type RuntimeCatalogSnapshot } from "../src/runtime/runtimeSelection";
+import { MissingCliError, RuntimeSelection, type RuntimeCatalogSnapshot } from "../src/runtime/runtimeSelection";
 import { RuntimeSelector } from "../src/ui/runtimeSelector";
 
 const bigCatalog: RuntimeCatalogSnapshot = {
@@ -285,7 +285,7 @@ it.each([1, 10])("shows the provider once above a shared catalog of %i models, i
 
 it("highlights the first real match while searching and distinguishes missing CLIs from fetch failures", async () => {
   const missing = new RuntimeSelection({
-    pi: async () => { throw new Error("未找到 pi CLI，请确认已安装或手动指定绝对路径。"); }
+    pi: async () => { throw new MissingCliError("Pi is not installed."); }
   }, { agent: "pi", model: "", thinking: "" }, vi.fn());
   await missing.load();
   expect(missing.catalogStatus()).toBe("missing");

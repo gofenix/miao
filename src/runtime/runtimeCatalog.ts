@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { isAgyModel } from "./agyModel";
 import os from "node:os";
 import { OwnedProcess } from "./ownedProcess";
@@ -181,7 +182,7 @@ export class CliRuntimeCatalog {
         settled = true;
         clearTimeout(timer);
         this.probes.delete(binary);
-        if (value === undefined) { owned.stop(); reject(new Error("无法获取模型列表。")); }
+        if (value === undefined) { owned.stop(); reject(new Error(tr("无法获取模型列表。", "Could not load the model list."))); }
         else resolve(value);
       };
       const timer = setTimeout(() => finish(), 10_000);

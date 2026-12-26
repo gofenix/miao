@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+import { setLanguage } from "../src/i18n";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   destroyInlineProgress,
@@ -276,4 +277,14 @@ it("preserves the live text node under a selection as the next tokens arrive", (
     expect(range.toString()).toBe("海风");
     expect(node.textContent).toBe("海风吹过");
   } finally { document.getSelection()?.removeAllRanges(); destroyInlineProgress(host); host.remove(); }
+});
+
+it("localizes edit results at runtime without changing the record", () => {
+  const state = { phase: "done", liveText: "", editRecord: { status: "applied", reverted: true } } as const;
+  try {
+    setLanguage("en");
+    expect(statusLabel(state)).toBe("Undone");
+    expect(statusLabel({ ...state, hasDraft: true })).toBe("Your changes were preserved");
+  } finally { setLanguage("zh"); }
+  expect(statusLabel(state)).toBe("已撤销");
 });

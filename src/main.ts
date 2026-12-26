@@ -1,3 +1,4 @@
+import { tr, setLanguage } from "./i18n";
 import { inlineSelection } from "./editor/inlineSelection";
 import { Companion, type Finding, type Signal } from "./core/companion";
 import { followUp, noteSnapshot } from "./runtime/followUp";
@@ -8,7 +9,7 @@ import { localAccess } from "./runtime/localAccess";
 import type { PermissionAsk } from "./runtime/acpAdapter";
 import { realpath } from "node:fs/promises";
 import {
-  addIcon, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, Vault, normalizePath, requireApiVersion, setIcon, type Editor, type TAbstractFile
+  addIcon, getLanguage, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, Vault, normalizePath, requireApiVersion, setIcon, type Editor, type TAbstractFile
 } from "obsidian";
 import { commentEditorExtension, nestedEditor, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
@@ -56,7 +57,7 @@ import { RuntimeDiscovery, type FoundRuntime } from "./runtime/runtimeDiscovery"
 import type { TurnRequest } from "./runtime/runTurn";
 import type { RuntimeConnection, RuntimeObserver } from "./runtime/types";
 import {
-  enabledAgents, firstEnabled, MiaoSettingsTab, normalizeSettings, rememberHarnessChoice, resolveEntryAgent,
+  classifyDetect, enabledAgents, firstEnabled, MiaoSettingsTab, normalizeSettings, rememberHarnessChoice, resolveEntryAgent,
   seedPreferencesFromHistory, syncSettingMirrors
 } from "./settings";
 import type { AgentAvailability } from "./ui/settingsAgents";
@@ -81,15 +82,15 @@ class PermissionModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     contentEl.addClass("miao-permission-modal");
-    contentEl.createEl("h2", { text: this.ask.agent + " 想做一件事" });
+    contentEl.createEl("h2", { text: tr(this.ask.agent + " 想做一件事", this.ask.agent + " requests permission") });
     contentEl.createEl("p", { text: this.ask.title, cls: "miao-permission-title" });
     contentEl.createEl("p", { text: this.ask.summary, cls: "miao-permission-summary" });
     const details = contentEl.createEl("details", { cls: "miao-permission-raw" });
-    details.createEl("summary", { text: "查看原始参数" });
+    details.createEl("summary", { text: tr("查看原始参数", "View raw parameters") });
     details.createEl("pre", { text: this.ask.raw });
     const actions = contentEl.createDiv({ cls: "miao-permission-actions" });
-    const deny = actions.createEl("button", { text: "拒绝" });
-    const allow = actions.createEl("button", { text: "允许这一次", cls: "mod-cta" });
+    const deny = actions.createEl("button", { text: tr("拒绝", "Deny") });
+    const allow = actions.createEl("button", { text: tr("允许这一次", "Allow once"), cls: "mod-cta" });
     deny.addEventListener("click", () => this.closeWith(false));
     allow.addEventListener("click", () => this.closeWith(true));
   }
@@ -208,7 +209,7 @@ export default class MiaoPlugin extends Plugin {
     attach: file => this.storage.attach(file),
     duplicate: async file => {
       const ext = /^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i.exec(file.path)?.[1];
-      if (!ext) throw new Error("找不到原图，请重新添加。");
+      if (!ext) throw new Error(tr("找不到原图，请重新添加。", "Original image not found. Add it again."));
       const path = "attachments/" + crypto.randomUUID() + "." + ext;
       await this.adapter.copy(this.storage.path(file.path), this.storage.path(path));
       return { path, name: file.name };
@@ -238,11 +239,15 @@ export default class MiaoPlugin extends Plugin {
     report: this.report
   };
   override async onload(): Promise<void> {
+    setLanguage(getLanguage());
     const adapter = this.app.vault.adapter;
-    if (!(adapter instanceof FileSystemAdapter)) throw new Error("Miao 仅支持桌面端笔记库。");
+    if (!(adapter instanceof FileSystemAdapter)) throw new Error(tr("Miao 仅支持桌面端笔记库。", "Miao only supports desktop vaults."));
     const plugins = normalizePath(this.app.vault.configDir + "/plugins");
     if (this.manifest.id === "miao" && await adapter.exists(plugins + "/miao-obsidian/manifest.json")) {
-      const message = `检测到旧版 Miao。请先停用旧版，然后：1. 备份并改名 ${plugins}/miao-obsidian 为 miao；2. 只覆盖 manifest.json、main.js、styles.css；3. 重新启用 Miao。`;
+      const message = tr(
+        `检测到旧版 Miao。请先停用旧版，然后：1. 备份并改名 ${plugins}/miao-obsidian 为 miao；2. 只覆盖 manifest.json、main.js、styles.css；3. 重新启用 Miao。`,
+        `An older version of Miao was found. Disable it first. Back up ${plugins}/miao-obsidian and rename the folder to miao. Replace only manifest.json, main.js and styles.css, then enable Miao again.`
+      );
       new Notice(message, 12000);
       throw new Error(message);
     }
@@ -306,7 +311,7 @@ export default class MiaoPlugin extends Plugin {
         ? this.app.loadLocalStorage(localKey)
         : JSON.parse(localStorage.getItem(fallbackKey) || "null");
       if (saved && (!Array.isArray(saved.watches) || !Array.isArray(saved.findings))) saved = undefined;
-    } catch { this.report("无法读取本机的跟进记录。"); }
+    } catch { this.report(tr("无法读取本机的跟进记录。", "Could not load follow-ups on this device.")); }
     this.companion = new Companion({
       save: data => requireApiVersion("1.8.7") && typeof this.app.saveLocalStorage === "function"
         ? this.app.saveLocalStorage(localKey, data)
@@ -324,9 +329,9 @@ export default class MiaoPlugin extends Plugin {
         signal.throwIfAborted();
         const agent = watch.runtime.agent;
         const runtime = this.runtimes[agent];
-        if (!runtime || !this.preferences.enabled[agent]) throw new Error("请先在设置中启用所选 Agent。");
+        if (!runtime || !this.preferences.enabled[agent]) throw new Error(tr("请先在设置中启用所选 Agent。", "Enable the selected agent in settings first."));
         const found = await runtime.find();
-        if (this.disposed || !this.preferences.enabled[agent] || watch.expires <= Date.now()) throw new Error("已停用或到期。");
+        if (this.disposed || !this.preferences.enabled[agent] || watch.expires <= Date.now()) throw new Error(tr("已停用或到期。", "Disabled or expired."));
         return followUp(this.adapter.getBasePath(), watch, found, signal, notes);
       },
       isVisible: signal => this.isSignalVisible(signal),
@@ -374,7 +379,9 @@ export default class MiaoPlugin extends Plugin {
       const attention = reply.status === "error";
       if (this.inView(`.miao-comment-message[data-miao-message="${CSS.escape(reply.id)}"]`)) return;
       this.companion.add({ kind: "comment", path, target: id, message: reply.id, attention,
-        title: (reply.agent ? AGENT_DISPLAY[reply.agent] : "Agent") + (conflict ? " · 正文保留了你的修改" : attention ? " · 评论需处理" : " · 评论有回复") });
+        title: (reply.agent ? AGENT_DISPLAY[reply.agent] : "Agent") + " · " +
+          (conflict ? tr("正文保留了你的修改", "Your edits were preserved")
+            : attention ? tr("评论需处理", "Comment needs attention") : tr("评论有回复", "New reply to comment")) });
     }, (path, thread, reply) => {
       const edit = reply.editRecord;
       if (this.disposed || !edit) return;
@@ -429,7 +436,7 @@ export default class MiaoPlugin extends Plugin {
     this.chat.onFinished = (session, reply) => {
       if (this.disposed || this.inView(`.miao-chat [data-miao-message="${CSS.escape(reply.id)}"]`)) return;
       this.companion.add({ kind: "chat", target: session.id, message: reply.id,
-        title: session.title || "对话", attention: reply.status === "error" });
+        title: session.title || tr("对话", "Chat"), attention: reply.status === "error" });
     };
     this.inline.onFinished = session => {
       if (this.disposed || !["done","conflict","error"].includes(session.phase)) return;
@@ -437,7 +444,10 @@ export default class MiaoPlugin extends Plugin {
       const attention = session.phase === "error";
       if (this.isSlashVisible(session.id, session.notePath)) return;
       this.companion.add({ kind: "slash", target: session.id, path: session.notePath, attention,
-        title: "AI 写作 · " + (conflict ? "正文保留了你的修改" : attention ? "需处理" : session.editRecord?.status === "applied" ? "已写入" : "已回复") });
+        title: tr("AI 写作", "AI writing") + " · " +
+          (conflict ? tr("正文保留了你的修改", "Your edits were preserved")
+            : attention ? tr("需处理", "Needs attention")
+            : session.editRecord?.status === "applied" ? tr("已写入", "Changes applied") : tr("已回复", "Replied")) });
     };
     this.chat.onDeleted = id => {
       this.companion.forget("chat", id);
@@ -502,18 +512,18 @@ export default class MiaoPlugin extends Plugin {
     this.registerCoreCommands();
     this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor, view) => {
       if (!(view instanceof MarkdownView) || view.getMode() !== "source" || !view.file) return;
-      menu.addItem(item => item.setTitle("AI 写作").setIcon("sparkles").onClick(() => this.openInlineAi(editor, view)));
-      menu.addItem(item => item.setTitle("评论选区").setIcon("message-square").onClick(() => this.commentOnSelection(editor, view)));
+      menu.addItem(item => item.setTitle(tr("AI 写作", "AI writing")).setIcon("sparkles").onClick(() => this.openInlineAi(editor, view)));
+      menu.addItem(item => item.setTitle(tr("评论选区", "Comment on selection")).setIcon("message-square").onClick(() => this.commentOnSelection(editor, view)));
     }));
     this.addCommand({
       id: "review-latest-change",
-      name: "查看最近修改",
+      name: tr("查看最近修改", "Review latest change"),
       icon: "file-diff",
       checkCallback: checking => this.latestReceipt(checking)
     });
     this.addCommand({
       id: "ai-write",
-      name: "AI 写作",
+      name: tr("AI 写作", "AI writing"),
       icon: "sparkles",
       editorCheckCallback: (checking, editor, ctx) => {
         const view = ctx instanceof MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -527,9 +537,9 @@ export default class MiaoPlugin extends Plugin {
     const workspace = this.app.workspace, vault = this.app.vault;
     this.registerEvent(workspace.on("file-menu", (menu, file, source) => {
       if (source !== "more-options" || !(file instanceof TFile) || file.extension !== "md") return;
-      if (this.latestReceipt(true, file.path)) menu.addItem(item => item.setTitle("查看最近修改").setIcon("file-diff")
+      if (this.latestReceipt(true, file.path)) menu.addItem(item => item.setTitle(tr("查看最近修改", "Review latest change")).setIcon("file-diff")
         .onClick(() => { this.latestReceipt(false, file.path); }));
-      menu.addItem(item => item.setTitle("在段落前显示作者").setChecked(this.preferences.showAuthors)
+      menu.addItem(item => item.setTitle(tr("在段落前显示作者", "Show authors before paragraphs")).setChecked(this.preferences.showAuthors)
         .onClick(() => this.setShowAuthors(!this.preferences.showAuthors)));
     }));
     this.registerEvent(workspace.on("file-open", file => {
@@ -647,21 +657,21 @@ export default class MiaoPlugin extends Plugin {
     for (const key of this.commentDrafts.keys()) this.dropCommentDraft(key);
   }
   private registerCoreCommands(): void {
-    this.addCommand({ id: "toggle-vault-chat", name: "显示或隐藏对话", callback: () => this.toggleChat() });
+    this.addCommand({ id: "toggle-vault-chat", name: tr("显示或隐藏对话", "Toggle chat"), callback: () => this.toggleChat() });
     this.addCommand({
-      id: "toggle-chat-dock", name: "切换悬浮窗与右侧停靠栏",
+      id: "toggle-chat-dock", name: tr("切换悬浮窗与右侧停靠栏", "Switch between floating chat and the right sidebar"),
       callback: () => { void this.setShape(this.shape === "docked" ? this.lastFloating : "docked").catch(this.report); }
     });
     this.addCommand({
-      id: "new-vault-chat", name: "新建对话",
+      id: "new-vault-chat", name: tr("新建对话", "New chat"),
       callback: () => {
         this.chat.newChat();
         void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);
       }
     });
-    this.addCommand({ id: "show-note-comments", name: "查看当前笔记评论", callback: () => this.showComments() });
+    this.addCommand({ id: "show-note-comments", name: tr("查看当前笔记评论", "Show comments on the current note"), callback: () => this.showComments() });
     this.addCommand({
-      id: "comment-on-selection", name: "评论选区",
+      id: "comment-on-selection", name: tr("评论选区", "Comment on selection"),
       editorCallback: (editor, view) => this.commentOnSelection(editor, view instanceof MarkdownView ? view : undefined)
     });
   }
@@ -683,8 +693,8 @@ export default class MiaoPlugin extends Plugin {
         this.hadSettingsFile = true;
         this.savePreferences();
         return;
-      } catch {
-        this.availability[agent] = this.preferences[`${agent}Path`] ? { status: "unavailable", detail: "启动异常" } : { status: "missing" };
+      } catch (failure) {
+        this.availability[agent] = classifyDetect(this.preferences[`${agent}Path`], failure);
       }
     }
   }
@@ -734,7 +744,7 @@ export default class MiaoPlugin extends Plugin {
       if (changed || !this.preferences.enabled[agent]) {
         for (const w of this.companion.data.watches) {
           if (!w.paused && w.runtime.agent === agent && (w.running || w.used < w.limit)) {
-            w.reason = "Agent 已停用或路径发生变化。请核对后再继续。";
+            w.reason = tr("Agent 已停用或路径发生变化。请核对后再继续。", "The agent was disabled or its path changed. Check its settings before continuing.");
             this.companion.pause(w);
           }
         }
@@ -858,7 +868,7 @@ export default class MiaoPlugin extends Plugin {
     const file = path ? this.app.vault.getAbstractFileByPath(path) : undefined;
     const readLatest = path && file instanceof TFile ? async () => {
       if (this.disposed || request.signal.aborted || this.app.vault.getAbstractFileByPath(path) !== file)
-        throw new Error("笔记已移动或任务已结束。");
+        throw new Error("The note has moved or the task has ended.");
       return this.readNote(path);
     } : undefined;
     const agent = (request.runtime ?? this.chatRuntime.value).agent;
@@ -866,10 +876,10 @@ export default class MiaoPlugin extends Plugin {
       const valid = () => !this.disposed && !request.signal.aborted &&
         this.app.vault.getAbstractFileByPath(path) === file;
       if (action.follow) {
-        if (!valid()) throw new Error("笔记已移动或任务已结束。");
+        if (!valid()) throw new Error("The note has moved or the task has ended.");
         const origin = request.commentThreadId ? { kind: "comment" as const, target: request.commentThreadId }
           : request.chatId ? { kind: "chat" as const, target: request.chatId } : undefined;
-        if (!origin) throw new Error("请在对话或评论里安排跟进。");
+        if (!origin) throw new Error("Schedule follow-ups from a chat or comment.");
         return this.companion.follow(origin, path, request.runtime ?? this.chatRuntime.value, action, followSource?.());
       }
       const result = await this.comments.leaveAgentComment(path, agent, action, request.commentThreadId, valid);
@@ -896,15 +906,15 @@ export default class MiaoPlugin extends Plugin {
     }
   }
   private async executeRuntime(cwd: string, request: TurnRequest, observer: RuntimeObserver): Promise<void> {
-    if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
+    if (this.disposed || request.signal.aborted) throw new DOMException(tr("已停止", "Stopped"), "AbortError");
     const selection = request.runtime ?? this.chatRuntime.value;
     if (this.preferences.enabled[selection.agent] === false) {
-      throw new Error(AGENT_DISPLAY[selection.agent] + " 已在设置中停用，请在设置中启用或切换其他 Agent。");
+      throw new Error(AGENT_DISPLAY[selection.agent] + tr(" 已在设置中停用，请在设置中启用或切换其他 Agent。", " is disabled. Enable it in settings or switch to another agent."));
     }
     const runtime = this.runtimes[selection.agent];
-    if (!runtime) throw new Error("所选 Agent 暂不可用，请检查插件设置。");
+    if (!runtime) throw new Error(tr("所选 Agent 暂不可用，请检查插件设置。", "The selected agent is unavailable. Check the plugin settings."));
     const found = await runtime.find();
-    if (this.disposed || request.signal.aborted) throw new DOMException("已停止", "AbortError");
+    if (this.disposed || request.signal.aborted) throw new DOMException(tr("已停止", "Stopped"), "AbortError");
     const images = request.images.map(image => image.startsWith("attachments/") ? this.attachmentPath(image) : image);
     await this.acp.run(runtime.adapter, {
       ...request, ...found, partner: AGENT_DISPLAY[selection.agent], fullAccess: this.fullAccess === true, cwd, images, model: selection.model, thinking: selection.thinking,
@@ -915,7 +925,7 @@ export default class MiaoPlugin extends Plugin {
     }, observer);
   }
   private attachmentPath(relative: string): string {
-    if (!/^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i.test(relative)) throw new Error("图片附件路径无效。");
+    if (!/^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i.test(relative)) throw new Error(tr("图片附件路径无效。", "Invalid image attachment path."));
     return this.adapter.getFullPath(this.storage.path(relative));
   }
   private track(file: TAbstractFile, kind: FileChange["kind"], oldPath?: string): void {
@@ -966,9 +976,9 @@ export default class MiaoPlugin extends Plugin {
       this.announcedUndo.add(undo);
       const path = this.comments.path;
       const fragment = document.createDocumentFragment();
-      fragment.append("已将评论移入历史记录  ");
+      fragment.append(tr("已将评论移入历史记录  ", "Comment moved to history  "));
       const button = document.createElement("button");
-      button.textContent = "撤销";
+      button.textContent = tr("撤销", "Undo");
       fragment.append(button);
       const toast = this.undoNotice = new Notice(fragment, 6500);
       button.onclick = () => {
@@ -1004,7 +1014,10 @@ export default class MiaoPlugin extends Plugin {
       const activeCount = view.file?.path === this.comments.path ? count : 0;
       const hasRail = activeCount || (view.file?.path === this.comments.path && (this.comments.draft || this.comments.parkedDrafts.length));
       const expanded = !!hasRail && this.comments.railExpanded(this.isWide(view));
-      const label = hasRail ? `${expanded ? "收起" : "展开"}评论栏（${activeCount} 条进行中）` : "查看历史评论";
+      const label = hasRail ? tr(
+        `${expanded ? "收起" : "展开"}评论栏（${activeCount} 条进行中）`,
+        `${expanded ? "Collapse" : "Expand"} comments (${activeCount} active)`
+      ) : tr("查看历史评论", "View comment history");
       if (action.getAttribute("aria-label") !== label) action.setAttribute("aria-label", label);
       if (hasRail) action.setAttribute("aria-expanded", String(expanded));
       else action.removeAttribute("aria-expanded");
@@ -1141,7 +1154,7 @@ export default class MiaoPlugin extends Plugin {
             el?.scrollIntoView({ block: "nearest" });
           };
         })(),
-        viewLabel: processLength(session?.segments ?? []) > 0 ? "查看过程" : "查看说明",
+        viewLabel: processLength(session?.segments ?? []) > 0 ? tr("查看过程", "View steps") : tr("查看说明", "View explanation"),
         undo: canUndoEdit(edit) ? async () => {
           try {
             await this.inline.undo(sessionId, edit);
@@ -1199,8 +1212,8 @@ export default class MiaoPlugin extends Plugin {
           // Never make a paragraph action undo an entire multi-file turn.
           undo: reply.fileUndo?.length === 1 && edit.before !== null ? async () => {
             try {
-              if (this.chat.active || this.chat.undoing) throw new Error("请在当前操作结束后撤销。");
-              if (this.applied.get(id)?.notePath !== edit.path) throw new Error("笔记已移动，无法在原位置撤销。");
+              if (this.chat.active || this.chat.undoing) throw new Error(tr("请在当前操作结束后撤销。", "Wait for the current operation to finish before undoing."));
+              if (this.applied.get(id)?.notePath !== edit.path) throw new Error(tr("笔记已移动，无法在原位置撤销。", "The note has moved. Cannot undo the change at its original location."));
               await this.chat.undoFiles(reply.id, chatId);
             } catch (error) { this.report(error); }
           } : undefined
@@ -1224,7 +1237,7 @@ export default class MiaoPlugin extends Plugin {
     const available = () => {
       const path = this.applied.get(appliedId)?.notePath;
       if (path && this.comments.path === path && this.comments.threads.some(t => t.id === id && !t.deleted)) return true;
-      this.report(new Error("请先打开这条评论所在的笔记。"));
+      this.report(new Error(tr("请先打开这条评论所在的笔记。", "Open the note containing this comment first.")));
       return false;
     };
     const locate = (review: boolean) => {
@@ -1290,7 +1303,7 @@ export default class MiaoPlugin extends Plugin {
   }
   private markdownFile(path: string): TFile {
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile) || file.extension.toLowerCase() !== "md") throw new Error("找不到该笔记，它可能已被移动或删除。");
+    if (!(file instanceof TFile) || file.extension.toLowerCase() !== "md") throw new Error(tr("找不到该笔记，它可能已被移动或删除。", "Note not found. It may have been moved or deleted."));
     return file;
   }
   private async renameTitle(path: string, before: string, after: string): Promise<string> {
@@ -1322,7 +1335,7 @@ export default class MiaoPlugin extends Plugin {
     const editor = this.findEditor(path);
     if (editor) return editor.getValue();
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) throw new Error("找不到该笔记，它可能已被移动或删除。");
+    if (!(file instanceof TFile)) throw new Error(tr("找不到该笔记，它可能已被移动或删除。", "Note not found. It may have been moved or deleted."));
     return this.app.vault.read(file);
   }
   /**
@@ -1360,9 +1373,9 @@ export default class MiaoPlugin extends Plugin {
   private async updateNote(path: string, transform: (text: string) => string): Promise<void> {
     await updateMarkdownNote(() => this.findEditor(path), fn => {
       const file = this.app.vault.getAbstractFileByPath(path);
-      if (!(file instanceof TFile)) throw new Error("找不到该笔记，它可能已被移动或删除。");
+      if (!(file instanceof TFile)) throw new Error(tr("找不到该笔记，它可能已被移动或删除。", "Note not found. It may have been moved or deleted."));
       return this.app.vault.process(file, current => {
-        if (file.path !== path) throw new Error("笔记已移动，请重试。");
+        if (file.path !== path) throw new Error(tr("笔记已移动，请重试。", "The note has moved. Try again."));
         return fn(current);
       });
     }, transform);
@@ -1375,7 +1388,7 @@ export default class MiaoPlugin extends Plugin {
       const root = await canonicalRoot;
       const joined = path.resolve(root, relative);
       if (!path.relative(root, joined) || path.relative(root, joined).startsWith(".." + path.sep) || relative.split("/").some(part => part.startsWith(".")) ||
-        (await realpath(joined)) !== joined) throw new Error("无法撤销此文件的修改（不支持符号链接或隐藏文件）。");
+        (await realpath(joined)) !== joined) throw new Error(tr("无法撤销此文件的修改（不支持符号链接或隐藏文件）。", "Cannot undo changes to this file. Symbolic links and hidden files are unsupported."));
     };
     const disk = async (name: string) => {
       if (!await this.adapter.exists(name)) return null;
@@ -1385,7 +1398,7 @@ export default class MiaoPlugin extends Plugin {
     const checkEditors = (name: string, text: string | null) => {
       for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
         if (view instanceof MarkdownView && view.file?.path === name && view.getMode() === "source" && view.editor.getValue() !== text)
-          throw new Error("编辑器内容与磁盘文件尚未同步，请先保存后再试。");
+          throw new Error(tr("编辑器内容与磁盘文件尚未同步，请先保存后再试。", "The editor and file on disk are out of sync. Save the note and try again."));
       }
     };
     return {
@@ -1403,7 +1416,7 @@ export default class MiaoPlugin extends Plugin {
             return text;
           });
           if (written && !await this.confirmNotePersisted(name, written.text, written.view))
-            throw new Error("编辑器已更新，但未能确认保存。请检查笔记内容。");
+            throw new Error(tr("编辑器已更新，但未能确认保存。请检查笔记内容。", "The editor was updated, but the save could not be confirmed. Check the note."));
         });
       },
       resolveTarget: value => {
@@ -1450,22 +1463,22 @@ export default class MiaoPlugin extends Plugin {
       readForUndo: async name => {
         const text = await disk(name);
         const file = this.app.vault.getAbstractFileByPath(name);
-        if (text !== null && (!(file instanceof TFile) || file.path !== name)) throw new Error("笔记仍在索引中，请稍后重试。");
+        if (text !== null && (!(file instanceof TFile) || file.path !== name)) throw new Error(tr("笔记仍在索引中，请稍后重试。", "The note is still being indexed. Try again later."));
         checkEditors(name, text);
         return text;
       },
       removeCreated: async (name, expected) => {
         const file = this.app.vault.getAbstractFileByPath(name);
         if (!(file instanceof TFile)) {
-          if (await this.adapter.exists(name)) throw new Error("笔记仍在索引中，请稍后重试。");
+          if (await this.adapter.exists(name)) throw new Error(tr("笔记仍在索引中，请稍后重试。", "The note is still being indexed. Try again later."));
           return;
         }
         await safe(name);
         if (await this.app.vault.read(file) !== expected || file.path !== name) {
-          throw new Error("该新建笔记此后已被修改，未移入回收站。");
+          throw new Error(tr("该新建笔记此后已被修改，未移入回收站。", "The new note has been edited since it was created, so it was kept."));
         }
         checkEditors(name, expected);
-        if (!await this.app.fileManager.trashFile(file)) throw new Error("未能将笔记移入回收站，请手动删除。");
+        if (!await this.app.fileManager.trashFile(file)) throw new Error(tr("未能将笔记移入回收站，请手动删除。", "Could not move the note to the trash. Delete it manually."));
       }
     };
   }
@@ -1489,7 +1502,7 @@ export default class MiaoPlugin extends Plugin {
     const { workspace, vault } = this.app;
     const file = vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile) || file.path !== path || (edit && edit.path !== path))
-      throw new Error("找不到原文件，它可能已被移动或删除。");
+      throw new Error(tr("找不到原文件，它可能已被移动或删除。", "Original file not found. It may have been moved or deleted."));
     const recent = workspace.getMostRecentLeaf();
     const matches = (leaf: typeof recent) => leaf?.view instanceof MarkdownView && leaf.view.file === file;
     const existing = matches(recent) ? recent : workspace.getLeavesOfType("markdown").find(matches);
@@ -1504,7 +1517,7 @@ export default class MiaoPlugin extends Plugin {
     if (this.disposed || jump !== this.fileJump || leaf.view !== view || view.file !== file || file.path !== path ||
         source !== (view.getMode() === "source")) return;
     const target = !edit.reverted && locateEdit(edit.before, edit.after, text, index);
-    if (!target) throw new Error("正文已变化，无法准确定位这次修改。");
+    if (!target) throw new Error(tr("正文已变化，无法准确定位这次修改。", "The note has changed. Cannot locate this edit reliably."));
     const prefix = text.replace(/\r\n/g, "\n").slice(0, target.from);
     const line = prefix.split("\n").length - 1;
     if (source) {
@@ -1664,7 +1677,7 @@ export default class MiaoPlugin extends Plugin {
   private async jumpToFinding(item: Finding) {
     if (item.kind === "chat") {
       await this.chat.select(item.target);
-      if (this.chat.session?.id !== item.target) throw new Error("找不到原对话。");
+      if (this.chat.session?.id !== item.target) throw new Error(tr("找不到原对话。", "Original chat not found."));
       await this.setShape(this.shape === "docked" ? "docked" : "expanded");
       if (item.message) {
         requestAnimationFrame(() => document.querySelector(`.miao-chat [data-miao-message="${CSS.escape(item.message!)}"]`)?.scrollIntoView({ block: "center" }));
@@ -1750,7 +1763,7 @@ export default class MiaoPlugin extends Plugin {
       this.shape = "docked"; this.refresh();
       this.dockRequest ??= (async () => {
         const leaf = workspace.getLeavesOfType(CHAT_VIEW)[0] ?? workspace.getRightLeaf(false);
-        if (!leaf) throw new Error("无法打开右侧停靠栏。");
+        if (!leaf) throw new Error(tr("无法打开右侧停靠栏。", "Could not open the right sidebar."));
         if (leaf.getViewState().type !== CHAT_VIEW) await leaf.setViewState({ type: CHAT_VIEW, active: true });
         if (this.disposed || this.shape !== "docked") leaf.detach();
         else await workspace.revealLeaf(leaf);
@@ -1778,7 +1791,7 @@ export default class MiaoPlugin extends Plugin {
     const workspace = this.app.workspace;
     this.sidebarRequest = (async () => {
       const leaf = workspace.getLeavesOfType(COMMENT_VIEW)[0] ?? workspace.getRightLeaf(false);
-      if (!leaf) throw new Error("无法打开历史评论侧栏。");
+      if (!leaf) throw new Error(tr("无法打开历史评论侧栏。", "Could not open the comment history sidebar."));
       if (leaf.getViewState().type !== COMMENT_VIEW) await leaf.setViewState({ type: COMMENT_VIEW, active: true });
       if (this.disposed) leaf.detach(); else await workspace.revealLeaf(leaf);
     })().catch(this.report).finally(() => { this.sidebarRequest = undefined; });
@@ -1813,7 +1826,7 @@ export default class MiaoPlugin extends Plugin {
   };
   private commentOnSelection(editor: Editor, view?: MarkdownView): void {
     const anchor = makeAnchor(editor.getValue(), { from: editor.posToOffset(editor.getCursor("from")), to: editor.posToOffset(editor.getCursor("to")) });
-    if (!anchor) { new Notice("请先选中一段笔记正文。"); return; }
+    if (!anchor) { new Notice(tr("请先选中一段笔记正文。", "Select some text in the note first.")); return; }
     if (view) {
       this.lastCommentView = view;
       if (view.file?.path !== this.comments.path) this.syncFile(view.file);
@@ -1828,11 +1841,11 @@ export default class MiaoPlugin extends Plugin {
   private async openCommentLink(notePath?: string, id?: string): Promise<void> {
     if (!notePath || !id) return;
     const file = this.app.vault.getAbstractFileByPath(notePath);
-    if (!(file instanceof TFile)) { new Notice("找不到这条评论所在的笔记。"); return; }
+    if (!(file instanceof TFile)) { new Notice(tr("找不到这条评论所在的笔记。", "Could not find the note containing this comment.")); return; }
     await this.app.workspace.getLeaf(false).openFile(file);
     await this.comments.open(file.path);
     const thread = this.comments.threads.find(item => item.id === id);
-    if (!thread) { new Notice("找不到这条评论，它可能已被删除。"); return; }
+    if (!thread) { new Notice(tr("找不到这条评论，它可能已被删除。", "Comment not found. It may have been deleted.")); return; }
     const source = await this.comments.read(file.path);
     if (this.comments.path !== file.path) return;
     this.comments.updateSource(source);

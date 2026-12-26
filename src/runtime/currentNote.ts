@@ -55,7 +55,7 @@ export async function readCurrentNote(conversation: string, offset: number): Pro
   position.writeDoubleBE(offset);
   return new Promise((resolve, reject) => {
     const socket = connect(endpoint(conversation));
-    const fail = () => { socket.destroy(); reject(new Error("无法读取当前笔记，请检查笔记是否已移动或关闭。")); };
+    const fail = () => { socket.destroy(); reject(new Error("Could not read the current note. Check whether the note was moved or closed.")); };
     socket.setTimeout(10000, fail);
     socket.setEncoding("utf8");
     socket.once("connect", () => socket.write(Buffer.concat([key, position])));

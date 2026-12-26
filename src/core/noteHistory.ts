@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { createHash } from "node:crypto";
 import { applyHunks, diffStats, hunks, lineDiff, type LineHunk } from "./lineDiff";
 import { Serial } from "./storage";
@@ -151,7 +152,7 @@ export class NoteHistory {
   rename(from: string, to: string): Promise<void> {
     return this.serial.run(async () => {
       if (from === to) return;
-      if (!this.store.remove || !this.store.archive) throw new Error("历史存储不支持迁移。");
+      if (!this.store.remove || !this.store.archive) throw new Error(tr("历史存储不支持迁移。", "This history store does not support migration."));
       const source = await this.readFile(from);
       if (!source.entries.length) return;
       const previous = await this.readFile(to);
@@ -189,7 +190,7 @@ export class NoteHistory {
   ): Promise<HistoryEntry> {
     return this.serial.run(async () => {
       const titleChanged = !!input.title && input.title.before !== input.title.after;
-      if (input.before === input.after && !titleChanged) throw new Error("无正文变化，未写入历史。");
+      if (input.before === input.after && !titleChanged) throw new Error(tr("无正文变化，未写入历史。", "No changes to record in note history."));
       const file = await this.readFile(notePath);
       file.notePath = notePath;
       if (!file.entries.length && !file.base) file.base = input.before;
@@ -269,9 +270,9 @@ export class NoteHistory {
     return this.serial.run(async () => {
       const file = await this.readFile(notePath);
       const index = file.entries.findIndex(entry => entry.id === id && !entry.bridge);
-      if (index < 0) throw new Error("历史版本不存在：" + id);
+      if (index < 0) throw new Error(tr("历史版本不存在：", "History entry not found: ") + id);
       const entry = materialize(file, index);
-      if (!entry) throw new Error("历史版本不存在：" + id);
+      if (!entry) throw new Error(tr("历史版本不存在：", "History entry not found: ") + id);
       return this.previewRestore(entry, current);
     });
   }

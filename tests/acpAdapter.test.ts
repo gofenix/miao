@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setLanguage } from "../src/i18n";
 import { AcpRouter } from "../src/runtime/acpAdapter";
 import { Stdio, type Frame } from "../src/runtime/stdio";
 import type { RuntimeConnection, RuntimeRequest } from "../src/runtime/types";
@@ -17,6 +18,7 @@ beforeEach(async () => {
   await writeFile(path.join(cwd, process.platform === "win32" ? "codex-acp.exe" : "codex-acp"), "", { mode: 0o700 });
 });
 afterEach(async () => {
+  setLanguage("zh");
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -125,7 +127,7 @@ it.each([true, false])("uses Pi's configured binary and only mentions local hist
     receive({ id: 2, result: {} });
     const text = (calls[1]!.params as { prompt: { text: string }[] }).prompt[0]!.text;
     if (handoff) {
-      expect(text).toContain('node "$MIAO_HISTORY_CLI" conversation --query 关键词');
+      expect(text).toContain('node "$MIAO_HISTORY_CLI" conversation --query keyword');
       expect(text).not.toContain("miao_conversation_history");
       expect(text).not.toContain("secret.json");
     } else expect(text).toBe(request.prompt);
@@ -524,7 +526,11 @@ it.each(["agy", "opencode"] as const)("applies local full access to %s without a
   expect(confirm).not.toHaveBeenCalled();
 });
 
-it("keeps explicit location confirmation outside opted-in vaults", async () => {
+it.each([
+  ["zh", "查看「a.md」的位置", "不读取正文"],
+  ["en", "Locate “a.md”", "without reading the note"]
+])("keeps explicit location confirmation outside opted-in vaults (%s)", async (locale, title, summary) => {
+  setLanguage(locale);
   const confirm = vi.fn(() => true);
   const acp = new AcpRouter(confirm);
   const name = "mcp_miao-history_miao_history_location";
@@ -535,7 +541,7 @@ it("keeps explicit location confirmation outside opted-in vaults", async () => {
     receive({ id: 3, result: { stopReason: "end_turn" } });
   }, "1.6.4");
   await acp.run(acp.agy, { ...request, env: { ...request.env, MIAO_NOTE: "a.md" } }, observer);
-  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "查看「a.md」的位置", summary: expect.stringContaining("不读取正文") }));
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title, summary: expect.stringContaining(summary) }));
 });
 
 it("grants full access even when the tool title is empty or only allow_always is offered", async () => {

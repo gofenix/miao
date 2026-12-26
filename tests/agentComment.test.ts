@@ -123,11 +123,11 @@ it("keeps personal notes out of a multi-agent thread and writes comments to the 
 it("refuses stale, repeated or deleted quotes without creating a comment", async () => {
   const { comments, edit } = mockComments();
   await comments.open("note.md");
-  await expect(comments.leaveAgentComment("note.md", "pi", { text: "x", quote: "repeat" })).rejects.toThrow("多处匹配");
-  await expect(comments.leaveAgentComment("note.md", "pi", { text: "x", quote: "missing" })).rejects.toThrow("已变化或删除");
+  await expect(comments.leaveAgentComment("note.md", "pi", { text: "x", quote: "repeat" })).rejects.toThrow("matches multiple passages");
+  await expect(comments.leaveAgentComment("note.md", "pi", { text: "x", quote: "missing" })).rejects.toThrow("has changed or was deleted");
   edit("head\nchanged\ntail\n");
   await expect(comments.leaveAgentComment("note.md", "pi", { text: "x", from: 5, to: 18, quote: "old paragraph" }))
-    .rejects.toThrow("原文不一致");
+    .rejects.toThrow("does not match the quoted text");
   expect(comments.threads).toHaveLength(0);
   comments.dispose();
 });
@@ -191,7 +191,7 @@ it("does not expose comment writes when the turn has no bound note", async () =>
   const args = JSON.parse(await readFile(binding.mcpConfigFile, "utf8")).mcpServers["miao-history"].args as string[];
   const input = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "miao_comment", arguments: { text: "x", quote: "a" } } }) + "\n";
   const result = JSON.parse(execFileSync(process.execPath, args, { input, encoding: "utf8" }));
-  expect(result.error.message).toContain("未绑定笔记");
+  expect(result.error.message).toContain("No note is attached");
 });
 
 it("does not post if the bound note changes while resolving the quote", async () => {
@@ -201,7 +201,7 @@ it("does not post if the bound note changes while resolving the quote", async ()
   const pending = comments.leaveAgentComment("note.md", "pi", { quote: "old paragraph", text: "试试删去末句" },
     undefined, () => valid);
   valid = false;
-  await expect(pending).rejects.toThrow("笔记已移动或任务已结束");
+  await expect(pending).rejects.toThrow("The note moved or the turn ended");
   expect(comments.threads).toHaveLength(0);
   expect(saved()).toHaveLength(0);
 });

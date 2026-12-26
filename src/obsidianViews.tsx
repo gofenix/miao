@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { MIAO_ICON } from "./ui/miao";
 import { ItemView, type WorkspaceLeaf } from "obsidian";
 import { render } from "preact";
@@ -13,7 +14,7 @@ export function unmount(host: HTMLElement): void { render(null, host); }
 export class VaultChatView extends ItemView {
   constructor(leaf: WorkspaceLeaf, private readonly props: () => ChatProps, private readonly closed: () => void) { super(leaf); }
   override getViewType(): string { return CHAT_VIEW; }
-  override getDisplayText(): string { return "Miao · 对话"; }
+  override getDisplayText(): string { return tr("Miao · 对话", "Miao · Chat"); }
   override getIcon(): string { return MIAO_ICON; }
   override async onOpen(): Promise<void> { this.contentEl.classList.add("miao-docked-view"); this.refresh(); }
   override async onClose(): Promise<void> { unmount(this.contentEl); this.closed(); }
@@ -22,7 +23,7 @@ export class VaultChatView extends ItemView {
 export class CommentSidebarView extends ItemView {
   constructor(leaf: WorkspaceLeaf, private readonly props: () => CommentUI) { super(leaf); }
   override getViewType(): string { return COMMENT_VIEW; }
-  override getDisplayText(): string { return "历史评论"; }
+  override getDisplayText(): string { return tr("历史评论", "Comment history"); }
   override getIcon(): string { return "message-square"; }
   override async onOpen(): Promise<void> { this.contentEl.classList.add("miao-docked-view"); this.refresh(); }
   override async onClose(): Promise<void> { unmount(this.contentEl); }

@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { choiceEquals } from "../runtime/chatRuntimeBind";
 import { mentionedAnyAgent, type RuntimeChoice } from "../runtime/runtimeSelection";
 import { waitingForResponse, type Message } from "./types";
@@ -25,23 +26,23 @@ export function liveAction(active: QueueTurn, running: RuntimeChoice | undefined
 }
 
 export function liveBlockReason(active: QueueTurn, running: RuntimeChoice | undefined, item: Pending): string {
-  if (active.promoting) return active.promoting.key === item.id ? "正在发送，请稍候" : "另一条正在插话，请稍候";
-  if (item.correction) return "这条是停下后重发的，请等当前回复结束";
-  if (item.attachments?.length) return "含图片的消息需等当前回复结束";
-  if (!item.text.trim()) return "先写一句再补充";
-  if (active.abort.signal.aborted) return "当前回复正在停下";
-  if (!active.canSteer) return "这位伙伴这轮没法中途补充";
-  if (!item.runtime || !running) return "还没确定发给谁";
-  if (running.agent !== item.runtime.agent) return "这条要发给另一位伙伴，需等当前回复结束";
-  if (running.model !== item.runtime.model) return "模型和当前回复不同，需等这轮结束";
-  if (running.thinking !== item.runtime.thinking) return "思考深度和当前回复不同，需等这轮结束";
-  if (!choiceEquals(running, item.runtime)) return "发送设置和当前回复不同，需等这轮结束";
-  return "当前无法插话，请按回车加入队列";
+  if (active.promoting) return active.promoting.key === item.id ? tr("正在发送，请稍候", "Sending… Please wait") : tr("另一条正在插话，请稍候", "Sending other instructions. Please wait");
+  if (item.correction) return tr("这条是停下后重发的，请等当前回复结束", "This message was resent after stopping. Wait for the current reply to finish");
+  if (item.attachments?.length) return tr("含图片的消息需等当前回复结束", "Messages with images must wait for the current reply to finish");
+  if (!item.text.trim()) return tr("先写一句再补充", "Enter some text first");
+  if (active.abort.signal.aborted) return tr("当前回复正在停下", "Stopping the current reply");
+  if (!active.canSteer) return tr("这位伙伴这轮没法中途补充", "This agent cannot take more instructions during this turn");
+  if (!item.runtime || !running) return tr("还没确定发给谁", "No recipient selected yet");
+  if (running.agent !== item.runtime.agent) return tr("这条要发给另一位伙伴，需等当前回复结束", "This message is for another agent. Wait for the current reply to finish");
+  if (running.model !== item.runtime.model) return tr("模型和当前回复不同，需等这轮结束", "Different model. Wait for this turn to finish");
+  if (running.thinking !== item.runtime.thinking) return tr("思考深度和当前回复不同，需等这轮结束", "Different reasoning level. Wait for this turn to finish");
+  if (!choiceEquals(running, item.runtime)) return tr("发送设置和当前回复不同，需等这轮结束", "Different settings. Wait for this turn to finish");
+  return tr("当前无法插话，请按回车加入队列", "Can’t interrupt now. Press Enter to queue");
 }
 
 export function editPending(item: Pending | undefined, text: string, active?: QueueTurn): void {
-  if (!item || item.correction || active?.promoting?.key === item.id) throw new Error("消息已发送或正在发送，无法编辑。");
-  if (!text.trim() && !item.attachments?.length) throw new Error("待发送消息不能为空。");
+  if (!item || item.correction || active?.promoting?.key === item.id) throw new Error(tr("消息已发送或正在发送，无法编辑。", "This message was sent or is being sent and can no longer be edited."));
+  if (!text.trim() && !item.attachments?.length) throw new Error(tr("待发送消息不能为空。", "Queued messages cannot be empty."));
   item.text = text;
   const mentioned = mentionedAnyAgent(text);
   if (mentioned && item.runtime && mentioned !== item.runtime.agent)
@@ -56,7 +57,7 @@ export async function promoteSteer(
   let release!: () => void;
   active.promoting = { key: item.id, settled: new Promise<void>(resolve => { release = resolve; }) };
   try {
-    if (!active.steering.send) throw new Error("当前暂无法补充说明，请稍后重试。");
+    if (!active.steering.send) throw new Error(tr("当前暂无法补充说明，请稍后重试。", "Can’t add instructions right now. Try again later."));
     const receipt = send();
     publish();
     await receipt;

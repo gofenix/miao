@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { EditorView } from "@codemirror/view";
 import type { AppliedEdit } from "../core/appliedEdits";
 
@@ -42,17 +43,17 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   const scroll = view.scrollDOM.getBoundingClientRect();
   const actions: Action[] = [];
   if (entry.actions.viewProcess) actions.push({
-    label: entry.actions.viewLabel ?? (entry.source === "chat" ? "查看对话" : entry.source === "comment" ? "查看评论" : "查看过程"),
+    label: entry.actions.viewLabel ?? (entry.source === "chat" ? tr("查看对话", "View chat") : entry.source === "comment" ? tr("查看评论", "View comment") : tr("查看过程", "Show steps")),
     run: entry.actions.viewProcess
   });
   if (jump) actions.unshift(jump);
-  if (entry.actions.undo) { const undo = entry.actions.undo; actions.push({ label: jump ? "撤销本轮" : "撤销", run: () => { void undo(); } }); }
-  actions.push({ label: "继续调整", run: entry.actions.continueAdjust });
+  if (entry.actions.undo) { const undo = entry.actions.undo; actions.push({ label: jump ? tr("撤销本轮", "Undo this turn") : tr("撤销", "Undo"), run: () => { void undo(); } }); }
+  actions.push({ label: tr("继续调整", "Keep editing"), run: entry.actions.continueAdjust });
   const bar = doc.createElement("div");
   bar.className = "miao-slash-toolbar miao-slash-applied-toolbar";
   if (entry.source !== "slash") bar.classList.add("miao-applied-tip");
   bar.setAttribute("role", "toolbar");
-  bar.setAttribute("aria-label", entry.author + " 的修改");
+  bar.setAttribute("aria-label", entry.author + tr(" 的修改", "’s edits"));
   const author = doc.createElement("span");
   author.textContent = entry.author;
   bar.append(author);
@@ -60,7 +61,7 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
     const button = doc.createElement("button");
     button.type = "button";
     button.textContent = label;
-    if (run === jump?.run) button.title = "跳到下一处修改";
+    if (run === jump?.run) button.title = tr("跳到下一处修改", "Go to next edit");
     button.onclick = event => { event.stopPropagation(); close(); run(); };
     bar.append(button);
   }
@@ -114,7 +115,7 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
   launcher.type = "button";
   launcher.className = "miao-slash-launcher";
   launcher.textContent = "⋯";
-  launcher.setAttribute("aria-label", entry.author + " 修改操作");
+  launcher.setAttribute("aria-label", entry.author + tr(" 修改操作", "’s edit actions"));
   launcher.setAttribute("aria-haspopup", "menu");
   const y = Math.max(scroll.top + 3, Math.min(box.top, scroll.bottom - 25));
   const side = Math.min(edge - 26, lineRight + 6);

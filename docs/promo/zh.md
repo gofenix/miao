@@ -77,9 +77,9 @@ https://github.com/gofenix/miao
 
 「我知道，父亲舍不得我走。」
 
-选中这句，在 Obsidian 旁边问 Claude，能不能只写个动作？
+选中这句，在 Obsidian 旁边问 Codex，能不能只写个动作？
 
-父亲把我的背包带往上提了提。「松了。」他说。
+父亲的手还攥着我的衣角。
 
 我做了 Miao，让这段讨论留在原文旁边。桌面版可用，沿用你配好的 AI CLI。
 

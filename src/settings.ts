@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { App, Notice, PluginSettingTab, type Plugin } from "obsidian";
 import { render } from "preact";
 import { h } from "preact";
@@ -8,7 +9,7 @@ import {
 import { SettingsPage, type AgentAvailability, type SettingsAgentsHost } from "./ui/settingsAgents";
 import { errorText } from "./core/types";
 import {
-  enabledAgents, firstEnabled, syncSettingMirrors, type Settings
+  classifyDetect, enabledAgents, firstEnabled, syncSettingMirrors, type Settings
 } from "./settingsModel";
 
 export * from "./settingsModel";
@@ -87,7 +88,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
       fullAccess: this.host.fullAccess(),
       setFullAccess: enabled => {
         void this.host.setFullAccess(enabled).then(() => this.mountAgents()).catch(error =>
-          new Notice("无法保存权限设置：" + errorText(error)));
+          new Notice(tr("无法保存权限设置：", "Could not save permissions: ") + errorText(error)));
       },
       preferences: prefs,
       runtime: this.host.runtime,
@@ -107,7 +108,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
       setEnabled: (agent, on) => {
         const list = enabledAgents(prefs.enabled);
         if (!on && list.length <= 1) {
-          new Notice("需至少启用一个 Agent。");
+          new Notice(tr("需至少启用一个 Agent。", "Keep at least one agent enabled."));
           return;
         }
         this.checks.delete(agent);
@@ -117,7 +118,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
             prefs.agent = firstEnabled(prefs.enabled);
             const def = prefs.defaults[prefs.agent];
             this.host.runtime.adopt({ agent: prefs.agent, model: def?.model ?? "", thinking: def?.thinking ?? "" });
-            new Notice("已将默认 Agent 切换为 " + AGENT_DISPLAY[prefs.agent] + "。");
+            new Notice(tr(`已将默认 Agent 切换为 ${AGENT_DISPLAY[prefs.agent]}。`, `Default agent changed to ${AGENT_DISPLAY[prefs.agent]}.`));
           }
           for (const key of ["chat", "comment", "slash"] as const) {
             if (prefs.entryAgents[key] === agent) prefs.entryAgents[key] = "inherit";
@@ -153,10 +154,4 @@ export class MiaoSettingsTab extends PluginSettingTab {
     };
     render(h(SettingsPage, { host: api }), this.hostEl);
   }
-}
-
-function classifyDetect(customPath: string, failure: unknown): AgentAvailability {
-  const detail = errorText(failure);
-  if (!customPath.trim() && /未安装/.test(detail)) return { status: "missing" };
-  return { status: "unavailable", detail };
 }

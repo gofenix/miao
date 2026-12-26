@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { StateEffect, StateField, type Text, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import {
@@ -61,7 +62,7 @@ class AppliedDeleteMark extends WidgetType {
     el.className = "miao-applied-delete" + (this.paint.phase === "flash" ? " is-flash" : " is-ready");
     el.dataset.miaoAuthor = this.paint.agent;
     el.setAttribute("data-miao-applied", this.paint.id);
-    el.setAttribute("aria-label", this.paint.author + " 的修改");
+    el.setAttribute("aria-label", this.paint.author + tr(" 的修改", "’s edits"));
     return el;
   }
   override ignoreEvent(): boolean { return false; }
@@ -69,11 +70,11 @@ class AppliedDeleteMark extends WidgetType {
 
 const appliedField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
-  update(value, tr) {
-    value = value.map(tr.changes);
-    for (const effect of tr.effects) if (effect.is(setApplied)) {
+  update(value, transaction) {
+    value = value.map(transaction.changes);
+    for (const effect of transaction.effects) if (effect.is(setApplied)) {
       const widgets = [];
-      const doc = tr.state.doc;
+      const doc = transaction.state.doc;
       for (const entry of effect.value) {
         if (entry.source === "slash") continue;
         const paint: AppliedPaint = {
@@ -88,7 +89,7 @@ const appliedField = StateField.define<DecorationSet>({
               attributes: {
                 "data-miao-applied": entry.id,
                 "data-miao-author": entry.agent,
-                "aria-label": entry.author + " 的修改"
+                "aria-label": entry.author + tr(" 的修改", "’s edits")
               }
             }).range(from, to));
           } else {
@@ -179,7 +180,7 @@ export function appliedEditExtension(bridge: AppliedEditBridge): Extension {
         const line = anchor.dataset.miaoHunk ? Number(anchor.dataset.miaoHunk) : view.state.doc.lineAt(view.posAtDOM(anchor)).number;
         const index = groups?.findIndex(group => group.first <= line && group.last >= line) ?? -1;
         const jump = groups && groups.length > 1 && index >= 0 ? {
-          label: (index + 1) + "/" + groups.length + " 处",
+          label: tr(`${index + 1}/${groups.length} 处`, `${index + 1}/${groups.length}`),
           run: () => revealSlash(view, id, groups[(index + 1) % groups.length]!.first, focus)
         } : undefined;
         const receipt = slashReceipt(view, entry, anchor, close, bridge.menu, jump);

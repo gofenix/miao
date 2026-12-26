@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { JSX } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { ChatView, type ChatProps } from "./chat";
@@ -160,6 +161,6 @@ export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps
       event.stopPropagation();
     }}>
     <ChatView {...props} drag={event => gesture(event)} />
-    {expanded && <div class="miao-resize" aria-label="拖动调整窗口大小" onPointerDown={event => gesture(event, true)} />}
+    {expanded && <div class="miao-resize" aria-label={tr("拖动调整窗口大小", "Drag to resize")} onPointerDown={event => gesture(event, true)} />}
   </div>;
 }

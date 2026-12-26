@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { anchorAfterAgentEdit, makeAnchor, resolveAnchor } from "./anchorEngine";
 import { firstAsk } from "./handoff";
 import { lineDiff } from "./lineDiff";
@@ -49,22 +50,22 @@ function locateCommentRange(body: string, action: CommentAction): { from: number
   const { from, to, quote } = action;
   if (from != null || to != null) {
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from! < 0 || to! > body.length || from! >= to!)
-      throw new Error("段落范围无效。");
+      throw new Error("Invalid passage range.");
     if (/[\uDC00-\uDFFF]/.test(body.charAt(from!)) || /[\uDC00-\uDFFF]/.test(body.charAt(to!)))
-      throw new Error("段落范围无效。");
-    if (quote != null && body.slice(from, to) !== quote) throw new Error("指定范围与原文不一致。");
+      throw new Error("Invalid passage range.");
+    if (quote != null && body.slice(from, to) !== quote) throw new Error("The range does not match the quoted text.");
     return { from: from!, to: to! };
   }
-  if (typeof quote !== "string" || !quote) throw new Error("请指定段落范围、原文或要回复的评论。");
+  if (typeof quote !== "string" || !quote) throw new Error("Specify a range, a quote, or a thread to reply to.");
   const first = body.indexOf(quote);
-  if (first < 0) throw new Error("原文已变化或删除。");
-  if (body.indexOf(quote, first + 1) >= 0) throw new Error("原文有多处匹配，请提供 from/to。");
+  if (first < 0) throw new Error("The quoted text has changed or was deleted.");
+  if (body.indexOf(quote, first + 1) >= 0) throw new Error("The quote matches multiple passages. Specify from/to.");
   return { from: first, to: first + quote.length };
 }
 export function anchorHeading(anchor: TextAnchor): string {
-  if (anchor.target === "document") return "全文";
-  if (anchor.target === "title") return anchor.updatedQuote || anchor.quote || "标题";
-  return (anchor.status === "updatedByAgent" ? anchor.updatedQuote : anchor.quote) || "评论";
+  if (anchor.target === "document") return tr("全文", "Entire note");
+  if (anchor.target === "title") return anchor.updatedQuote || anchor.quote || tr("标题", "Title");
+  return (anchor.status === "updatedByAgent" ? anchor.updatedQuote : anchor.quote) || tr("评论", "Comment");
 }
 export function commentPermalink(notePath: string, id: string): string {
   return "obsidian://miao-comment?path=" + encodeURIComponent(notePath) + "&id=" + encodeURIComponent(id);
@@ -163,7 +164,7 @@ export class Comments extends Observable {
     const active = this.active.get(id);
     const thread = active?.note.threads.find(t => t.id === id);
     if (!active?.canSteer || !thread || active.writing || active.abort.signal.aborted)
-      throw new Error("当前回复已结束或正在写入，请作为新消息发送。");
+      throw new Error(tr("当前回复已结束或正在写入，请作为新消息发送。", "The reply is complete or being applied. Send this as a new message."));
     if (active.steering.send) {
       const reply = thread.messages.at(-1)!;
       await active.steering.send(text);
@@ -175,7 +176,7 @@ export class Comments extends Observable {
       await this.saveThread(active.note).catch(this.report);
       return;
     }
-    if (active.runtime.agent !== "claude") throw new Error("当前暂无法补充说明，请稍后重试或加入队列。");
+    if (active.runtime.agent !== "claude") throw new Error(tr("当前暂无法补充说明，请稍后重试或加入队列。", "Can’t add instructions right now. Try again later or queue the message."));
     const item = { id: uid(), text, attachments: [], runtime: active.runtime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
     active.abort.abort();
@@ -390,12 +391,12 @@ export class Comments extends Observable {
     if (!path || this.closed || (!text.trim() && !attachments.length)) return;
     const draft = this.draft;
     const note = this.states.get(path);
-    if (!note?.loaded || note.deleted) throw new Error("评论仍在加载，请稍后发送。");
-    if (id && this.edits.has(id)) throw new Error("正在应用正文修改，请稍后再试。");
+    if (!note?.loaded || note.deleted) throw new Error(tr("评论仍在加载，请稍后发送。", "Comments are still loading. Try again shortly."));
+    if (id && this.edits.has(id)) throw new Error(tr("正在应用正文修改，请稍后再试。", "Applying edits. Try again shortly."));
     let thread = id ? note.threads.find(item => item.id === id) : undefined;
-    if (thread?.resolvedAt != null) throw new Error("请先重新打开这条评论。");
+    if (thread?.resolvedAt != null) throw new Error(tr("请先重新打开这条评论。", "Reopen the comment first."));
     if (thread && this.active.has(thread.id)) {
-      if (!queue || !runtime) throw new Error("Agent 正在处理回复或仍有待发送消息，请稍后再试。");
+      if (!queue || !runtime) throw new Error(tr("Agent 正在处理回复或仍有待发送消息，请稍后再试。", "The agent is busy or messages are queued. Try again shortly."));
       this.queues.set(thread.id, [...this.queues.get(thread.id) ?? [], {
         id: uid(), text, attachments, runtime: { ...runtime }
       }]);
@@ -405,7 +406,7 @@ export class Comments extends Observable {
       return;
     }
     if (!thread) {
-      if (!draft || id) throw new Error("评论草稿已关闭，请重新选择文本。");
+      if (!draft || id) throw new Error(tr("评论草稿已关闭，请重新选择文本。", "The comment draft was closed. Select the text again."));
       thread = { id: uid(), anchor: draft.anchor, messages: [], runtimeChoices: options?.choices };
       note.threads.push(thread);
       this.selected = thread.id;
@@ -507,7 +508,7 @@ export class Comments extends Observable {
     const note = this.path ? this.states.get(this.path) : undefined;
     const thread = note?.threads.find(item => item.id === id);
     if (!note || !thread || !this.live(note, thread)) return;
-    if (this.active.has(id) || this.edits.has(id) || this.queues.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    if (this.active.has(id) || this.edits.has(id) || this.queues.has(id)) throw new Error(tr("这条评论还有操作在进行，请稍后再试。", "This comment is busy. Try again shortly."));
     thread.resolvedAt = resolved ? Date.now() : undefined;
     if (resolved) this.onThreadClosed?.(id);
     thread.deleted = resolved && deleted || undefined;
@@ -529,7 +530,7 @@ export class Comments extends Observable {
     const note = this.currentNote;
     const thread = note?.threads.find(item => item.id === id && item.resolvedAt == null);
     if (!note || !thread || !this.live(note, thread)) return;
-    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    if (this.active.has(id) || this.edits.has(id)) throw new Error(tr("这条评论还有操作在进行，请稍后再试。", "This comment is busy. Try again shortly."));
     note.rebindId = id;
     this.selectInRail(id);
   }
@@ -543,7 +544,7 @@ export class Comments extends Observable {
     const note = this.currentNote;
     const thread = note?.threads.find(item => item.id === id);
     if (!note || !thread || thread.resolvedAt != null || !this.live(note, thread)) return;
-    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    if (this.active.has(id) || this.edits.has(id)) throw new Error(tr("这条评论还有操作在进行，请稍后再试。", "This comment is busy. Try again shortly."));
     thread.anchor = anchor;
     this.missing.delete(thread);
     if (note.rebindId === id) note.rebindId = undefined;
@@ -559,11 +560,11 @@ export class Comments extends Observable {
   async editMessage(id: string, messageId: string, text: string): Promise<void> {
     const { note, thread, entry } = this.threadMessage(id, messageId);
     if (!note || !thread || !entry || !this.live(note, thread)) return;
-    if (entry.role !== "user") throw new Error("只能编辑自己的评论。");
-    if (thread.resolvedAt != null) throw new Error("请先重新打开这条评论。");
-    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    if (entry.role !== "user") throw new Error(tr("只能编辑自己的评论。", "You can only edit your own comments."));
+    if (thread.resolvedAt != null) throw new Error(tr("请先重新打开这条评论。", "Reopen the comment first."));
+    if (this.active.has(id) || this.edits.has(id)) throw new Error(tr("这条评论还有操作在进行，请稍后再试。", "This comment is busy. Try again shortly."));
     const next = text.trim();
-    if (!next && !entry.attachments?.length) throw new Error("评论不能为空。");
+    if (!next && !entry.attachments?.length) throw new Error(tr("评论不能为空。", "Comments cannot be empty."));
     if (next === entry.text) return;
     changeHistory(thread, thread.messages.indexOf(entry), false);
     entry.text = next;
@@ -574,8 +575,8 @@ export class Comments extends Observable {
   async removeMessage(id: string, messageId: string): Promise<void> {
     const { note, thread, entry } = this.threadMessage(id, messageId);
     if (!note || !thread || !entry || !this.live(note, thread)) return;
-    if (entry.editRecord) throw new Error("此回复关联了 Agent 的修改记录，无法单独删除。");
-    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    if (entry.editRecord) throw new Error(tr("此回复关联了 Agent 的修改记录，无法单独删除。", "This reply is linked to an agent edit and cannot be deleted separately."));
+    if (this.active.has(id) || this.edits.has(id)) throw new Error(tr("这条评论还有操作在进行，请稍后再试。", "This comment is busy. Try again shortly."));
     if (thread.messages.length === 1) return this.setResolved(id, true, true);
     const files = entry.attachments?.map(file => file.path) ?? [];
     const removedIndex = thread.messages.indexOf(entry);
@@ -616,7 +617,7 @@ export class Comments extends Observable {
     const edit = reply?.editRecord;
     if (!note || !thread || !reply || !edit || !this.live(note, thread)) return;
     if (action === "undo" ? !canUndoEdit(edit) : edit.status !== "conflict") return;
-    if (this.active.has(id) || this.edits.has(id)) throw new Error("这条评论还有操作在进行，请稍后再试。");
+    if (this.active.has(id) || this.edits.has(id)) throw new Error(tr("这条评论还有操作在进行，请稍后再试。", "This comment is busy. Try again shortly."));
     this.edits.add(id);
     try {
       if (action === "keep") edit.status = "kept";
@@ -627,7 +628,7 @@ export class Comments extends Observable {
         const next = await this.writes.run(note.path, () => this.apply(note, thread, edit.base, edit.proposed!, edit.title,
           undefined, action === "overwrite" ? reviewedText : undefined, action === "overwrite"));
         if (!next) return;
-        if (next.status === "conflict") throw new Error("正文仍存在冲突，未覆盖当前内容。");
+        if (next.status === "conflict") throw new Error(tr("正文仍存在冲突，未覆盖当前内容。", "The conflict remains. Your text was kept."));
         reply.editRecord = next;
         if (canUndoEdit(next)) this.onApplied?.(note.path, thread, reply);
       }
@@ -649,7 +650,7 @@ export class Comments extends Observable {
   }
   private async writeEdit(note: NoteState, valid: () => boolean, transform?: (text: string) => string, title?: TitleChange): Promise<void> {
     const before = note.path;
-    const stopped = () => new DOMException("已停止或笔记已移动", "AbortError");
+    const stopped = () => new DOMException(tr("已停止或笔记已移动", "Stopped or note moved"), "AbortError");
     if (!valid()) throw stopped();
     // Before renaming, check that the body can be written. Recheck at the
     // actual write because the rename can take time and can update backlinks.
@@ -666,7 +667,7 @@ export class Comments extends Observable {
       if (title && !note.deleted && note.path === path) {
         try { await this.moveTitle(note, path, { before: title.after, after: title.before }); }
         catch (rollback) {
-          throw new Error(errorText(failure) + " 标题仍为「" + title.after + "」，无法自动回退。" + errorText(rollback));
+          throw new Error(errorText(failure) + tr(` 标题仍为「${title.after}」，无法自动回退。`, ` Could not revert the title from “${title.after}”. `) + errorText(rollback));
         }
       }
       throw failure;
@@ -676,7 +677,7 @@ export class Comments extends Observable {
     const before = edit.beforeApply ?? edit.base, applied = edit.appliedText;
     const body = applied != null && before !== applied ? (current: string) => {
       const inverse = threeWayMerge(applied, current, before);
-      if (inverse.kind === "conflict") throw new Error("这段正文此后已被修改，未撤销。");
+      if (inverse.kind === "conflict") throw new Error(tr("这段正文此后已被修改，未撤销。", "This passage has changed since the edit. Nothing was undone."));
       return inverse.text;
     } : undefined;
     const title = edit.title && { before: edit.title.after, after: edit.title.before };
@@ -689,9 +690,9 @@ export class Comments extends Observable {
     reviewedText?: string, overwrite = false): Promise<CommentEditRecord | undefined> {
     // The transform runs inside the editor or Vault.process, on the latest text at write time.
     let decision: { current: string; next: string; merged: boolean } | undefined;
-    const conflict = new Error("正文有冲突。");
+    const conflict = new Error(tr("正文有冲突。", "Conflicting edits in this note."));
     const body = base === proposed ? undefined : (current: string) => {
-      if (overwrite && reviewedText !== current) throw new Error("正文在查看之后有更新，请确认最新内容后再试。");
+      if (overwrite && reviewedText !== current) throw new Error(tr("正文在查看之后有更新，请确认最新内容后再试。", "The note changed since your review. Check the latest version and try again."));
       if (overwrite) {
         // Only take AI on conflict hunks; keep non-overlapping human edits (never whole-doc replace).
         const resolved = resolvePrefer(base, current, proposed, "theirs");
@@ -730,25 +731,25 @@ export class Comments extends Observable {
   /** Tool-written comments never start another agent turn. */
   async leaveAgentComment(path: string, agent: AgentKind, action: CommentAction, currentThreadId?: string,
     valid: () => boolean = () => true, background = false) {
-    if (!valid()) throw new Error("笔记已移动或任务已结束。");
-    if (this.closed) throw new Error("插件已关闭。");
+    if (!valid()) throw new Error("The note moved or the turn ended.");
+    if (this.closed) throw new Error("The plugin is closed.");
     const text = typeof action.text === "string" ? action.text.trim() : "";
-    if (!text) throw new Error("评论不能为空。");
-    if (text.length > 4000) throw new Error("评论过长。");
+    if (!text) throw new Error("Comments cannot be empty.");
+    if (text.length > 4000) throw new Error("The comment is too long.");
     const extra = Object.keys(action).filter(key => !["text", "from", "to", "quote", "threadId"].includes(key));
-    if (extra.length) throw new Error("评论参数无效。");
+    if (extra.length) throw new Error("Invalid comment arguments.");
     await this.load(path);
-    if (this.closed || !valid()) throw new Error("笔记已移动或任务已结束。");
+    if (this.closed || !valid()) throw new Error("The note moved or the turn ended.");
     const note = this.states.get(path);
-    if (!note || note.deleted) throw new Error("找不到该笔记的评论。");
+    if (!note || note.deleted) throw new Error("Comments for this note were not found.");
     const targeting = action.from != null || action.to != null || action.quote != null;
     const threadId = action.threadId ?? (!targeting ? currentThreadId : undefined);
-    if (action.threadId && targeting) throw new Error("回复已有评论时不要再指定段落。");
+    if (action.threadId && targeting) throw new Error("Omit the passage when replying to an existing thread.");
     if (threadId) {
-      if (typeof threadId !== "string" || !threadId) throw new Error("评论编号无效。");
+      if (typeof threadId !== "string" || !threadId) throw new Error("Invalid thread ID.");
       const thread = note.threads.find(item => item.id === threadId);
-      if (!thread || thread.deleted) throw new Error("找不到这条评论。");
-      if (thread.resolvedAt != null) throw new Error("请先重新打开这条评论。");
+      if (!thread || thread.deleted) throw new Error("Comment not found.");
+      if (thread.resolvedAt != null) throw new Error("Reopen the comment first.");
       const reply = { ...message("assistant", text), agent, status: "done" as const, background: background ? true as const : undefined };
       const last = thread.messages.at(-1);
       if (last?.role === "assistant" && !last.status) {
@@ -762,10 +763,10 @@ export class Comments extends Observable {
       return { note: path, threadId: thread.id, messageId: reply.id };
     }
     const body = await this.notes.read(path);
-    if (this.closed || note.deleted || note.path !== path || !valid()) throw new Error("笔记已移动或任务已结束。");
+    if (this.closed || note.deleted || note.path !== path || !valid()) throw new Error("The note moved or the turn ended.");
     const range = locateCommentRange(body, action);
     const anchor = makeAnchor(body, range);
-    if (!anchor) throw new Error("无法定位这段原文。");
+    if (!anchor) throw new Error("Could not locate the quoted passage.");
     const reply = { ...message("assistant", text), agent, status: "done" as const };
     const thread: CommentThread = {
       id: uid(), anchor, messages: [reply], runtimeAgent: agent, personal: false
@@ -788,7 +789,7 @@ export class Comments extends Observable {
         const path = note.path;
         return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);
       });
-      if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException("已停止", "AbortError");
+      if (!this.live(note, thread) || abort.signal.aborted) throw new DOMException(tr("已停止", "Stopped"), "AbortError");
       let draft: CommentEditRecord | undefined;
       for (let i = thread.messages.length - 2; i >= 0; i--) {
         const edit = thread.messages[i]?.editRecord;
