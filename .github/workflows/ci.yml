@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build plugin
+        run: npm run build
+
+      - name: Build preview
+        run: npm run build:preview
+
+      - name: Check release metadata and build artifacts
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+            if (manifest.id !== "miao") throw new Error("Unexpected manifest.id: " + manifest.id);
+            if (!manifest.version || manifest.version !== pkg.version) {
+              throw new Error(`Version mismatch: manifest=${manifest.version}, package=${pkg.version}`);
+            }
+            if (versions[manifest.version] !== manifest.minAppVersion) {
+              throw new Error(`versions.json[${manifest.version}]=${versions[manifest.version]} != minAppVersion=${manifest.minAppVersion}`);
+            }
+            for (const file of ["main.js", "manifest.json", "styles.css"]) {
+              if (!fs.statSync(file).size) throw new Error(`Missing or empty artifact: ${file}`);
+            }
+            console.log(`Metadata OK: ${manifest.id}@${manifest.version} (Obsidian >= ${manifest.minAppVersion})`);
+          '

@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate release tag and metadata
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.env.TAG;
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+            if (manifest.id !== "miao") throw new Error("Unexpected manifest.id: " + manifest.id);
+            if (tag !== manifest.version) {
+              throw new Error(`Tag ${tag} does not match manifest.json version ${manifest.version}`);
+            }
+            if (pkg.version !== tag) {
+              throw new Error(`Tag ${tag} does not match package.json version ${pkg.version}`);
+            }
+            if (versions[tag] !== manifest.minAppVersion) {
+              throw new Error(`versions.json[${tag}]=${versions[tag]} does not match manifest.minAppVersion=${manifest.minAppVersion}`);
+            }
+            console.log(`Release metadata OK: ${manifest.id}@${tag} (Obsidian >= ${manifest.minAppVersion})`);
+          '
+
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build plugin
+        run: npm run build
+
+      - name: Build preview
+        run: npm run build:preview
+
+      - name: Verify release artifacts
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            for (const file of ["main.js", "manifest.json", "styles.css"]) {
+              if (!fs.statSync(file).size) throw new Error(`Missing or empty artifact: ${file}`);
+            }
+          '
+
+      - name: Generate artifact attestations
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          args=(
+            release create "$TAG"
+            --title "Miao $TAG (Obsidian Edition)"
+            --generate-notes
+            --draft
+          )
+          if [[ "$TAG" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}" main.js manifest.json styles.css
