@@ -75,6 +75,10 @@ npm run preview
 
 Open `preview/dist/index.html` after `npm run preview` to explore the standalone CodeMirror 6 workspace prototype with mock agents. See [Guide (ZH)](docs/guide.md#开发与验收) for full verification details.
 
+## Acknowledgments
+
+Inspired by [T3 Code](https://github.com/pingdotgg/t3code) — its idea of driving the AI CLIs already signed in on your machine and collaborating across multiple agents in one workspace directly shaped Miao.
+
 ## License
 
 [MIT](LICENSE)

@@ -53,6 +53,10 @@ Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机�
 - **网络通信与账号**：Miao 本身不发起任何直接外部网络请求，也不包含遥测或埋点。它只调用你本机安装的 AI CLI（`Pi`、`Claude Code`、`Codex`、`Antigravity` 或 `OpenCode`），由对应 CLI 使用你自己的账号或 API 凭据，将提示词与相关笔记上下文发送到你配置的模型服务商。
 - **笔记库外文件访问**：除了开启「完全访问权限」（可在设置页底部关闭）时 Agent 可能执行的命令与文件读写外，Miao 会将内置辅助脚本（`miao-history.cjs`、`miao-history-pi.js`）释放到 `~/.config/miao/helpers/`，并在系统临时目录创建临时文件夹用于差异比对、撤销及单轮 MCP 工具通信。
 
+## 致谢
+
+感谢 [T3 Code](https://github.com/pingdotgg/t3code) 带来的灵感——直接复用本机已登录的 AI CLI、在同一工作区里让多个 Agent 协同工作的设计思路，直接启发了 Miao。
+
 ## License
 
 [MIT](LICENSE)
