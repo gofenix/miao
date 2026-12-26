@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+import { readFileSync } from "node:fs";
 import { setLanguage } from "../src/i18n";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -9,7 +10,7 @@ import {
   statusLabel,
   syncInlineProgress
 } from "../src/editor/inlineProgress";
-import type { LiveChatSegment } from "../src/core/types";
+import type { LiveChatSegment, ToolStep } from "../src/core/types";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -69,6 +70,156 @@ it("updates through a note selection and catches up after a selection inside the
   document.dispatchEvent(new Event("selectionchange"));
   expect(host.textContent).toContain("last");
   destroyInlineProgress(host);
+});
+
+it("cancels pending selection updates when the panel closes or is destroyed", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const selection = document.getSelection()!;
+  const paint = (text: string, expanded = true) => syncInlineProgress(host, {
+    phase: "running", liveText: "", segments: [{ type: "thinking", text }], segmentSig: text, expanded
+  }, { setExpanded: vi.fn() });
+  try {
+    for (const action of ["collapse", "destroy"]) {
+      paint("initial");
+      selection.selectAllChildren(host.querySelector(".miao-trace-body")!);
+      paint("deferred");
+      paint("latest");
+      if (action === "collapse") paint("latest", false);
+      else destroyInlineProgress(host);
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+      expect(host.querySelector(".miao-trace-body")?.textContent).toBe(action === "collapse" ? undefined : "initial");
+    }
+  } finally { selection.removeAllRanges(); destroyInlineProgress(host); }
+});
+
+it("keeps the scroller, open tool and output attached while reasoning and results stream", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const paint = (text: string, patch: Partial<ToolStep> = {}, phase: "running" | "done" = "running") =>
+    syncInlineProgress(host, {
+      phase, liveText: "", expanded: true, segmentSig: text,
+      segments: [
+        { type: "thinking", text },
+        { type: "tools", steps: [{ id: "a", name: "Read", input: "doc", ...patch }] }
+      ]
+    }, { setExpanded: vi.fn() });
+  paint("a");
+  const content = host.querySelector<HTMLElement>(".miao-inline-work-content")!;
+  const trace = content.querySelector(".miao-trace-body")!;
+  const thinking = trace.firstChild;
+  const details = content.querySelector<HTMLDetailsElement>(".miao-tool-step")!;
+  const status = details.querySelector<HTMLElement>(".miao-step-status")!;
+  const pulse = status.querySelector(".miao-pulse")!;
+  const input = details.querySelector("pre")!;
+  const copy = details.querySelector("button")!;
+  const observer = new MutationObserver(() => {});
+  observer.observe(host, { childList: true, subtree: true });
+  try {
+    details.open = true;
+    content.scrollTop = 87;
+    input.scrollTop = 12;
+    paint("ab");
+    expect(host.querySelector(".miao-inline-work-content")).toBe(content);
+    expect(status.title).toBe("运行中");
+    expect(status.firstChild).toBe(pulse);
+    paint("abc", { output: "one", durationMs: 1000 });
+    const output = details.querySelectorAll("pre")[1]!;
+    const result = output.firstChild;
+    output.scrollTop = 23;
+    const check = status.querySelector("svg")!;
+    const duration = details.querySelector("summary small")!;
+    expect(check).toBeTruthy();
+    expect(status.title).toBe("已完成");
+    expect(duration.textContent).toBe("1.0s");
+    paint("abcd", { target: "file", input: "document", output: "one two", durationMs: 1520 });
+    expect(status.firstChild).toBe(check);
+    expect(details.querySelector(".miao-step-name")?.textContent).toBe("Read file");
+    expect(details.querySelector("summary small")).toBe(duration);
+    expect(duration.textContent).toBe("1.5s");
+    expect(details.querySelector("button")).toBe(copy);
+    copy.click();
+    expect(write).toHaveBeenCalledExactlyOnceWith("输入\ndocument\n\n输出\none two");
+    paint("abcde", { input: "document", output: "one two error", failed: true }, "done");
+    expect(status.title).toBe("失败");
+    expect(status.classList.contains("is-failed")).toBe(true);
+    expect(status.querySelector("svg")).not.toBe(check);
+    expect(details.querySelector("summary small")).toBeNull();
+    expect(host.querySelector(".miao-inline-work-content")).toBe(content);
+    expect(content.querySelector(".miao-trace-body")).toBe(trace);
+    expect(trace.firstChild).toBe(thinking);
+    expect(trace.textContent).toBe("abcde");
+    expect(content.querySelector(".miao-tool-step")).toBe(details);
+    expect(details.open).toBe(true);
+    expect(details.querySelector("pre")).toBe(input);
+    expect(details.querySelectorAll("pre")[1]).toBe(output);
+    expect(output.firstChild).toBe(result);
+    expect(output.textContent).toBe("one two error");
+    expect([content.scrollTop, input.scrollTop, output.scrollTop]).toEqual([87, 12, 23]);
+    // Node identity alone cannot detect a detach followed by reinsertion.
+    const removed = observer.takeRecords().flatMap(record => [...record.removedNodes]);
+    for (const node of [content, trace, details.parentElement!, details, input, output, copy])
+      expect(removed.includes(node)).toBe(false);
+  } finally { observer.disconnect(); destroyInlineProgress(host); }
+});
+
+it("reconciles changing segment kinds, skipped blanks, keyed steps and optional tool fields", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const paint = (segments: LiveChatSegment[]) => syncInlineProgress(host, {
+    phase: "running", liveText: "", expanded: true, segments, segmentSig: JSON.stringify(segments)
+  }, { setExpanded: vi.fn() });
+  const a = { id: "a", name: "Read", input: "doc" };
+  const b = { id: "b", name: "Find", input: "", output: "match" };
+  paint([{ type: "thinking", text: "old" }, { type: "tools", steps: [a, b] }, { type: "thinking", text: "tail" }]);
+  const content = host.querySelector<HTMLElement>(".miao-inline-work-content")!;
+  const second = content.querySelectorAll("details")[1]!;
+  const output = second.querySelector("pre");
+  second.open = true;
+  const blank = { type: "text", text: " " } as const;
+  paint([blank, { type: "text", text: "new" }, { type: "tools", steps: [
+    { ...b, input: "query" }, { ...a, id: "c", name: "Write" }
+  ] }]);
+  expect([...content.children].map(node => node.getAttribute("data-miao-seg-kind"))).toEqual(["text", "tools"]);
+  expect(content.querySelector(".miao-trace-body")).toBeNull();
+  const prose = content.querySelector(".miao-inline-progress-text")!;
+  const text = prose.firstChild;
+  expect(content.querySelector("details")).toBe(second);
+  expect(second.open).toBe(true);
+  expect(second.querySelectorAll("pre")[1]).toBe(output);
+  expect([...content.querySelectorAll("details")].map(node => node.dataset.miaoStepKey)).toEqual(["b", "c"]);
+  paint([{ type: "text", text: "newer" }, blank, { type: "tools", steps: [b] }]);
+  expect(prose.firstChild).toBe(text);
+  expect(prose.textContent).toBe("newer");
+  expect(content.querySelectorAll("details")).toHaveLength(1);
+  expect(second.querySelector("pre")).toBe(output);
+  expect(second.querySelector(".miao-step-detail small")?.textContent).toBe("输出");
+  paint([{ type: "thinking", text: "final" }, { type: "tools", steps: [{ ...b, output: undefined }] }]);
+  expect(content.querySelector(".miao-step-detail")?.childElementCount).toBe(0);
+  expect(content.querySelector(".miao-inline-progress-text")).toBeNull();
+  paint([{ type: "thinking", text: "only" }]);
+  expect(content.childElementCount).toBe(1);
+  expect(content.textContent).toBe("only");
+  destroyInlineProgress(host);
+});
+
+it("scrolls inline reasoning only in the outer pane while standalone traces still scroll", () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/styles.css", "utf8");
+  document.head.append(style);
+  try {
+    const editor = document.body.appendChild(document.createElement("div"));
+    editor.className = "cm-editor";
+    const pane = editor.appendChild(document.createElement("div"));
+    pane.className = "miao-inline-work-content";
+    const trace = pane.appendChild(document.createElement("div"));
+    trace.className = "miao-trace-body";
+    const standalone = document.body.appendChild(trace.cloneNode() as HTMLElement);
+    expect(getComputedStyle(pane).overflow).toBe("auto");
+    expect(getComputedStyle(trace).overflow).toBe("visible");
+    expect(getComputedStyle(trace).maxHeight).toBe("none");
+    expect(getComputedStyle(standalone).overflow).toBe("auto");
+    expect(getComputedStyle(standalone).maxHeight).toBe("240px");
+  } finally { style.remove(); }
 });
 
 it("ticks elapsed locally and only offers expansion once work exists", () => {

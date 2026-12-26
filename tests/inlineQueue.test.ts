@@ -1,5 +1,6 @@
 /** @vitest-environment happy-dom */
 import { EditorView } from "@codemirror/view";
+import type { Extension } from "@codemirror/state";
 import { expect, it, vi } from "vitest";
 import { agentStatus } from "../src/core/types";
 import { InlineAgent } from "../src/core/inlineAgent";
@@ -152,7 +153,7 @@ it("edits in place during streaming, steers, and keeps queued items accessible a
   }
 });
 
-function mountInline() {
+function mountInline(extra: Extension = []) {
   const board = new PresenceBoard(), report = vi.fn();
   let note = "text";
   let finish!: (result: DocResult) => void;
@@ -164,7 +165,7 @@ function mountInline() {
   const runtime = new RuntimeSelection({ pi: async () => ({ models: [], defaultEfforts: [] }) },
     { agent: "pi", model: "", thinking: "" }, vi.fn());
   const mount = () => new EditorView({ doc: note, parent: document.body,
-    extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report, runtime })] });
+    extensions: [extra, inlineAiEditorExtension({ inline, path: () => "n.md", report, runtime })] });
   let view = mount();
   const session = inline.openCompose("n.md", { from: 0, to: note.length });
   const find = <T extends HTMLElement = HTMLButtonElement>(selector: string) => view.dom.querySelector<T>(selector)!;
@@ -175,6 +176,30 @@ function mountInline() {
     dispose: () => { view.destroy(); view.dom.remove(); inline.dispose(); board.dispose(); }
   };
 }
+
+it("keeps pointer and mouse events on the entire inline card out of CodeMirror", async () => {
+  const handle = vi.fn(() => true);
+  const app = mountInline(EditorView.domEventHandlers({ mousedown: handle, pointerdown: handle }));
+  try {
+    await vi.waitFor(() => expect(app.input()).toBeTruthy());
+    type(app.input(), "start");
+    key(app.input(), "Enter");
+    await vi.waitFor(() => expect(app.execute).toHaveBeenCalledOnce());
+    app.execute.mock.calls[0]![0].onLive({ text: "", segments: [{ type: "thinking", text: "working" }] });
+    app.inline.setExpanded(app.session.id, true);
+    await vi.waitFor(() => expect(app.find(".miao-trace-body")?.textContent).toBe("working"));
+    const press = (target: Node) => {
+      target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+    };
+    press(app.find(".miao-inline-work-content"));
+    press(app.find(".miao-trace-body").firstChild!);
+    press(app.find(".miao-inline-block"));
+    expect(handle).not.toHaveBeenCalled();
+    press(app.find(".cm-line"));
+    expect(handle).toHaveBeenCalledTimes(2);
+  } finally { app.inline.stop(app.session.id); app.dispose(); }
+});
 
 it("aligns the inline composer with chat and recalls the last prompt from an empty box", async () => {
   const app = mountInline();

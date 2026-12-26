@@ -116,9 +116,17 @@ function stepKey(step: ToolStep, index: number): string {
   return step.id || step.name + ":" + index;
 }
 
-function renderToolStep(step: ToolStep, finished: boolean, key: string, open: Set<string>, report?: (error: unknown) => void): HTMLElement {
+function patchTextInPlace(el: HTMLElement, text: string): void {
+  const node = el.firstChild;
+  if (el.childNodes.length === 1 && node instanceof Text && text.startsWith(node.data)) {
+    if (text.length > node.length) node.appendData(text.slice(node.length));
+  } else if (el.textContent !== text) el.textContent = text;
+}
+
+function createToolStep(key: string, open: Set<string>): HTMLDetailsElement {
   const details = document.createElement("details");
   details.className = "miao-tool-step";
+  details.dataset.miaoStepKey = key;
   details.open = open.has(key);
   details.ontoggle = () => {
     if (details.open) open.add(key);
@@ -126,59 +134,80 @@ function renderToolStep(step: ToolStep, finished: boolean, key: string, open: Se
   };
 
   const summary = document.createElement("summary");
-  const pending = step.output === undefined && !step.failed;
   const status = document.createElement("span");
-  status.className = "miao-step-status" + (step.failed ? " is-failed" : "");
-  status.title = step.failed ? tr("失败", "Failed") : pending ? (finished ? tr("未完成", "Incomplete") : tr("运行中", "Running")) : tr("已完成", "Done");
-  if (pending && !finished) {
-    const pulse = document.createElement("i");
-    pulse.className = "miao-pulse";
-    status.append(pulse);
-  } else status.append(svg(step.failed || pending ? "close" : "check", 13));
-
+  status.className = "miao-step-status";
   const name = document.createElement("span");
   name.className = "miao-step-name";
-  name.textContent = step.name + (step.target ? " " + step.target : "");
-
-  summary.append(status, name);
-  if (step.durationMs != null) {
-    const dur = document.createElement("small");
-    dur.textContent = (step.durationMs / 1000).toFixed(1) + "s";
-    summary.append(dur);
-  }
-  summary.append(svg("chevron", 12));
-  details.append(summary);
-
+  summary.append(status, name, svg("chevron", 12));
   const body = document.createElement("div");
   body.className = "miao-step-detail";
-  if (step.input) {
-    const label = document.createElement("small");
-    label.textContent = tr("输入", "Input");
-    const pre = document.createElement("pre");
-    pre.textContent = step.input;
-    body.append(label, pre);
+  details.append(summary, body);
+  return details;
+}
+
+function patchStepField(body: HTMLElement, field: "input" | "output", value: string | undefined): void {
+  let pre = body.querySelector<HTMLPreElement>(`pre[data-miao-field="${field}"]`);
+  if (!value) {
+    pre?.previousElementSibling?.remove();
+    pre?.remove();
+    return;
   }
-  if (step.output) {
+  if (!pre) {
     const label = document.createElement("small");
-    label.textContent = tr("输出", "Output");
-    const pre = document.createElement("pre");
-    pre.textContent = step.output;
-    body.append(label, pre);
+    pre = document.createElement("pre");
+    pre.dataset.miaoField = field;
+    const before = field === "input" ? body.firstElementChild : body.querySelector("button");
+    body.insertBefore(label, before);
+    body.insertBefore(pre, before);
   }
-  if (step.input || step.output) {
-    const copy = document.createElement("button");
+  patchTextInPlace(pre.previousElementSibling as HTMLElement, field === "input" ? tr("输入", "Input") : tr("输出", "Output"));
+  patchTextInPlace(pre, value);
+}
+
+function patchToolStep(details: HTMLDetailsElement, step: ToolStep, finished: boolean, report?: (error: unknown) => void): void {
+  const summary = details.querySelector("summary")!;
+  const pending = step.output === undefined && !step.failed;
+  const status = summary.querySelector<HTMLElement>(".miao-step-status")!;
+  status.classList.toggle("is-failed", !!step.failed);
+  const title = step.failed ? tr("失败", "Failed") : pending ? (finished ? tr("未完成", "Incomplete") : tr("运行中", "Running")) : tr("已完成", "Done");
+  if (status.title !== title) status.title = title;
+  const icon = pending && !finished ? "pulse" : step.failed || pending ? "close" : "check";
+  if (status.dataset.miaoIcon !== icon) {
+    status.dataset.miaoIcon = icon;
+    if (icon === "pulse") {
+      const pulse = document.createElement("i");
+      pulse.className = "miao-pulse";
+      status.replaceChildren(pulse);
+    } else status.replaceChildren(svg(icon, 13));
+  }
+  patchTextInPlace(summary.querySelector<HTMLElement>(".miao-step-name")!, step.name + (step.target ? " " + step.target : ""));
+  let duration = summary.querySelector("small");
+  if (step.durationMs == null) duration?.remove();
+  else {
+    if (!duration) duration = summary.insertBefore(document.createElement("small"), summary.lastElementChild);
+    patchTextInPlace(duration, (step.durationMs / 1000).toFixed(1) + "s");
+  }
+
+  const body = details.querySelector<HTMLElement>(".miao-step-detail")!;
+  patchStepField(body, "input", step.input);
+  patchStepField(body, "output", step.output);
+  let copy = body.querySelector("button");
+  if (!step.input && !step.output) {
+    copy?.remove();
+    return;
+  }
+  if (!copy) {
+    copy = document.createElement("button");
     copy.type = "button";
     copy.className = "miao-text-button miao-inline-copy";
-    copy.textContent = tr("复制", "Copy");
-    copy.onclick = event => {
-      event.preventDefault();
-      event.stopPropagation();
-      void copyText([step.input && tr("输入\n", "Input\n") + step.input, step.output && tr("输出\n", "Output\n") + step.output].filter(Boolean).join("\n\n"), report);
-    };
     body.append(copy);
   }
-  details.append(body);
-  return details;
+  patchTextInPlace(copy, tr("复制", "Copy"));
+  copy.onclick = event => {
+    event.preventDefault();
+    event.stopPropagation();
+    void copyText([step.input && tr("输入\n", "Input\n") + step.input, step.output && tr("输出\n", "Output\n") + step.output].filter(Boolean).join("\n\n"), report);
+  };
 }
 
 /** Match CSS max-height on .miao-inline-work-content / .miao-inline-live. */
@@ -216,39 +245,46 @@ function applyHeightLock(
   }
 }
 
-function transferHeightLock(from: HTMLElement, to: HTMLElement): void {
-  const lock = from.dataset.miaoHeightLock;
-  if (!lock) return;
-  to.dataset.miaoHeightLock = lock;
-  to.style.minHeight = lock + "px";
+function patchToolTrack(track: HTMLElement, steps: ToolStep[], finished: boolean, open: Set<string>, report?: (error: unknown) => void): void {
+  const existing = new Map<string, HTMLDetailsElement>();
+  for (const child of track.children) {
+    const details = child as HTMLDetailsElement;
+    existing.set(details.dataset.miaoStepKey!, details);
+  }
+  steps.forEach((step, index) => {
+    const key = stepKey(step, index);
+    const details = existing.get(key) ?? createToolStep(key, open);
+    existing.delete(key);
+    const current = track.children.item(index);
+    if (current !== details) track.insertBefore(details, current);
+    patchToolStep(details, step, finished, report);
+  });
+  while (track.childElementCount > steps.length) track.lastElementChild!.remove();
 }
 
-function renderWorkContent(segments: LiveChatSegment[], count: number, finished: boolean, open: Set<string>, report?: (error: unknown) => void): HTMLElement {
-  const content = document.createElement("div");
-  content.className = "miao-work-content miao-inline-work-content";
-  content.setAttribute("data-miao-progress-sig", "");
-  for (let index = 0; index < count; index++) {
-    const segment = segments[index]!;
-    if (segment.type === "tools") {
-      const track = document.createElement("div");
-      track.className = "miao-tool-track";
-      segment.steps.forEach((step, stepIndex) => {
-        track.append(renderToolStep(step, finished, stepKey(step, stepIndex), open, report));
-      });
-      content.append(track);
-    } else if (segment.type === "thinking") {
-      const think = document.createElement("div");
-      think.className = "miao-trace-body miao-tool-track miao-prose";
-      think.textContent = segment.text;
-      content.append(think);
-    } else if (segment.text.trim()) {
-      const prose = document.createElement("div");
-      prose.className = "miao-reply-segment miao-inline-progress-text";
-      prose.textContent = segment.text;
-      content.append(prose);
+const segmentClass = {
+  thinking: "miao-trace-body miao-tool-track miao-prose",
+  text: "miao-reply-segment miao-inline-progress-text",
+  tools: "miao-tool-track"
+};
+
+function patchWorkContent(content: HTMLElement, segments: LiveChatSegment[], count: number, finished: boolean, open: Set<string>, report?: (error: unknown) => void): void {
+  let slot = 0;
+  for (const segment of segments.slice(0, count)) {
+    if (segment.type === "text" && !segment.text.trim()) continue;
+    let entry = content.children.item(slot++) as HTMLElement | null;
+    if (entry?.dataset.miaoSegKind !== segment.type) {
+      const next = document.createElement("div");
+      next.className = segmentClass[segment.type];
+      next.dataset.miaoSegKind = segment.type;
+      if (entry) entry.replaceWith(next);
+      else content.append(next);
+      entry = next;
     }
+    if (segment.type === "tools") patchToolTrack(entry, segment.steps, finished, open, report);
+    else patchTextInPlace(entry, segment.text);
   }
-  return content;
+  while (content.childElementCount > slot) content.lastElementChild!.remove();
 }
 
 export function replyProse(segments: LiveChatSegment[] | undefined, liveText: string): string {
@@ -338,13 +374,13 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
   if (expanded) {
     const sig = state.segmentSig + "|" + (finished ? "1" : "0");
     if (!content) {
-      content = renderWorkContent(state.segments ?? [], count, finished, open, handlers.report);
-      content.dataset.miaoProgressSig = sig;
-      host.prepend(content);
-      host.querySelector(".miao-inline-progress-toggle")?.after(content);
-    } else if (content.dataset.miaoProgressSig !== sig) {
-      // Prefer patching text/status in place; full rebuild only when structure signature changes.
-      const prevTop = content.scrollTop;
+      content = document.createElement("div");
+      content.className = "miao-work-content miao-inline-work-content";
+      const toggle = host.querySelector(".miao-inline-progress-toggle");
+      host.insertBefore(content, toggle ? toggle.nextSibling : host.firstChild);
+    }
+    // Even reinserting the same scroller cancels Chromium's active thumb drag.
+    if (content.dataset.miaoProgressSig !== sig) {
       if (selected(content)) {
         // Preserve a selection in this pane only. Even the final frame must
         // catch up on release when no further agent events are expected.
@@ -359,18 +395,13 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
           deferred.delete(host);
         });
       } else {
-        const next = renderWorkContent(state.segments ?? [], count, finished, open, handlers.report);
-        next.dataset.miaoProgressSig = sig;
-        transferHeightLock(content, next);
-        content.replaceWith(next);
-        next.scrollTop = prevTop;
-        content = next;
+        patchWorkContent(content, state.segments ?? [], count, finished, open, handlers.report);
+        content.dataset.miaoProgressSig = sig;
       }
     }
     applyHeightLock(content, lockHeight, INLINE_WORK_MAX_HEIGHT);
   } else {
     content?.remove();
-    content = null;
   }
 
   // Before a tool finishes, the live prose may already be in the expanded timeline.

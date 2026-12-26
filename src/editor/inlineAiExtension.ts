@@ -638,12 +638,9 @@ class InlineBlock extends WidgetType {
     render(null, dom);
   }
 
-  override ignoreEvent(event: Event): boolean {
-    const target = event.target;
-    if (!(target instanceof Element)) return false;
-    // Let the browser own selections and clipboard events inside the widget.
-    // CodeMirror otherwise selects (and copies) the underlying note line.
-    return !!target.closest("textarea, input, button, details, summary, .miao-menu-host, .miao-runtime-selector, .miao-inline-question, .miao-inline-progress");
+  override ignoreEvent(): boolean {
+    // Leave selection and native scrollbar drags anywhere in the card to the browser.
+    return true;
   }
 
   private render(root: HTMLElement): void {
