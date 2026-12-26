@@ -13,6 +13,7 @@ export async function loadPlugin() {
     await writeFile(stub, `class MarkdownView {}
     class TFile {}
     module.exports = {
+      requireApiVersion: () => true,
       Plugin: class { static MarkdownView = MarkdownView; static TFile = TFile; }, MarkdownView, TFile, ItemView: class {}, PluginSettingTab: class {}, Modal: class { constructor() {} open() {} close() {} },
       Notice: class {
         constructor(message) {

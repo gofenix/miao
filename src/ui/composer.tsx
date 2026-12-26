@@ -125,9 +125,10 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
       if (area.current.style.height) area.current.style.height = "";
       return;
     }
-    if (empty) { area.current.style.height = "0px"; return; }
+    const reset = "0px";
+    if (empty) { area.current.style.height = reset; return; }
     const previous = area.current.style.height;
-    area.current.style.height = "0px";
+    area.current.style.height = reset;
     const next = area.current.scrollHeight + "px";
     area.current.style.height = previous === next ? previous : next;
   }, [draft.epoch, draft.text, draft.chips.length, editing?.text, preserveHeightOnSubmit, empty]);

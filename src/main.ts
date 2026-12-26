@@ -8,7 +8,7 @@ import { localAccess } from "./runtime/localAccess";
 import type { PermissionAsk } from "./runtime/acpAdapter";
 import { realpath } from "node:fs/promises";
 import {
-  addIcon, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, Vault, normalizePath, setIcon, type Editor, type TAbstractFile
+  addIcon, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, Vault, normalizePath, requireApiVersion, setIcon, type Editor, type TAbstractFile
 } from "obsidian";
 import { commentEditorExtension, nestedEditor, focusEditorDraft, revealEditorComment } from "./editor/floatingCommentLayer";
 import type { CommentBridge } from "./editor/commentRail";
@@ -242,7 +242,7 @@ export default class MiaoPlugin extends Plugin {
     if (!(adapter instanceof FileSystemAdapter)) throw new Error("Miao 仅支持桌面端笔记库。");
     const plugins = normalizePath(this.app.vault.configDir + "/plugins");
     if (this.manifest.id === "miao" && await adapter.exists(plugins + "/miao-obsidian/manifest.json")) {
-      const message = "检测到旧版 Miao。请先停用旧版，然后：1. 备份并改名 .obsidian/plugins/miao-obsidian 为 miao；2. 只覆盖 manifest.json、main.js、styles.css；3. 重新启用 Miao。";
+      const message = `检测到旧版 Miao。请先停用旧版，然后：1. 备份并改名 ${plugins}/miao-obsidian 为 miao；2. 只覆盖 manifest.json、main.js、styles.css；3. 重新启用 Miao。`;
       new Notice(message, 12000);
       throw new Error(message);
     }
@@ -300,14 +300,17 @@ export default class MiaoPlugin extends Plugin {
     // execution permissions from files synced or copied into a vault.
     const localKey = "miao-obsidian:companion:1";
     const fallbackKey = localKey + ":" + this.adapter.getBasePath();
-    const local = typeof this.app.loadLocalStorage === "function";
     let saved;
     try {
-      saved = local ? this.app.loadLocalStorage(localKey) : JSON.parse(localStorage.getItem(fallbackKey) || "null");
+      saved = requireApiVersion("1.8.7") && typeof this.app.loadLocalStorage === "function"
+        ? this.app.loadLocalStorage(localKey)
+        : JSON.parse(localStorage.getItem(fallbackKey) || "null");
       if (saved && (!Array.isArray(saved.watches) || !Array.isArray(saved.findings))) saved = undefined;
     } catch { this.report("无法读取本机的跟进记录。"); }
     this.companion = new Companion({
-      save: data => local ? this.app.saveLocalStorage(localKey, data) : localStorage.setItem(fallbackKey, JSON.stringify(data)),
+      save: data => requireApiVersion("1.8.7") && typeof this.app.saveLocalStorage === "function"
+        ? this.app.saveLocalStorage(localKey, data)
+        : localStorage.setItem(fallbackKey, JSON.stringify(data)),
       stamp: paths => paths.map(p => {
         const f = this.markdownFile(p);
         return [f.stat.ctime, f.stat.mtime, f.stat.size].join("/");
@@ -640,7 +643,6 @@ export default class MiaoPlugin extends Plugin {
     this.codex.dispose();
     this.claude.dispose();
     if (this.float) { unmount(this.float); this.float.remove(); }
-    if (this.storage) for (const type of [CHAT_VIEW, COMMENT_VIEW]) this.app.workspace.detachLeavesOfType(type);
     for (const draft of this.chatDrafts.values()) draft.dispose(this.actions);
     for (const key of this.commentDrafts.keys()) this.dropCommentDraft(key);
   }

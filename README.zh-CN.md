@@ -24,7 +24,7 @@ Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机�
 
 ## 当前形态与路线图
 
-- **现已可用 — Obsidian 桌面版（0.1.0）**：完整支持上述能力，适用于 Obsidian 1.5.0 及以上版本。
+- **现已可用 — Obsidian 桌面版（0.1.1）**：完整支持上述能力，适用于 Obsidian 1.5.0 及以上版本。
 - **下一步 — 独立桌面版**：直接打开任意本地 Markdown 目录（天然兼容现有 Obsidian Vault，零迁移成本），复用同一套与宿主解耦的核心与 Agent 运行时。
 
 ## 安装使用
@@ -34,7 +34,7 @@ Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机�
 > [!IMPORTANT]
 > Miao 使用本机已登录的 AI 工具。默认开启「完全访问权限」，搭档可能执行命令或读写笔记库外的文件。可以在插件设置页底部关闭。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
 
-1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/miao)，到 [Releases](https://github.com/gofenix/miao/releases) 下载 `0.1.0` 的三个文件，也可以下载代码压缩包自行解压获取。
+1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/miao)，到 [Releases](https://github.com/gofenix/miao/releases) 下载 `0.1.1` 的三个文件，也可以下载代码压缩包自行解压获取。
 2. 在笔记库的 `.obsidian/plugins/` 里新建 `miao` 文件夹，把下面三个文件放进去。旧版用户请先[迁移原目录](docs/guide.md#从旧版升级)。
 
    ```text
@@ -47,6 +47,11 @@ Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机�
 3. 重启 Obsidian，在「设置 → 第三方插件」里启用 Miao。打开「设置 → Miao」，点「检测」。
 
 [使用指南](docs/guide.md) · [开发与验收](docs/guide.md#开发与验收) · [反馈问题](https://github.com/gofenix/miao/issues)
+
+## 网络、账号与本地访问说明
+
+- **网络通信与账号**：Miao 本身不发起任何直接外部网络请求，也不包含遥测或埋点。它只调用你本机安装的 AI CLI（`Pi`、`Claude Code`、`Codex`、`Antigravity` 或 `OpenCode`），由对应 CLI 使用你自己的账号或 API 凭据，将提示词与相关笔记上下文发送到你配置的模型服务商。
+- **笔记库外文件访问**：除了开启「完全访问权限」（可在设置页底部关闭）时 Agent 可能执行的命令与文件读写外，Miao 会将内置辅助脚本（`miao-history.cjs`、`miao-history-pi.js`）释放到 `~/.config/miao/helpers/`，并在系统临时目录创建临时文件夹用于差异比对、撤销及单轮 MCP 工具通信。
 
 ## License
 

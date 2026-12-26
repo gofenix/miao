@@ -46,7 +46,7 @@ function controls(view: EditorView, host: DOMRect, layer: HTMLElement, box: Box,
     run: entry.actions.viewProcess
   });
   if (jump) actions.unshift(jump);
-  if (entry.actions.undo) actions.push({ label: jump ? "撤销本轮" : "撤销", run: entry.actions.undo });
+  if (entry.actions.undo) { const undo = entry.actions.undo; actions.push({ label: jump ? "撤销本轮" : "撤销", run: () => { void undo(); } }); }
   actions.push({ label: "继续调整", run: entry.actions.continueAdjust });
   const bar = doc.createElement("div");
   bar.className = "miao-slash-toolbar miao-slash-applied-toolbar";

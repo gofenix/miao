@@ -148,14 +148,16 @@ export function CopyMessage({ text, actions }: { text: string; actions: UIAction
   if (!text) return null;
   const label = copied ? "已复制" : "复制原文";
   return <button type="button" class="miao-icon-button miao-copy-message" aria-label={label}
-    onClick={async event => {
-      try {
-        const win = event.currentTarget.ownerDocument.defaultView!;
-        await win.navigator.clipboard.writeText(text);
-        clearTimeout(timer.current);
-        setCopied(true);
-        timer.current = setTimeout(() => setCopied(false), 1500);
-      } catch (error) { actions.report(error); }
+    onClick={event => {
+      const win = event.currentTarget.ownerDocument.defaultView!;
+      void (async () => {
+        try {
+          await win.navigator.clipboard.writeText(text);
+          clearTimeout(timer.current);
+          setCopied(true);
+          timer.current = setTimeout(() => setCopied(false), 1500);
+        } catch (error) { actions.report(error); }
+      })();
     }}><Icon name={copied ? "check" : "copy"} size={14} /></button>;
 }
 function ToolRow({ step, finished }: { step: ToolStep; finished: boolean }) {

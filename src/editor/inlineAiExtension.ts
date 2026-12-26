@@ -149,7 +149,7 @@ function sameQueue(a: InlinePaint["queue"], b: InlinePaint["queue"]): boolean {
 
 type PanelProps = { paint: InlinePaint; actions: InlineActions };
 
-const macMod = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform + navigator.userAgent);
+const macMod = typeof process !== "undefined" && process.platform === "darwin";
 const steerHint = macMod ? "⌘↵" : "Ctrl+↵";
 
 function copyMessage(text: string, report: InlineActions["report"]) {
@@ -194,7 +194,8 @@ function growInlineInput(input: HTMLTextAreaElement) {
     return;
   }
   const previous = input.style.height;
-  input.style.height = "0px";
+  const reset = "0px";
+  input.style.height = reset;
   const next = Math.min(144, input.scrollHeight) + "px";
   input.style.height = previous === next ? previous : next;
 }
