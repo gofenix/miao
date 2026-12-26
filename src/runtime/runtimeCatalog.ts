@@ -55,40 +55,60 @@ export function parseAgyModelList(text: string): RuntimeModel[] {
   return [...models.values()];
 }
 
+function parseOpenCodeRows(rows: unknown[]): RuntimeModel[] {
+  const models = new Map<string, RuntimeModel>();
+  for (const raw of rows) {
+    const row = raw as { enabled?: unknown; type?: unknown; providerID?: unknown; id?: unknown; name?: unknown; variants?: unknown } | null | undefined;
+    if (row?.enabled === false || row?.type && row.type !== "chat" ||
+        typeof row?.providerID !== "string" || typeof row.id !== "string") continue;
+    const id = row.providerID + "/" + row.id;
+    if (!/^[\w.-]+\/[^\s/][^\s]*$/.test(id) || isAgyModel(id) || models.has(id)) continue;
+    const levels = new Set<string>();
+    if (Array.isArray(row.variants)) for (const variant of row.variants) {
+      if (typeof variant?.id === "string" && variant.id && variant.id !== "default") levels.add(variant.id);
+    }
+    const provider = id.slice(0, id.indexOf("/"));
+    models.set(id, { id, provider, name: typeof row.name === "string" && row.name ? row.name : id, efforts: [...levels] });
+  }
+  return [...models.values()].sort((a, b) => Number(b.provider === "opencode") - Number(a.provider === "opencode"));
+}
+
+function parseOpenCodeApi(text: string): { models: RuntimeModel[]; empty: boolean } | undefined {
+  let rows: unknown;
+  try { rows = JSON.parse(text)?.data; } catch { return undefined; }
+  if (!Array.isArray(rows)) return undefined;
+  return { models: parseOpenCodeRows(rows), empty: rows.length === 0 };
+}
+
 // OpenCode 2 exposes configured model aliases and per-model variants. The
 // modelID can point to a different upstream ID, so ACP needs providerID/id.
 export function parseOpenCodeModels(text: string, plain = false): RuntimeModel[] {
-  const models = new Map<string, RuntimeModel>();
-  const add = (id: string, name?: string, efforts: string[] = []) => {
-    if (!/^[\w.-]+\/[^\s/][^\s]*$/.test(id) || isAgyModel(id) || models.has(id)) return;
-    const provider = id.slice(0, id.indexOf("/"));
-    models.set(id, { id, provider, name: name || id, efforts });
-  };
-  if (plain) {
-    for (const line of text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split(/\r?\n/)) add(line.trim());
-  } else {
+  if (!plain) {
     const rows = JSON.parse(text)?.data;
-    if (!Array.isArray(rows)) return [];
-    for (const row of rows) {
-      if (row?.enabled === false || row?.type && row.type !== "chat" ||
-          typeof row?.providerID !== "string" || typeof row.id !== "string") continue;
-      const levels = new Set<string>();
-      if (Array.isArray(row.variants)) for (const variant of row.variants) {
-        if (typeof variant?.id === "string" && variant.id && variant.id !== "default") levels.add(variant.id);
-      }
-      add(row.providerID + "/" + row.id, typeof row.name === "string" ? row.name : undefined, [...levels]);
-    }
+    return Array.isArray(rows) ? parseOpenCodeRows(rows) : [];
+  }
+  const models = new Map<string, RuntimeModel>();
+  for (const line of text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split(/\r?\n/)) {
+    const id = line.trim();
+    if (!/^[\w.-]+\/[^\s/][^\s]*$/.test(id) || isAgyModel(id) || models.has(id)) continue;
+    const provider = id.slice(0, id.indexOf("/"));
+    models.set(id, { id, provider, name: id, efforts: [] });
   }
   return [...models.values()].sort((a, b) => Number(b.provider === "opencode") - Number(a.provider === "opencode"));
 }
 
 const TTL = 5 * 60_000;
 const MAX_OUTPUT = 4 * 1024 * 1024;
+const OPENCODE_WARMUP_DELAYS = [300, 600, 1200];
 export class CliRuntimeCatalog {
   private readonly cache = new Map<string, { expires: number; result: Promise<RuntimeCatalogSnapshot> }>();
   private readonly probes = new Map<string, () => void>();
   private closed = false;
-  constructor(private readonly agent: "pi" | "agy" | "opencode", private readonly now = Date.now) {}
+  constructor(
+    private readonly agent: "pi" | "agy" | "opencode",
+    private readonly now = Date.now,
+    private readonly retryDelays: readonly number[] = OPENCODE_WARMUP_DELAYS
+  ) {}
   private get empty(): RuntimeCatalogSnapshot {
     return this.agent === "pi" ? EMPTY_PI_CATALOG : { models: [], defaultEfforts: [] };
   }
@@ -99,10 +119,18 @@ export class CliRuntimeCatalog {
     this.probes.get(binary)?.();
     const probe = async (): Promise<RuntimeCatalogSnapshot> => {
       if (this.agent === "opencode") {
-        let models = await this.capture(binary, ["api", "model.list"], options.env)
-          .then(text => parseOpenCodeModels(text)).catch(() => []);
+        const current = () => !this.closed && this.cache.get(binary)?.result === result;
+        let models: RuntimeModel[] = [];
+        for (let attempt = 0; ; attempt++) {
+          const parsed = await this.capture(binary, ["api", "model.list"], options.env)
+            .then(parseOpenCodeApi, () => undefined);
+          if (!parsed) break;
+          models = parsed.models;
+          if (models.length || !parsed.empty || attempt >= this.retryDelays.length || !current()) break;
+          if (!(await this.wait(binary, this.retryDelays[attempt]!)) || !current()) break;
+        }
         // Older releases only support "models". Never restart an invalidated probe.
-        if (!models.length && this.cache.get(binary)?.result === result) {
+        if (!models.length && current()) {
           models = parseOpenCodeModels(await this.capture(binary, ["models"], options.env), true);
         }
         return { models, defaultEfforts: [] };
@@ -127,6 +155,21 @@ export class CliRuntimeCatalog {
   invalidate(): void {
     for (const stop of this.probes.values()) stop();
     this.cache.clear();
+  }
+  private wait(binary: string, ms: number): Promise<boolean> {
+    return new Promise(resolve => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.probes.get(binary) === cancel) this.probes.delete(binary);
+        resolve(ok);
+      };
+      const cancel = () => done(false);
+      const timer = setTimeout(() => done(true), ms);
+      this.probes.set(binary, cancel);
+    });
   }
   private capture(binary: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
     return new Promise((resolve, reject) => {

@@ -1,36 +1,51 @@
 <div align="center">
   <img src="assets/miao-animated.svg" alt="Miao" width="136">
   <h1>Miao</h1>
-  <p><b>和 AI 一起写作的 Obsidian 插件</b></p>
-  <p><a href="#安装使用">安装使用</a> · <a href="docs/guide.md">使用指南</a> · <a href="docs/guide.md#数据与执行边界">数据与权限</a> · <a href="https://github.com/gofenix/MiaoObsidian/issues">反馈问题</a></p>
+  <p><b>Write with AI teammates on local Markdown.</b></p>
+  <p>English | <a href="README.zh-CN.md">中文</a> · <a href="#install-obsidian-edition">Install</a> · <a href="#current-host--roadmap">Roadmap</a> · <a href="docs/guide.md">Guide (ZH)</a> · <a href="docs/guide.md#数据与执行边界">Data &amp; Permissions</a> · <a href="https://github.com/gofenix/miao/issues">Issues</a></p>
 </div>
 
-一直觉得，和 AI 一起写东西，应该和同事一起编辑文档差不多。
+Writing with AI should feel like editing a document with a colleague.
 
-可以在同一篇文档里各写各的，可以选中一段文字，@ 对方讨论几句，也可以直接动手修改。
+You can work in the same file at the same time, highlight a passage to `@Claude` or `@Codex` in the margin, draft inline with `/ai`, or chat across your notes.
 
-Miao 就是这样一个小插件。
+Miao reuses the AI CLIs already signed in on your machine — no separate Miao account or proxy. **Obsidian is the first available host; a standalone desktop app opening any local Markdown folder is next.**
 
-<img src="assets/co-writing.png" width="1040" alt="在 Obsidian 里选中《末班船》中的一句话，在旁边和 Claude 讨论怎么改。">
+<img src="assets/co-writing.png" width="1040" alt="Discussing a highlighted line in a Markdown note alongside Claude in Miao.">
 
-## 特点
+## Features
 
-- **行内写作**　输入 `/ai`，选「AI 写作」，从光标处续写或改写选中的段落。没开启斜杠命令时，也可以从命令面板打开。
-- **评论**　选中文字，在旁边 `@Claude` 或 `@Codex`，可以在同一条评论里和它们讨论。选「仅保存评论」就只留给自己。
-- **共同编辑**　AI 写的时候，你可以继续改别处。改动直接写进笔记。如果恰好改了同一段，Miao 会保留你的文字，把 AI 的修改存成草稿。想怎么改，接着在原处说就好。
-- **查看修改**　段落旁会显示最后修改的人或 AI。把鼠标移到刚改过的地方，可以继续调整，也可以撤销这次修改。
-- **笔记库对话**　点左侧的小猫，可以让 AI 查找旧笔记、整理资料，或同时修改几篇笔记。
-- **让同事接着看**　有新回复时小猫会轻轻示意。你也可以请搭档在之后几天帮你盯着某篇笔记，有变化再回来告诉你。
+- **Inline co-writing** — Type `/ai` (or open from the command palette) to continue from your cursor or rewrite a selection in place.
+- **Margin comments** — Select a passage and `@Claude`, `@Codex`, or another teammate to discuss and edit right beside the text. Multiple agents can join the same thread with their own sessions, or save a note just for yourself.
+- **Simultaneous editing** — Keep editing while an agent writes. Changes apply directly to your note; if you both touch the same passage, a three-way merge keeps your text and saves the agent's edit as a draft so you can iterate in place.
+- **Authorship & undo** — Each paragraph shows who last edited it (you or an agent). Hover recent edits to inspect the run, ask for adjustments, or undo.
+- **Vault chat** — Click the cat icon to search older notes, gather context, or edit multiple files in one conversation.
+- **Follow-ups** — The cat icon quietly indicates new replies or items needing attention. You can also ask an agent to keep an eye on a note over the next few days and report back if something changes.
 
-## 安装使用
+## Supported Agents
 
-需要 Obsidian 桌面版 1.5.0 或更高版本。Miao 支持 Pi、Claude Code、Codex、Antigravity 和 OpenCode。安装前，先确认其中一个能在终端里正常对话。
+Miao runs locally installed CLI agents using your existing login and model configuration:
+
+- **Pi** (`pi`)
+- **Claude Code** (`claude`)
+- **Codex** (`codex`)
+- **Antigravity** (`agy acp`)
+- **OpenCode** (`opencode acp`)
+
+## Current Host & Roadmap
+
+- **Available now — Obsidian Desktop (0.1.0)** — All features above for Obsidian Desktop 1.5.0+.
+- **Next — Standalone Desktop App** — Open any local Markdown folder directly (compatible with existing Obsidian vaults, zero migration), built on the same host-agnostic core (`src/core`) and agent runtime (`src/runtime`).
+
+## Install (Obsidian Edition)
+
+Requires Obsidian Desktop 1.5.0+ and at least one supported CLI working in your terminal.
 
 > [!IMPORTANT]
-> Miao 使用本机已登录的 AI 工具。默认开启「完全访问权限」，搭档可能执行命令或读写笔记库外的文件。可以在插件设置页底部关闭。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
+> Miao runs the AI CLIs signed in on your machine. **Full Access** is enabled by default, allowing agents to run commands or read/write files outside your vault. You can turn it off at the bottom of Miao's settings. Consider trying it in a test vault first — see [Data & Permissions (ZH)](docs/guide.md#数据与执行边界).
 
-1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/MiaoObsidian)，下载最新代码压缩包，或到 Releases 取现成文件。解压后就能找到编译好的插件文件。
-2. 在笔记库的 `.obsidian/plugins/` 里新建 `miao` 文件夹，把下面三个文件放进去。旧版用户请先[迁移原目录](docs/guide.md#从旧版升级)。
+1. Download the three files from the `0.1.0` [GitHub Release](https://github.com/gofenix/miao/releases) (or extract them from the repository archive).
+2. Create a `miao` folder inside your vault's `.obsidian/plugins/` directory and copy them in. Upgrading from the old `miao-obsidian` ID? See the [migration guide (ZH)](docs/guide.md#从旧版升级).
 
    ```text
    miao/
@@ -39,6 +54,22 @@ Miao 就是这样一个小插件。
    └── styles.css
    ```
 
-3. 重启 Obsidian，在「设置 → 第三方插件」里启用 Miao。打开「设置 → Miao」，点「检测」。
+3. Restart Obsidian, enable **Miao** under **Settings → Community plugins**, then open **Settings → Miao** and click **Detect** (检测).
 
-[使用指南](docs/guide.md) · [开发与验收](docs/guide.md#开发与验收) · [反馈问题](https://github.com/gofenix/MiaoObsidian/issues)
+## Development
+
+Requires Node.js 20+.
+
+```sh
+npm ci
+npm run typecheck
+npm run build
+npm test
+npm run preview
+```
+
+Open `preview/dist/index.html` after `npm run preview` to explore the standalone CodeMirror 6 workspace prototype with mock agents. See [Guide (ZH)](docs/guide.md#开发与验收) for full verification details.
+
+## License
+
+[MIT](LICENSE)

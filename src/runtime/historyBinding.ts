@@ -184,12 +184,12 @@ export async function bindConversation(
     const mcpConfigFile = path.join(root, "mcp.json");
     if (readLatest && request.mcpConfigFile) {
       stopReader = await serveCurrentNote(conversation, readLatest).catch(error => {
-        console.warn("MiaoObsidian: live note reader unavailable", error);
+        console.warn("Miao: live note reader unavailable", error);
         return undefined;
       });
       if (stopReader && act) {
         stopActions = await serveTurnActions(conversation, act).catch(error => {
-          console.warn("MiaoObsidian: comment action unavailable", error);
+          console.warn("Miao: comment action unavailable", error);
           return undefined;
         });
       }

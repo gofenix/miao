@@ -105,7 +105,7 @@ class PermissionModal extends Modal {
   }
 }
 
-export default class MiaoObsidian extends Plugin {
+export default class MiaoPlugin extends Plugin {
   private preferences = normalizeSettings(undefined);
   private readonly saves = new Serial();
   private readonly discovery = new RuntimeDiscovery();
@@ -376,7 +376,7 @@ export default class MiaoObsidian extends Plugin {
       const edit = reply.editRecord;
       if (this.disposed || !edit) return;
       try { this.showCommentEdit(thread.id, reply.id, path, thread, reply); }
-      catch (error) { console.warn("MiaoObsidian: cannot display comment edit", error); }
+      catch (error) { console.warn("Miao: cannot display comment edit", error); }
       if (!reply.agent) return;
       const before = edit.beforeApply ?? edit.base;
       const ask = thread.messages[firstAsk(thread.messages, thread.messages.indexOf(reply))];
@@ -890,7 +890,7 @@ export default class MiaoObsidian extends Plugin {
       }
       await this.executeRuntime(cwd, request, observer);
     } finally {
-      if (binding) await binding.dispose().catch(error => console.warn("MiaoObsidian: conversation binding cleanup failed", error));
+      if (binding) await binding.dispose().catch(error => console.warn("Miao: conversation binding cleanup failed", error));
     }
   }
   private async executeRuntime(cwd: string, request: TurnRequest, observer: RuntimeObserver): Promise<void> {
@@ -1099,7 +1099,7 @@ export default class MiaoObsidian extends Plugin {
     // The body is already persisted. A stale editor or unavailable Notice
     // must not turn a successful write into a conflict with a second draft.
     try { this.presentInlineEdit(notice); }
-    catch (error) { console.warn("MiaoObsidian: cannot display inline edit", error); }
+    catch (error) { console.warn("Miao: cannot display inline edit", error); }
   }
 
   private presentInlineEdit(notice: import("./core/inlineAgent").InlineAppliedNotice): void {

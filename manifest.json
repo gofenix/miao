@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "minAppVersion": "1.5.0",
   "description": "Write alongside AI agents in your notes, discuss selected passages, and chat across your vault.",
-  "author": "MiaoObsidian",
-  "authorUrl": "https://github.com/gofenix/MiaoObsidian",
+  "author": "gofenix",
+  "authorUrl": "https://github.com/gofenix/miao",
   "isDesktopOnly": true
 }

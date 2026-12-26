@@ -28,7 +28,7 @@ async function mcpConfigFromFile(file: string | undefined, _fullAccess: boolean)
   }
 }
 
-const init = { id: 1, method: "initialize", params: { clientInfo: { name: "miao_obsidian", title: "MiaoObsidian", version: "1" } } };
+const init = { id: 1, method: "initialize", params: { clientInfo: { name: "miao", title: "Miao", version: "1" } } };
 const args = ["app-server", "--listen", "stdio://"];
 function check(frame: Frame, send: (frame: Frame) => void): boolean {
   if (frame.error) throw new Error(str(obj(frame.error).message) || "Codex 请求失败。");

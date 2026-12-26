@@ -1,0 +1,53 @@
+<div align="center">
+  <img src="assets/miao-animated.svg" alt="Miao" width="136">
+  <h1>Miao</h1>
+  <p><b>和 AI 同事一起写本地文档</b></p>
+  <p><a href="README.md">English</a> | 中文 · <a href="#安装使用">安装使用</a> · <a href="#当前形态与路线图">路线图</a> · <a href="docs/guide.md">使用指南</a> · <a href="docs/guide.md#数据与执行边界">数据与权限</a> · <a href="https://github.com/gofenix/miao/issues">反馈问题</a></p>
+</div>
+
+一直觉得，和 AI 一起写东西，应该和同事一起编辑文档差不多。
+
+可以在同一篇文档里各写各的，可以选中一段文字，@ 对方讨论几句，也可以直接动手修改。
+
+Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机已登录的 AI CLI（Pi、Claude Code、Codex、Antigravity、OpenCode）。**Obsidian 是第一个可用宿主，独立桌面版正在路线图上。**
+
+<img src="assets/co-writing.png" width="1040" alt="选中《末班船》中的一句话，在旁边和 Claude 讨论怎么改。">
+
+## 特点
+
+- **行内写作**　输入 `/ai`，选「AI 写作」，从光标处续写或改写选中的段落。没开启斜杠命令时，也可以从命令面板打开。
+- **评论**　选中文字，在旁边 `@Claude` 或 `@Codex`，可以在同一条评论里和它们讨论。选「仅保存评论」就只留给自己。
+- **共同编辑**　AI 写的时候，你可以继续改别处。改动直接写进笔记。如果恰好改了同一段，Miao 会保留你的文字，把 AI 的修改存成草稿。想怎么改，接着在原处说就好。
+- **查看修改**　段落旁会显示最后修改的人或 AI。把鼠标移到刚改过的地方，可以继续调整，也可以撤销这次修改。
+- **笔记库对话**　点左侧的小猫，可以让 AI 查找旧笔记、整理资料，或同时修改几篇笔记。
+- **让同事接着看**　有新回复时小猫会轻轻示意。你也可以请搭档在之后几天帮你盯着某篇笔记，有变化再回来告诉你。
+
+## 当前形态与路线图
+
+- **现已可用 — Obsidian 桌面版（0.1.0）**：完整支持上述能力，适用于 Obsidian 1.5.0 及以上版本。
+- **下一步 — 独立桌面版**：直接打开任意本地 Markdown 目录（天然兼容现有 Obsidian Vault，零迁移成本），复用同一套与宿主解耦的核心与 Agent 运行时。
+
+## 安装使用
+
+需要 Obsidian 桌面版 1.5.0 或更高版本。Miao 支持 Pi、Claude Code、Codex、Antigravity 和 OpenCode。安装前，先确认其中一个能在终端里正常对话。
+
+> [!IMPORTANT]
+> Miao 使用本机已登录的 AI 工具。默认开启「完全访问权限」，搭档可能执行命令或读写笔记库外的文件。可以在插件设置页底部关闭。建议先用测试库试用，详见[数据与权限](docs/guide.md#数据与执行边界)。
+
+1. 打开 [Miao 的 GitHub 仓库](https://github.com/gofenix/miao)，到 [Releases](https://github.com/gofenix/miao/releases) 下载 `0.1.0` 的三个文件，也可以下载代码压缩包自行解压获取。
+2. 在笔记库的 `.obsidian/plugins/` 里新建 `miao` 文件夹，把下面三个文件放进去。旧版用户请先[迁移原目录](docs/guide.md#从旧版升级)。
+
+   ```text
+   miao/
+   ├── manifest.json
+   ├── main.js
+   └── styles.css
+   ```
+
+3. 重启 Obsidian，在「设置 → 第三方插件」里启用 Miao。打开「设置 → Miao」，点「检测」。
+
+[使用指南](docs/guide.md) · [开发与验收](docs/guide.md#开发与验收) · [反馈问题](https://github.com/gofenix/miao/issues)
+
+## License
+
+[MIT](LICENSE)

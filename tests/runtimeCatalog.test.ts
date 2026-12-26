@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,6 +140,74 @@ it.skipIf(process.platform === "win32")("falls back to OpenCode models without i
       defaultEfforts: [],
       status: "ready"
     });
+  } finally {
+    catalog.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")("retries OpenCode api model.list when cold daemon returns empty data before falling back", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "miao-opencode-retry-"));
+  const catalog = new CliRuntimeCatalog("opencode", Date.now, [10, 20]);
+  try {
+    const countFile = join(dir, "count");
+    const binary = join(dir, "opencode");
+    const payload = JSON.stringify({
+      data: [{
+        providerID: "opencode",
+        id: "deepseek-v4.1-flash-free",
+        type: "chat",
+        enabled: true,
+        name: "DeepSeek V4.1 Flash 1214 Free",
+        variants: [{ id: "low" }, { id: "high" }, { id: "max" }]
+      }]
+    });
+    await writeFile(binary, [
+      "#!/bin/sh",
+      'if [ "$1" = models ]; then exit 99; fi',
+      `n=$(cat "${countFile}" 2>/dev/null || echo 0)`,
+      'n=$((n + 1))',
+      `echo "$n" > "${countFile}"`,
+      'if [ "$n" -eq 1 ]; then',
+      '  printf \'%s\\n\' \'{"location":{"directory":"/tmp"},"data":[]}\'',
+      'else',
+      `  printf '%s\\n' '${payload}'`,
+      'fi'
+    ].join("\n") + "\n", { mode: 0o700 });
+    expect(await catalog.load(binary)).toEqual({
+      models: [{
+        provider: "opencode",
+        id: "opencode/deepseek-v4.1-flash-free",
+        name: "DeepSeek V4.1 Flash 1214 Free",
+        efforts: ["low", "high", "max"]
+      }],
+      defaultEfforts: [],
+      status: "ready"
+    });
+  } finally {
+    catalog.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")("cancels pending OpenCode warmup retry when invalidated or disposed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "miao-opencode-cancel-"));
+  const catalog = new CliRuntimeCatalog("opencode", Date.now, [5000]);
+  try {
+    const marker = join(dir, "models-called");
+    const binary = join(dir, "opencode");
+    await writeFile(binary, [
+      "#!/bin/sh",
+      `if [ "$1" = models ]; then echo yes > "${marker}"; exit 0; fi`,
+      'printf \'%s\\n\' \'{"data":[]}\''
+    ].join("\n") + "\n", { mode: 0o700 });
+    const started = Date.now();
+    const pending = catalog.load(binary);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    catalog.dispose();
+    expect(await pending).toEqual({ models: [], defaultEfforts: [], status: "error" });
+    expect(Date.now() - started).toBeLessThan(2000);
+    await expect(access(marker)).rejects.toThrow();
   } finally {
     catalog.dispose();
     await rm(dir, { recursive: true, force: true });
