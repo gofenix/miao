@@ -17,7 +17,9 @@ it.each([
 ])("renders settings, CLI status and permission controls in %s", (locale, access, missing, lastUsed) => {
   setLanguage(locale);
   const preferences = structuredClone(DEFAULT_SETTINGS);
+  preferences.codexPath = "/private/user/bin/codex";
   const host: SettingsAgentsHost = {
+    issueEnvironment: "Miao 0.1.4 · Obsidian 1.16.2 · macOS",
     preferences, fullAccess: true, enabledCount: 5, expanded: "pi",
     runtime: new RuntimeSelection({}, { agent: "pi", model: "", thinking: "" }, vi.fn(), preferences.defaults),
     availability: { pi: { status: "missing" }, claude: { status: "unknown" }, codex: { status: "unknown" },
@@ -29,6 +31,19 @@ it.each([
   act(() => render(<SettingsPage host={host} />, root));
   expect(root.textContent).toContain(lastUsed);
   expect(root.textContent).toContain(missing);
+  const links = Array.from(root.querySelectorAll<HTMLAnchorElement>(".miao-feedback-links a"));
+  expect(links.map(link => link.textContent)).toEqual(locale === "en"
+    ? ["Report a bug", "Request a feature", "View issues"] : ["报告问题", "功能建议", "查看反馈"]);
+  const issues = "https://github.com/gofenix/miao/issues";
+  const bug = new URL(links[0]!.href);
+  expect(bug.origin + bug.pathname).toBe(issues + "/new");
+  expect([...bug.searchParams]).toEqual([["template", "bug.yml"], ["environment", host.issueEnvironment]]);
+  expect(links[1]!.href).toBe(issues + "/new?template=feature.yml");
+  expect(links[2]!.href).toBe(issues);
+  for (const link of links) {
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toBe("noopener noreferrer");
+  }
   if (locale === "en") {
     expect(root.innerHTML).not.toMatch(/\p{Script=Han}/u);
     expect(root.textContent).toContain("outside your vault");

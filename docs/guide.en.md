@@ -132,6 +132,12 @@ Miao extracts its bundled helpers to versioned directories under `~/.config/miao
 - `miao_conversation_history` lets an agent search or page through the current discussion’s text, edit status, and changed paths. Results exclude marked personal comments, images, reasoning, and raw tool output. Older unmarked comments may be visible. Handoffs and search results may remain in provider sessions.
 - `pi-acp` 0.0.36 does not forward MCP configuration. If command execution is enabled, Pi can use `node "$MIAO_HISTORY_CLI" conversation --query "keyword" --offset 0 --limit 10` or `node "$MIAO_HISTORY_CLI" comment --text "Suggestion" --quote "Original text"` during the turn.
 
+## Feedback
+
+[Report a bug or request a feature on GitHub](https://github.com/gofenix/miao/issues/new/choose). In development builds, you can also open **Settings → Miao → Feedback** at the bottom of the page. Version 0.1.4 does not have these shortcuts.
+
+The bug report link in settings sends only the Miao version, Obsidian version, and operating system name to GitHub to prefill the form. You can edit the form before submitting it. Issues are public. Remove secrets, private notes, chat history, and local paths from text and screenshots.
+
 ## Development
 
 Use Node.js 20 or later. From the repository root, run the following commands.

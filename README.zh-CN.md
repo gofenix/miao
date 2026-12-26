@@ -2,7 +2,7 @@
   <img src="assets/miao-animated.svg" alt="Miao" width="136">
   <h1>Miao</h1>
   <p><b>在 Obsidian 里和 AI 一起写作、改稿</b></p>
-  <p><a href="README.md">English</a> | 中文 · <a href="#安装使用">安装使用</a> · <a href="#当前形态与路线图">路线图</a> · <a href="docs/guide.md">使用指南</a> · <a href="docs/guide.md#数据与执行边界">数据与权限</a> · <a href="https://github.com/gofenix/miao/issues">反馈问题</a></p>
+  <p><a href="README.md">English</a> | 中文 · <a href="#安装使用">安装使用</a> · <a href="#当前形态与路线图">路线图</a> · <a href="docs/guide.md">使用指南</a> · <a href="docs/guide.md#数据与执行边界">数据与权限</a> · <a href="https://github.com/gofenix/miao/issues/new/choose">反馈与建议</a></p>
   <p><a href="https://community.obsidian.md/plugins/miao"><b>从 Obsidian 社区插件商店安装 Miao</b></a></p>
 </div>
 
@@ -62,7 +62,7 @@ AI 改稿时，你可以接着写同一篇笔记。如果两边的修改有冲�
 
 </details>
 
-[使用指南](docs/guide.md) · [开发与验收](docs/guide.md#开发与验收) · [反馈问题](https://github.com/gofenix/miao/issues)
+[使用指南](docs/guide.md) · [开发与验收](docs/guide.md#开发与验收) · [反馈与建议](https://github.com/gofenix/miao/issues/new/choose)
 
 ## 网络、账号与本地访问说明
 

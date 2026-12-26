@@ -17,6 +17,7 @@ it("keeps the settings page lazy, preserves inputs and only inspects enabled age
   const root = document.body.appendChild(document.createElement("div"));
   const draw = () => render(<SettingsPage host={{ ...host }} />, root);
   const host: SettingsAgentsHost = {
+    issueEnvironment: "Miao 0.1.4 · Obsidian 1.16.2 · macOS",
     fullAccess: true, setFullAccess: vi.fn(),
     runtime, preferences: prefs, enabledCount: 4,
     availability: { pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "ready", version: "codex-cli 0.179.0", binary: "/test/codex" },
@@ -32,7 +33,7 @@ it("keeps the settings page lazy, preserves inputs and only inspects enabled age
   expect(selector.getAttribute("aria-label")).toBe("伙伴与模型 · Pi · 默认");
   expect(Array.from(root.querySelectorAll(".miao-agent-model"), el => el.textContent)).toEqual(["", "", "model · 高", "", ""]);
   expect(rows[2]!.querySelector(".miao-agent-model")?.getAttribute("title")).toBe("vendor/nested/model");
-  expect(Array.from(root.querySelectorAll("h3"), el => el.textContent)).toEqual(["协作", "Agent", "界面", "权限与数据"]);
+  expect(Array.from(root.querySelectorAll("h3"), el => el.textContent)).toEqual(["协作", "Agent", "界面", "权限与数据", "反馈"]);
   expect(root.textContent).not.toContain("未检测");
   expect(root.querySelectorAll(".miao-check-state")).toHaveLength(1);
   const head = root.querySelector(".miao-agent-row-head")!;
@@ -97,6 +98,7 @@ it("selects a settings model with arrows and Enter, and ignores Escape while com
   const root = document.body.appendChild(document.createElement("div"));
   const draw = () => render(<SettingsPage host={{ ...host }} />, root);
   const host: SettingsAgentsHost = {
+    issueEnvironment: "Miao 0.1.4 · Obsidian 1.16.2 · macOS",
     fullAccess: true, setFullAccess: vi.fn(),
     runtime, preferences: prefs, enabledCount: 5,
     availability: { pi: { status: "unknown" }, claude: { status: "unknown" }, codex: { status: "unknown" },
@@ -161,6 +163,7 @@ it("keeps a single vault-level full access switch at the bottom of the page", ()
   const root = document.body.appendChild(document.createElement("div"));
   const draw = () => render(<SettingsPage host={{ ...host }} />, root);
   const host: SettingsAgentsHost = {
+    issueEnvironment: "Miao 0.1.4 · Obsidian 1.16.2 · macOS",
     runtime: new RuntimeSelection({}, { agent: "pi", model: "", thinking: "" }, vi.fn()),
     preferences: prefs, enabledCount: 5,
     fullAccess: granted,

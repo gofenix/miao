@@ -1,5 +1,5 @@
 import { tr } from "./i18n";
-import { App, Notice, PluginSettingTab, type Plugin } from "obsidian";
+import { apiVersion, App, Notice, Platform, PluginSettingTab, type Plugin } from "obsidian";
 import { render } from "preact";
 import { h } from "preact";
 import type { FoundRuntime } from "./runtime/runtimeDiscovery";
@@ -27,6 +27,7 @@ export type SettingsTabHost = {
 };
 
 export class MiaoSettingsTab extends PluginSettingTab {
+  private readonly issueEnvironment: string;
   private hostEl?: HTMLElement;
   private disposed = false;
   private expanded?: AgentKind;
@@ -34,6 +35,8 @@ export class MiaoSettingsTab extends PluginSettingTab {
   private probed = false;
   constructor(app: App, plugin: Plugin, private readonly host: SettingsTabHost) {
     super(app, plugin);
+    const os = Platform.isMacOS ? "macOS" : Platform.isWin ? "Windows" : Platform.isLinux ? "Linux" : "Other";
+    this.issueEnvironment = `Miao ${plugin.manifest.version} · Obsidian ${apiVersion} · ${os}`;
   }
   override hide(): void {
     this.disposed = true;
@@ -85,6 +88,7 @@ export class MiaoSettingsTab extends PluginSettingTab {
     if (!this.hostEl || this.disposed) return;
     const prefs = this.host.preferences;
     const api: SettingsAgentsHost = {
+      issueEnvironment: this.issueEnvironment,
       fullAccess: this.host.fullAccess(),
       setFullAccess: enabled => {
         void this.host.setFullAccess(enabled).then(() => this.mountAgents()).catch(error =>

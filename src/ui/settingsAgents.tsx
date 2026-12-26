@@ -19,6 +19,7 @@ export type AgentAvailability =
   | { status: "disabled" };
 
 export type SettingsAgentsHost = {
+  issueEnvironment: string;
   fullAccess: boolean;
   setFullAccess: (enabled: boolean) => void;
   preferences: Settings;
@@ -222,6 +223,28 @@ const shapeOptions = (): { value: DefaultShape; label: string }[] => [
   { value: "docked", label: tr("右侧停靠栏", "Right sidebar") }
 ];
 
+const issues = "https://github.com/gofenix/miao/issues";
+
+function Feedback({ environment }: { environment: string }) {
+  const bug = new URLSearchParams({ template: "bug.yml", environment });
+  return <>
+    <h3>{tr("反馈", "Feedback")}</h3>
+    <section class="miao-setting-list">
+      <div class="miao-feedback">
+        <div class="setting-item-description">{tr(
+          "GitHub Issues 公开可见。报告问题时，链接只附带 Miao 和 Obsidian 版本及操作系统名称，不包含笔记或对话。",
+          "GitHub issues are public. The bug report link includes only your Miao and Obsidian versions and operating system name. It excludes notes and chats."
+        )}</div>
+        <div class="miao-feedback-links">
+          <a href={`${issues}/new?${bug}`} target="_blank" rel="noopener noreferrer">{tr("报告问题", "Report a bug")}</a>
+          <a href={`${issues}/new?template=feature.yml`} target="_blank" rel="noopener noreferrer">{tr("功能建议", "Request a feature")}</a>
+          <a href={issues} target="_blank" rel="noopener noreferrer">{tr("查看反馈", "View issues")}</a>
+        </div>
+      </div>
+    </section>
+  </>;
+}
+
 export function SettingsPage({ host }: { host: SettingsAgentsHost }) {
   const prefs = host.preferences;
   useObservable(host.runtime);
@@ -305,5 +328,6 @@ export function SettingsPage({ host }: { host: SettingsAgentsHost }) {
         <p>{tr("切换搭档时会传递部分问答和修改记录，不含个人评论。", "When you switch agents, Miao shares some conversation and edit history. Private comments are excluded.")}</p>
       </details>
     </section>
+    <Feedback environment={host.issueEnvironment} />
   </>;
 }

@@ -1,0 +1,42 @@
+name: Report a bug / 报告问题
+description: Tell us what went wrong in Miao. / 反馈 Miao 使用中遇到的问题。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        GitHub issues are public. Use sample text and remove secrets, private notes, conversations, and local paths from reports and screenshots.
+
+        GitHub 上的问题公开可见。请用示例文字复现，提交前请从正文和截图中移除密钥、私人笔记、对话和本地路径。
+  - type: input
+    id: environment
+    attributes:
+      label: Miao version, Obsidian version, and OS / Miao 版本、Obsidian 版本和操作系统
+      placeholder: Miao 0.1.4 · Obsidian 1.16.2 · macOS
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and model (optional) / Agent 和模型（选填）
+      placeholder: Codex, Claude Code, Pi, Antigravity, OpenCode
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: What did you do, in order? / 请按顺序描述操作过程。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect? / 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead? / 实际结果
+      description: Include any relevant error message after removing private details. / 如有报错，请附上脱敏后的错误信息。
+    validations:
+      required: true

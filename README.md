@@ -2,7 +2,7 @@
   <img src="assets/miao-animated.svg" alt="Miao" width="136">
   <h1>Miao</h1>
   <p><b>AI writing and editing for Obsidian</b></p>
-  <p>English | <a href="README.zh-CN.md">中文</a> · <a href="#install-obsidian-edition">Install</a> · <a href="#current-host--roadmap">Roadmap</a> · <a href="docs/guide.en.md">Guide</a> · <a href="docs/guide.en.md#data-and-permissions">Data &amp; Permissions</a> · <a href="https://github.com/gofenix/miao/issues">Issues</a></p>
+  <p>English | <a href="README.zh-CN.md">中文</a> · <a href="#install-obsidian-edition">Install</a> · <a href="#current-host--roadmap">Roadmap</a> · <a href="docs/guide.en.md">Guide</a> · <a href="docs/guide.en.md#data-and-permissions">Data &amp; Permissions</a> · <a href="https://github.com/gofenix/miao/issues/new/choose">Feedback</a></p>
   <p><a href="https://community.obsidian.md/plugins/miao"><b>Install Miao from Obsidian Community Plugins</b></a></p>
 </div>
 

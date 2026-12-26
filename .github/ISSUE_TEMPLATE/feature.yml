@@ -1,0 +1,28 @@
+name: Request a feature / 功能建议
+description: Suggest a change to your workflow in Miao. / 说说你希望 Miao 如何改进。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        GitHub issues are public. Keep secrets, private notes, conversations, and local paths out of your examples and screenshots.
+
+        GitHub 上的建议公开可见。请勿在示例和截图中包含密钥、私人笔记、对话或本地路径。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: What are you trying to do? / 使用场景
+      description: Where does your workflow get difficult? / 目前哪一步让你觉得不方便？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How should Miao help? / 期望的功能
+      description: A short example is enough. / 举一个简单的例子就好。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives (optional) / 现有做法或替代方案（选填）

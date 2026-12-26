@@ -482,6 +482,14 @@ dialog.miao-image-viewer .miao-viewer-stage button.is-zoomed { cursor: zoom-out;
 .miao-settings .setting-item-description, .miao-settings output, .miao-settings small, .miao-permissions p {
   color: var(--text-muted); font-size: 12px; line-height: 1.5; font-weight: 400; overflow-wrap: anywhere;
 }
+.miao-feedback-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.miao-feedback-links a {
+  display: inline-flex; align-items: center; min-height: var(--input-height); padding: 0 10px;
+  border-radius: var(--input-radius); background: var(--interactive-normal); box-shadow: var(--input-shadow);
+  color: var(--text-normal); font-size: var(--font-ui-small); text-decoration: none;
+}
+.miao-feedback-links a:hover { background: var(--interactive-hover); }
+.miao-feedback-links a:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
 .miao-settings :is(.miao-runtime-selector, select.dropdown) { min-width: 0; max-width: 100%; }
 /* Reserve space for the native arrow even with long names such as Default (Antigravity). */
 .miao-setting-list .setting-item-control:has(> select.dropdown) { flex-shrink: 0; }
