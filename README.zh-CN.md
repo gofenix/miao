@@ -1,15 +1,16 @@
 <div align="center">
   <img src="assets/miao-animated.svg" alt="Miao" width="136">
   <h1>Miao</h1>
-  <p><b>和 AI 同事一起写本地文档</b></p>
+  <p><b>在 Obsidian 里和 AI 一起写作、改稿</b></p>
   <p><a href="README.md">English</a> | 中文 · <a href="#安装使用">安装使用</a> · <a href="#当前形态与路线图">路线图</a> · <a href="docs/guide.md">使用指南</a> · <a href="docs/guide.md#数据与执行边界">数据与权限</a> · <a href="https://github.com/gofenix/miao/issues">反馈问题</a></p>
+  <p><a href="https://community.obsidian.md/plugins/miao"><b>从 Obsidian 社区插件商店安装 Miao</b></a></p>
 </div>
 
-一直觉得，和 AI 一起写东西，应该和同事一起编辑文档差不多。
+Miao 是一款开源的 Obsidian 写作插件，让你和 Claude Code、Codex、Pi、Antigravity、OpenCode 一起写 Markdown 笔记。
 
-可以在同一篇文档里各写各的，可以选中一段文字，@ 对方讨论几句，也可以直接动手修改。
+选中一句话，在旁边的评论里 `@Claude` 或 `@Codex`，问问这句怎么改。想直接改写，输入 `/ai` 就能在原处修改。打开笔记库对话，还可以查找相关笔记，一起修改多篇文档。
 
-Miao 是一个面向本地 Markdown 的 AI 共写工具，直接复用你本机已登录的 AI CLI（Pi、Claude Code、Codex、Antigravity、OpenCode）。**Obsidian 是第一个可用宿主，独立桌面版正在路线图上。**
+AI 改稿时，你可以接着写同一篇笔记。如果两边的修改有冲突，Miao 会保留你的文字，把 AI 的版本存成草稿。Miao 沿用本机命令行工具（CLI）的登录和模型设置，无需另注册账号或配置代理。
 
 <img src="assets/co-writing.zh-CN.png" width="1040" alt="选中《末班船》中的一句话，在旁边和 Codex 讨论怎么改。">
 
