@@ -4,7 +4,7 @@
 
 Miao lets you work with AI agents in Obsidian Desktop. Select a sentence to discuss it in the margin, use `/ai` to edit it in place, or open chat to work across files.
 
-**Which version are you using?** The build from this repository follows Obsidian’s app language. All Chinese variants use Simplified Chinese. Other languages use English. The **0.1.2 Community plugins release has a Chinese-only interface**. This guide includes the Chinese labels for key controls.
+**Interface language.** Starting with 0.1.3, Miao follows Obsidian’s app language. All Chinese variants use Simplified Chinese. Other languages use English. Restart Obsidian when prompted after changing languages. Your notes and existing conversations stay as written.
 
 ## Installation
 

@@ -2,7 +2,7 @@
 
 [英文稿](en.md) · [中文稿](zh.md) · [社区安装页](https://community.obsidian.md/plugins/miao) · [使用指南](../guide.md)
 
-英文稿配的是开发版实录。等社区商店提供双语版后再发布，当前 0.1.2 仅提供中文界面。
+Miao 0.1.3 支持中英文界面。发布英文稿前，先在 Obsidian 社区插件商店确认能安装 0.1.3 或更新版本。
 
 按平台复制对应小节。标题、正文和跟帖分开发，配图直接上传。英文论坛和 Discord 采用 [Obsidian 开发者文档推荐的渠道](https://docs.obsidian.md/plugins/releasing/submit-plugin)。Discord 发帖前查看频道置顶格式，避免把示例中的 @Claude 当成服务器成员提及。
 
