@@ -154,6 +154,13 @@ export function resolveAnchor(anchor: TextAnchor, text: string): ResolvedAnchor 
       }
       return { status: "anchored", range: { from: at, to: at } };
     }
+    // Full context at the exact hint has the maximum score at distance 0, so no
+    // other occurrence can beat or tie it. Skip scanning the whole note.
+    const hint = anchor.offsetHint;
+    if (Number.isInteger(hint) && hint >= 0 && hint + quote.length <= text.length && text.startsWith(quote, hint) &&
+        hint >= anchor.prefix.length && text.startsWith(anchor.prefix, hint - anchor.prefix.length) &&
+        text.startsWith(anchor.suffix, hint + quote.length))
+      return { status: quote === anchor.quote ? "anchored" : "updatedByAgent", range: { from: hint, to: hint + quote.length } };
     let best: { from: number; score: number; distance: number } | undefined;
     let tied = false;
     for (let from = text.indexOf(quote); from >= 0; from = text.indexOf(quote, from + 1)) {

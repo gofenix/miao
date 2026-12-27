@@ -32,7 +32,7 @@ async function fixture(messages: Message[], compact = false) {
   return { thread, draft, comments, paint, dispose: () => { unsubscribe(); comments.dispose(); } };
 }
 
-it("keeps streamed work in the header and avoids re-rendering history, without missing status or reactions", async () => {
+it("keeps streamed work below the header and avoids re-rendering history, without missing status or reactions", async () => {
   const live = message("assistant", "");
   const history = Array.from({ length: 80 }, (_, index) => message("user", "question " + index));
   const { comments, thread, paint, dispose } = await fixture([...history, live]);
@@ -51,23 +51,25 @@ it("keeps streamed work in the header and avoids re-rendering history, without m
     expect(renders).toBe(36);
     const last = host.querySelector(".miao-comment-message:last-child")!;
     const header = last.querySelector(".miao-message-label")!;
-    expect(header.getAttribute("data-status")).toBe("running");
-    expect(header.querySelector("time")).toBeTruthy();
-    expect(header.querySelector(".miao-work-toggle")).toBeTruthy();
+    const fold = last.querySelector(".miao-message-label + .miao-turn-fold")!;
+    expect(fold.getAttribute("data-status")).toBe("running");
+    expect(header.querySelector("time")).toBeNull();
+    expect(header.querySelector(".miao-work-toggle")).toBeNull();
+    expect(fold.querySelector(".miao-turn-fold-head > time")).toBeTruthy();
     expect(last.querySelector(".miao-work-content")).toBeNull();
-    act(() => button(".miao-work-toggle", header).click());
-    expect(header.querySelector(".miao-work-content .miao-trace-summary")).toBeTruthy();
+    act(() => button(".miao-work-toggle", fold).click());
+    expect(fold.querySelector(".miao-work-content .miao-trace-summary")).toBeTruthy();
     expect(header.querySelector(".miao-message-actions .miao-copy-message")).toBeNull();
     expect(last.querySelector(".miao-markdown")?.textContent).toBe("frame 35");
     live.status = "stopped";
     act(() => paint());
-    expect(header.getAttribute("data-status")).toBe("stopped");
-    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("已停下");
+    expect(fold.getAttribute("data-status")).toBe("stopped");
+    expect(fold.querySelector(".miao-work-toggle")?.textContent).toContain("已停下");
     live.status = "error";
     live.error = "read failed";
     history[0]!.reactions = [{ emoji: "❤️", at: 1 }];
     act(() => paint());
-    expect(header.querySelector(".miao-work-toggle")?.textContent).toContain("没能完成");
+    expect(fold.querySelector(".miao-work-toggle")?.textContent).toContain("未能完成");
     expect(last.querySelector(".miao-error")?.textContent).toBe("read failed");
     expect(host.querySelector(".miao-reactions")?.textContent).toBe("❤️");
   } finally { options.diffed = previous; comments.active.clear(); dispose(); }
@@ -111,26 +113,50 @@ it("hides clipped answer tools on unselected cards and keeps a compact personal 
 });
 
 it("skips compact controls during scroll and uses current callbacks, edited text and failure state", async () => {
-  const first = message("user", "question"), last = message("assistant", "answer");
+  const first = message("user", "question"), last = message("assistant", "answer ".repeat(40));
+  last.status = "done";
+  last.segments = [{ type: "thinking", text: "work" }, { type: "text", text: last.text }, { type: "text", text: "more" }];
   const { paint, dispose } = await fixture([first, last], true);
   const previous = options.diffed;
-  let summaries = 0;
-  options.diffed = vnode => { if (vnode.type === "button" && "class" in vnode.props && vnode.props.class === "miao-comment-summary") summaries++; previous?.(vnode); };
+  let renders = 0;
+  options.diffed = vnode => { if (vnode.type === ReplyBody) renders++; previous?.(vnode); };
   try {
+    const clamped = host.querySelector(".miao-comment-message.miao-reply-clamp")!;
+    expect(clamped.querySelector(".miao-message-label + .miao-turn-fold .miao-work-toggle")).toBeTruthy();
+    expect(clamped.querySelector(".miao-turn-fold + .miao-reply-segment")?.textContent).toBe(last.text.trim());
+    expect(clamped.querySelector(".miao-reply-segment ~ .miao-reply-segment")?.textContent).toBe("more");
     for (let frame = 0; frame < 10; frame++) act(() => paint());
-    expect(summaries).toBe(0);
+    expect(renders).toBe(0);
     first.text = "edited"; last.status = "error";
     act(() => paint());
     expect(host.textContent).toContain("edited");
-    expect(host.textContent).toContain("没能完成");
+    expect(host.textContent).toContain("未能完成");
+    const reply = host.querySelector(".miao-comment-message:last-child")!;
+    expect(reply.querySelector(".miao-message-label time")).toBeTruthy();
+    expect(reply.querySelector(".miao-turn-fold-head time")).toBeNull();
     const activate = vi.fn();
     act(() => paint(activate));
+    act(() => clamped.querySelector<HTMLElement>(".miao-reply-segment")!.click());
+    expect(host.querySelector(".miao-reply-clamp")).toBeNull();
     act(() => host.querySelector<HTMLElement>(".miao-comment-card")!.click());
     expect(host.querySelector(".miao-composer-input")).toBeTruthy();
   } finally { options.diffed = previous; dispose(); }
 });
 
-it("keeps progress visible until completion and only quotes the answer in this thread", async () => {
+it("keeps the work divider above an edit-only comment", async () => {
+  const reply = message("assistant", "");
+  reply.status = "done";
+  reply.segments = [{ type: "thinking", text: "检查" }];
+  reply.editRecord = { status: "applied", base: "before", proposed: "after", autoMerged: false, reverted: false,
+    addedLines: 1, removedLines: 1, diffLines: [] };
+  const { dispose } = await fixture([reply], true);
+  try {
+    expect(host.querySelector('.miao-turn-fold[data-has-body="true"]')).toBeTruthy();
+    expect(host.querySelector(".miao-reply-segment")).toBeNull();
+  } finally { dispose(); }
+});
+
+it("folds progress as the answer streams and only quotes the answer in this thread", async () => {
   const live = message("assistant", "准备中回答");
   live.segments = [{ type: "text", text: "准备中" }, { type: "tools", steps: [{ id: "a", name: "Read", input: "a.md" }] },
     { type: "text", text: "**回答**" }];
@@ -138,8 +164,11 @@ it("keeps progress visible until completion and only quotes the answer in this t
   try {
     comments.active.set(thread.id, {} as never);
     act(() => paint());
-    expect(host.textContent).toContain("准备中");
-    expect(host.querySelector(".miao-markdown strong")?.textContent).toBe("回答");
+    expect(host.textContent).not.toContain("准备中");
+    expect(host.querySelector(".miao-reply-segment strong")?.textContent).toBe("回答");
+    act(() => button(".miao-work-toggle").click());
+    expect(host.querySelector(".miao-work-note")?.textContent).toBe("准备中");
+    act(() => button(".miao-work-toggle").click());
     live.status = "done";
     comments.active.clear();
     comments.select(thread.id);

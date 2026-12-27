@@ -73,6 +73,7 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
     let pending: Pending | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let authors: readonly (Author | undefined)[] = [], skip = 0;
+    let lastDoc: Text | undefined, lastAuthorsFile: string | undefined;
     let queued = false;
     const flush = () => {
       clearTimeout(timer);
@@ -92,7 +93,7 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
       if (file && enabled()) void authorship.load(file);
       refresh();
     };
-    const off = authorship.subscribe(() => { if (file && enabled()) refresh(); });
+    const off = authorship.subscribe(() => { lastDoc = undefined; if (file && enabled()) refresh(); });
     const editor = {
       decorations: Decoration.none,
       refresh: load,
@@ -103,6 +104,7 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
           tables.clear();
           flush();
           file = next;
+          lastDoc = undefined;
           this.decorations = Decoration.none;
           if (!file) setCollaborative(view, false);
           load();
@@ -132,12 +134,17 @@ export function createAuthorExtension(authorship: AuthorSource, path: (view: Edi
         if (!enabled()) { tables.clear(); setCollaborative(view, false); this.decorations = Decoration.none; return; }
         if (pending) return;
         if (update.transactions.some(tr => tr.effects.some(effect => effect.is(refreshAuthors)))) {
-          const doc = view.state.doc, text = doc.toString();
-          authors = authorship.authors(file, text);
-          skip = 0;
-          if (/^\uFEFF?---[ \t]*\n/.test(text)) {
-            const close = /\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(text);
-            if (close) skip = doc.lineAt(close.index + 1).number;
+          const doc = view.state.doc;
+          if (doc !== lastDoc || file !== lastAuthorsFile) {
+            lastDoc = doc;
+            lastAuthorsFile = file;
+            const text = doc.toString();
+            authors = authorship.authors(file, text);
+            skip = 0;
+            if (/^\uFEFF?---[ \t]*\n/.test(text)) {
+              const close = /\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(text);
+              if (close) skip = doc.lineAt(close.index + 1).number;
+            }
           }
         } else if (!update.viewportChanged) {
           if (update.geometryChanged) tables.schedule();

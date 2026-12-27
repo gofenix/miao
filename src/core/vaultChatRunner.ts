@@ -57,6 +57,15 @@ export class VaultChat extends Observable {
   readonly paused = new Set<string>();
   attachNote = true;
   undoing?: string;
+  revealRequest?: { chatId: string; messageId: string; seq: number };
+  private revealSeq = 0;
+  requestReveal(chatId: string, messageId: string): void {
+    this.revealRequest = { chatId, messageId, seq: ++this.revealSeq };
+    this.publish();
+  }
+  consumeReveal(seq: number): void {
+    if (this.revealRequest?.seq === seq) this.revealRequest = undefined;
+  }
   private closed = false;
   private generation = 0;
   private readonly deleting = new Set<string>();
@@ -361,7 +370,7 @@ export class VaultChat extends Observable {
     session.messages.push(ask);
     session.updatedAt = Date.now();
     this.touch(session);
-    await this.store.save(session).catch(this.report);
+    const preSave = this.store.save(session).catch(this.report);
     ask.replyId = reply.id;
     reply.sourcePath = item.sourcePath;
     session.messages.push(reply);
@@ -370,15 +379,16 @@ export class VaultChat extends Observable {
     // Pure Q&A: snapshot still runs, but main.ts ranks open/recent files and
     // caps per-file size so large vaults stay bounded without shrinking undo.
     let baseline: Map<string, string | undefined> | undefined;
-    if (this.files) {
-      try { baseline = await this.files.snapshot(); }
-      catch (error) { this.report(error); }
-    }
     let binding: HistoryBinding | undefined;
     try {
       try {
         active.abort.signal.throwIfAborted();
-        binding = await this.bindHistory?.(item.note);
+        if (this.files || this.bindHistory) {
+          [baseline, binding] = await Promise.all([
+            Promise.resolve().then(() => this.files?.snapshot()).catch(error => { this.report(error); return undefined; }),
+            this.bindHistory?.(item.note)
+          ]);
+        }
         if (binding && item.note) {
           const { note: path, anchor } = binding.location;
           // A vault-wide undo scan can precede a queued writer or skip an unsaved
@@ -401,6 +411,7 @@ export class VaultChat extends Observable {
         reply.status = stopped ? "stopped" : "error";
         if (!stopped) reply.error = errorText(error);
         this.touch(session);
+        await preSave;
         await this.store.save(session);
         return;
       }

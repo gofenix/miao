@@ -7,7 +7,7 @@ import path from "node:path";
 import { bundledHelpers } from "./runtime/bundledHelpers";
 import { localAccess } from "./runtime/localAccess";
 import type { PermissionAsk } from "./runtime/acpAdapter";
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import {
   addIcon, getLanguage, removeIcon, Component, MarkdownRenderer, editorInfoField, FileSystemAdapter, MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, Vault, normalizePath, requireApiVersion, setIcon, type Editor, type TAbstractFile
 } from "obsidian";
@@ -109,11 +109,11 @@ class PermissionModal extends Modal {
 export default class MiaoPlugin extends Plugin {
   private preferences = normalizeSettings(undefined);
   private readonly saves = new Serial();
-  private readonly discovery = new RuntimeDiscovery();
-  private readonly claude = new RuntimeDiscovery({ command: "claude" });
-  private readonly codex = new RuntimeDiscovery({ command: "codex" });
-  private readonly agy = new RuntimeDiscovery({ command: "agy" });
-  private readonly opencode = new RuntimeDiscovery({ command: "opencode" });
+  private readonly discovery = new RuntimeDiscovery({ ttlMs: 5 * 60_000 });
+  private readonly claude = new RuntimeDiscovery({ command: "claude", ttlMs: 5 * 60_000 });
+  private readonly codex = new RuntimeDiscovery({ command: "codex", ttlMs: 5 * 60_000 });
+  private readonly agy = new RuntimeDiscovery({ command: "agy", ttlMs: 5 * 60_000 });
+  private readonly opencode = new RuntimeDiscovery({ command: "opencode", ttlMs: 5 * 60_000 });
   private fullAccess = true;
   private readonly acp = new AcpRouter(
     ask => askPermission(this.app, ask),
@@ -254,8 +254,9 @@ export default class MiaoPlugin extends Plugin {
     this.helpers = bundledHelpers();
     this.adapter = adapter;
     const access = localAccess(adapter.getBasePath());
-    this.fullAccess = (await access.read()).fullAccess;
-    const stored = await this.loadData();
+    this.storage = new PluginStorage(adapter, plugins + "/" + this.manifest.id);
+    const [permissions, stored] = await Promise.all([access.read(), this.loadData(), this.storage.init()]);
+    this.fullAccess = permissions.fullAccess;
     this.hadSettingsFile = stored != null;
     this.preferences = normalizeSettings(stored);
     this.pathSnapshot = {
@@ -296,8 +297,6 @@ export default class MiaoPlugin extends Plugin {
       () => this.chatRuntime.value
     );
     this.commentRuntime = this.runtimeSelection.fork(this.commentDefaultChoice());
-    this.storage = new PluginStorage(adapter, plugins + "/" + this.manifest.id);
-    await this.storage.init();
     this.historyRoot = this.adapter.getFullPath(this.storage.path(""));
     this.history = vaultHistory(this.storage);
     this.authorship = new Authorship(this.history, this.storage, this.report);
@@ -428,7 +427,7 @@ export default class MiaoPlugin extends Plugin {
         this.scheduleAck(true);
       }
     }));
-    this.register(this.comments.subscribe(this.syncCommentViews));
+    this.register(this.comments.subscribe(() => this.syncCommentViews(false)));
     this.register(this.comments.subscribe(this.syncPresence));
     this.chat.onEditsChanged = (id, reply) => {
       try { this.showChatEdits(id, reply); } catch (error) { this.report(error); }
@@ -551,7 +550,7 @@ export default class MiaoPlugin extends Plugin {
     this.registerEvent(workspace.on("layout-change", this.syncReadingAuthors));
     this.registerEvent(workspace.on("active-leaf-change", leaf => {
       if (leaf?.view instanceof MarkdownView && leaf.view.file) this.syncFile(leaf.view.file);
-      else this.syncCommentViews();
+      this.syncCommentViews();
       if (this.hasReadableUnread()) this.scheduleAck(true);
     }));
     this.registerEvent(workspace.on("layout-change", () => {
@@ -562,8 +561,10 @@ export default class MiaoPlugin extends Plugin {
       if (info.file?.path === this.comments.path) this.comments.contentsEdited();
     }));
     this.registerEvent(vault.on("create", file => this.track(file, "create")));
-    this.registerEvent(vault.on("modify", file => { this.track(file, "modify"); this.companion.modified(file.path); if (file.path === this.comments.path) this.comments.contentsEdited(); }));
+    this.registerEvent(vault.on("modify", file => { this.invalidateSnapshotCache(file.path); this.track(file, "modify"); this.companion.modified(file.path); if (file.path === this.comments.path) this.comments.contentsEdited(); }));
     this.registerEvent(vault.on("rename", (file, oldPath) => {
+      this.invalidateSnapshotCache(file instanceof TFile ? oldPath : undefined);
+      this.invalidateSnapshotCache(file.path);
       this.companion.invalidate(oldPath, file.path);
       this.track(file, "rename", oldPath);
       this.chat.renameNote(oldPath, file.path);
@@ -590,6 +591,7 @@ export default class MiaoPlugin extends Plugin {
       else void this.moveComments(oldPath, file.path);
     }));
     this.registerEvent(vault.on("delete", file => {
+      this.invalidateSnapshotCache(file instanceof TFile ? file.path : undefined);
       this.companion.invalidate(file.path);
       this.track(file, "delete");
       this.authorEditors.flush();
@@ -863,7 +865,6 @@ export default class MiaoPlugin extends Plugin {
   private async execute(cwd: string, input: TurnRequest, observer: RuntimeObserver): Promise<void> {
     const { history, followSource, ...request } = input;
     request.signal.throwIfAborted();
-    await this.helpers.ensure();
     const path = request.mcpConfigFile && request.env?.MIAO_NOTE;
     const file = path ? this.app.vault.getAbstractFileByPath(path) : undefined;
     const readLatest = path && file instanceof TFile ? async () => {
@@ -893,8 +894,13 @@ export default class MiaoPlugin extends Plugin {
       }
       return result;
     } : undefined;
-    const binding = await bindConversation(request, history ?? [], this.helpers.historyTool, this.helpers.piExtension, readLatest, act).catch(this.report);
+    const [helpers, binding] = await Promise.all([
+      this.helpers.ensure().then(() => ({ ok: true as const }), error => ({ ok: false as const, error })),
+      bindConversation(request, history ?? [], this.helpers.historyTool, this.helpers.piExtension, readLatest, act).catch(this.report)
+    ]);
     try {
+      // Dispose a binding even if helper verification failed concurrently.
+      if (!helpers.ok) throw helpers.error;
       if (binding) {
         request.mcpConfigFile = binding.mcpConfigFile;
         request.piExtension = binding.piExtension;
@@ -949,9 +955,13 @@ export default class MiaoPlugin extends Plugin {
   private readonly announcedUndo = new WeakSet<object>();
   private undoNotice?: Notice;
   private undoTarget?: object;
+  private presenceActive = false;
   private syncPresence = (): void => {
     if (this.disposed || !this.comments || !this.chat) return;
-    this.companion.busy(!!this.chat.active || !!this.comments.active.size || !!this.inline?.busy);
+    const active = !!this.chat.active || !!this.comments.active.size || !!this.inline?.busy;
+    if (!active && !this.presenceActive) return;
+    this.presenceActive = active;
+    this.companion.busy(active);
     const path = this.comments.path;
     const source = path && this.comments.active.size ? this.findEditor(path)?.getValue() : undefined;
     syncWorkPresence(this.presence, this.comments, this.chat, source);
@@ -963,9 +973,19 @@ export default class MiaoPlugin extends Plugin {
     const session = this.inline.openCompose(path, range, "", snapshot);
     focusInlineCompose(session.id);
   }
-  private syncCommentViews = (): void => {
+  private commentSignature?: { path?: string; count: number; draft: boolean; parked: number; rail?: boolean; revision: number };
+  private syncCommentViews = (force = true): void => {
     if (this.disposed) return;
-    const undo = this.comments.resolveUndo;
+    const { path, draft, parkedDrafts, railOverride, contentRevision, resolveUndo: undo } = this.comments;
+    const count = this.comments.threads.reduce((sum, thread) => sum + Number(!this.comments.isHistorical(thread)), 0);
+    const last = this.commentSignature;
+    if (!force && last && last.revision !== contentRevision && last.path === path && last.count === count &&
+      last.draft === !!draft && last.parked === parkedDrafts.length && last.rail === railOverride && undo === this.undoTarget) {
+      last.revision = contentRevision;
+      for (const layer of this.readings.values()) layer.refresh();
+      return;
+    }
+    this.commentSignature = { path, count, draft: !!draft, parked: parkedDrafts.length, rail: railOverride, revision: contentRevision };
     if (undo !== this.undoTarget) {
       this.undoNotice?.hide();
       this.undoNotice = undefined;
@@ -988,11 +1008,10 @@ export default class MiaoPlugin extends Plugin {
         toast.hide();
       };
     }
-    this.syncCommentActions();
+    this.syncCommentActions(count);
     this.syncReading();
   };
-  private syncCommentActions(): void {
-    const count = this.comments.threads.filter(thread => !this.comments.isHistorical(thread)).length;
+  private syncCommentActions(count = this.comments.threads.filter(thread => !this.comments.isHistorical(thread)).length): void {
     const stale = new Set(this.commentActions);
     for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
       if (!(view instanceof MarkdownView)) continue;
@@ -1170,6 +1189,26 @@ export default class MiaoPlugin extends Plugin {
       }
     });
   }
+  private async revealChatMessage(chatId: string, messageId: string, focus = false): Promise<boolean> {
+    if (this.disposed || this.chat.session?.id !== chatId) return false;
+    this.chat.requestReveal(chatId, messageId);
+    for (let frame = 0; frame < 2; frame++) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (this.disposed || this.chat.session?.id !== chatId) return false;
+      if (focus) {
+        const input = document.querySelector<HTMLElement>(".miao-chat .miao-composer-input");
+        input?.focus({ preventScroll: true });
+        if (input) focus = false;
+      }
+      const row = document.querySelector(`.miao-chat [data-miao-message="${CSS.escape(messageId)}"]`);
+      if (row) {
+        row.scrollIntoView({ block: "center" });
+        return true;
+      }
+    }
+    return false;
+  }
+
   private showChatEdits(chatId: string, reply: Message): void {
     if (this.disposed || !reply.agent || !reply.fileUndo) return;
     const agent = reply.agent;
@@ -1177,12 +1216,7 @@ export default class MiaoPlugin extends Plugin {
       await this.chat.select(chatId);
       if (this.disposed || this.chat.session?.id !== chatId) return;
       await this.setShape(this.shape === "docked" ? "docked" : "expanded");
-      requestAnimationFrame(() => {
-        if (this.disposed || this.chat.session?.id !== chatId) return;
-        const row = document.querySelector<HTMLElement>(`.miao-chat [data-miao-message="${CSS.escape(reply.id)}"]`);
-        row?.scrollIntoView({ block: "center" });
-        if (focus) row?.closest(".miao-chat")?.querySelector<HTMLElement>(".miao-composer-input")?.focus({ preventScroll: true });
-      });
+      await this.revealChatMessage(chatId, reply.id, focus);
     };
     reply.fileUndo.forEach((edit, index) => {
       const id = `chat:${chatId}:${reply.id}:${index}`;
@@ -1283,17 +1317,19 @@ export default class MiaoPlugin extends Plugin {
       }
     });
   }
-  private revealComment = (id: string): void => {
+  private revealComment = (id: string): boolean => {
     const view = this.commentView();
-    if (!view) return;
+    if (!view) return false;
     if (view.getMode() === "preview") {
       this.syncReading();
       for (const layer of this.readings.values()) layer.jump(id);
       this.reading?.jump(id);
-    } else {
-      const editor = this.commentViewport(view);
-      if (editor) revealEditorComment(editor, id);
+      return !!this.reading || this.readings.size > 0;
     }
+    const editor = this.commentViewport(view);
+    if (!editor) return false;
+    revealEditorComment(editor, id);
+    return true;
   };
   private moveComments(from: string, to: string): Promise<void> {
     for (const draft of this.commentDrafts.values()) {
@@ -1381,6 +1417,19 @@ export default class MiaoPlugin extends Plugin {
     }, transform);
     this.comments.contentsEdited();
   }
+  private readonly fileCache = new Map<string, { mtime: number; size: number; ctime: number; text: string }>();
+  private snapshotChars = 0;
+  private snapshotGeneration = 0;
+  private invalidateSnapshotCache(name?: string): void {
+    this.snapshotGeneration++;
+    if (name === undefined) {
+      this.fileCache.clear();
+      this.snapshotChars = 0;
+    } else {
+      this.snapshotChars -= this.fileCache.get(name)?.text.length ?? 0;
+      this.fileCache.delete(name);
+    }
+  }
   private vaultUndoAccess(noteGate: NoteGate): VaultUndoAccess {
     const root = this.adapter.getBasePath();
     const canonicalRoot = realpath(root);
@@ -1389,6 +1438,7 @@ export default class MiaoPlugin extends Plugin {
       const joined = path.resolve(root, relative);
       if (!path.relative(root, joined) || path.relative(root, joined).startsWith(".." + path.sep) || relative.split("/").some(part => part.startsWith(".")) ||
         (await realpath(joined)) !== joined) throw new Error(tr("无法撤销此文件的修改（不支持符号链接或隐藏文件）。", "Cannot undo changes to this file. Symbolic links and hidden files are unsupported."));
+      return joined;
     };
     const disk = async (name: string) => {
       if (!await this.adapter.exists(name)) return null;
@@ -1451,9 +1501,28 @@ export default class MiaoPlugin extends Plugin {
           await Promise.all(eligible.slice(index, index + 24).map(async file => {
             const name = file.path;
             try {
-              await safe(name);
-              const disk = await this.app.vault.read(file);
-              if ((!this.findEditor(name) || this.findEditor(name)?.getValue() === disk) && file.path === name) baseline.set(name, disk);
+              const generation = this.snapshotGeneration;
+              const { mtime, size } = file.stat;
+              // Revalidate every ancestor as well as the leaf, even on a cache hit.
+              const stat = await lstat(await safe(name));
+              if (!stat.isFile()) return;
+              const cached = this.fileCache.get(name);
+              const hit = cached && cached.mtime === mtime && cached.size === size &&
+                cached.ctime === stat.ctimeMs && stat.size === size;
+              const disk = hit ? cached.text : await this.app.vault.read(file);
+              if (file.path !== name || file.stat.mtime !== mtime || file.stat.size !== size) return;
+              if (!hit && generation === this.snapshotGeneration && stat.size === size && disk.length <= 512 * 1024) {
+                this.snapshotChars -= this.fileCache.get(name)?.text.length ?? 0;
+                this.fileCache.set(name, { mtime, size, ctime: stat.ctimeMs, text: disk });
+                this.snapshotChars += disk.length;
+                while (this.snapshotChars > 32 * 1024 * 1024) {
+                  const oldest = this.fileCache.keys().next().value!;
+                  this.snapshotChars -= this.fileCache.get(oldest)!.text.length;
+                  this.fileCache.delete(oldest);
+                }
+              }
+              const editor = this.findEditor(name);
+              if (!editor || editor.getValue() === disk) baseline.set(name, disk);
             } catch { /* Unreadable files have no safe rollback baseline. */ }
           }));
         }
@@ -1679,11 +1748,10 @@ export default class MiaoPlugin extends Plugin {
       await this.chat.select(item.target);
       if (this.chat.session?.id !== item.target) throw new Error(tr("找不到原对话。", "Original chat not found."));
       await this.setShape(this.shape === "docked" ? "docked" : "expanded");
-      if (item.message) {
-        requestAnimationFrame(() => document.querySelector(`.miao-chat [data-miao-message="${CSS.escape(item.message!)}"]`)?.scrollIntoView({ block: "center" }));
-      }
+      if (item.message) return this.revealChatMessage(item.target, item.message);
+      return !this.disposed && this.chat.session?.id === item.target;
     } else if (item.kind === "comment") {
-      await this.openCommentLink(item.path, item.target);
+      return this.openCommentLink(item.path, item.target);
     } else if (item.kind === "slash" && item.path) {
       await this.openEditLocation(item.path);
       const session = this.inline.sessions.get(item.target);
@@ -1692,7 +1760,7 @@ export default class MiaoPlugin extends Plugin {
         const cm = (this.findEditor(item.path) as { cm?: import("@codemirror/view").EditorView } | undefined)?.cm;
         if (cm && receipt && !receipt.hidden) {
           const first = receiptGroups(cm.state.doc, receipt, this.applied.list(item.path))?.[0];
-          if (first) { revealSlash(cm, receipt.id, first.first, true); return; }
+          if (first) { revealSlash(cm, receipt.id, first.first, true); return true; }
         }
         const editor = this.findEditor(item.path);
         if (editor) {
@@ -1700,15 +1768,17 @@ export default class MiaoPlugin extends Plugin {
           editor.scrollIntoView({ from, to: from }, true);
         }
         if (!session.quiet) this.inline.setExpanded(session.id, true);
+        return !!editor || !session.quiet;
       }
     }
+    return false;
   }
 
   private chatProps = (): ChatProps => ({
     companion: {
       board: this.companion,
       jump: item => {
-        void this.jumpToFinding(item).then(() => this.companion.seen(item)).catch(this.report);
+        void this.jumpToFinding(item).then(found => { if (found) this.companion.seen(item); }).catch(this.report);
       },
       checkVisible: () => this.scheduleAck()
     },
@@ -1727,10 +1797,16 @@ export default class MiaoPlugin extends Plugin {
     this.commentDrafts.get(key)?.draft.dispose(this.actions);
     this.commentDrafts.delete(key);
   }
-  private commentProps = (): CommentUI => ({
+  private cachedCommentUI?: CommentUI;
+  private commentProps = (): CommentUI => {
+    const sendToAgent = this.preferences.entryAgents.comment !== "personal";
+    if (this.cachedCommentUI?.sendToAgent !== sendToAgent) this.cachedCommentUI = this.createCommentUI(sendToAgent);
+    return this.cachedCommentUI;
+  };
+  private createCommentUI = (sendToAgent: boolean): CommentUI => ({
     comments: this.comments, actions: this.actions,
     runtime: this.commentRuntime,
-    sendToAgent: this.preferences.entryAgents.comment !== "personal",
+    sendToAgent,
     remove: async id => { await this.comments.remove(id); this.dropCommentDraft(id); },
     reveal: this.revealComment, openFile: this.openFile,
     onReverted: (id, messageId) => this.applied.remove(`comment:${id}:${messageId}`),
@@ -1802,7 +1878,7 @@ export default class MiaoPlugin extends Plugin {
   private readonly commentBridge: CommentBridge = {
     ui: () => this.commentProps(),
     wideThreshold: () => this.preferences.floatingThreshold,
-    onWidthChange: () => this.syncCommentActions(),
+    onWidthChange: () => this.syncCommentViews(),
     avoidChat: () => this.avoidFloatingChat(),
     writeAlong: (_view, anchor) => {
       const view = this.commentView();
@@ -1838,16 +1914,16 @@ export default class MiaoPlugin extends Plugin {
     const editorEl = view?.contentEl.querySelector<HTMLElement>(".cm-editor");
     if (editorEl) focusEditorDraft(editorEl);
   }
-  private async openCommentLink(notePath?: string, id?: string): Promise<void> {
-    if (!notePath || !id) return;
+  private async openCommentLink(notePath?: string, id?: string): Promise<boolean> {
+    if (!notePath || !id) return false;
     const file = this.app.vault.getAbstractFileByPath(notePath);
-    if (!(file instanceof TFile)) { new Notice(tr("找不到这条评论所在的笔记。", "Could not find the note containing this comment.")); return; }
+    if (!(file instanceof TFile)) { new Notice(tr("找不到这条评论所在的笔记。", "Could not find the note containing this comment.")); return false; }
     await this.app.workspace.getLeaf(false).openFile(file);
     await this.comments.open(file.path);
     const thread = this.comments.threads.find(item => item.id === id);
-    if (!thread) { new Notice(tr("找不到这条评论，它可能已被删除。", "Comment not found. It may have been deleted.")); return; }
+    if (!thread) { new Notice(tr("找不到这条评论，它可能已被删除。", "Comment not found. It may have been deleted.")); return false; }
     const source = await this.comments.read(file.path);
-    if (this.comments.path !== file.path) return;
+    if (this.comments.path !== file.path) return false;
     this.comments.updateSource(source);
     if (this.comments.isHistorical(thread)) {
       this.showComments();
@@ -1858,8 +1934,8 @@ export default class MiaoPlugin extends Plugin {
         card.scrollIntoView({ block: "center" });
         card.querySelector("button")?.focus({ preventScroll: true });
       }
-      return;
+      return !!card;
     }
-    this.revealComment(id);
+    return this.revealComment(id);
   }
 }

@@ -1,6 +1,6 @@
 import { tr } from "../i18n";
 import { createHash } from "node:crypto";
-import { applyHunks, diffStats, hunks, lineDiff, type LineHunk } from "./lineDiff";
+import { applyHunksToLines, diffStats, hunksFromChanges, lineDiff, lines, statsFromChanges, type LineHunk } from "./lineDiff";
 import { Serial } from "./storage";
 import { threeWayMerge } from "./threeWayMerge";
 import type { AgentKind } from "../runtime/runtimeSelection";
@@ -84,20 +84,23 @@ function emptyFile(notePath: string): HistoryFile {
   return { notePath, base: "", entries: [] };
 }
 
-function tipAt(file: HistoryFile, index: number): string {
-  let text = file.base;
+// Each patch was recorded against the exact preceding tip, so its result is
+// already split into lines and the next patch can apply without a rejoin.
+function tipLinesAt(file: HistoryFile, index: number): string[] {
+  let rows = lines(file.base);
   for (let i = 0; i < index; i++) {
     const entry = file.entries[i];
-    if (entry) text = applyHunks(text, entry.patch);
+    if (entry) rows = applyHunksToLines(rows, entry.patch);
   }
-  return text;
+  return rows;
 }
 
 function materialize(file: HistoryFile, index: number): HistoryEntry | undefined {
   const stored = file.entries[index];
   if (!stored) return undefined;
-  const before = tipAt(file, index);
-  const after = applyHunks(before, stored.patch);
+  const beforeLines = tipLinesAt(file, index);
+  const before = beforeLines.join("");
+  const after = applyHunksToLines(beforeLines, stored.patch).join("");
   return {
     id: stored.id,
     at: stored.at,
@@ -111,8 +114,7 @@ function materialize(file: HistoryFile, index: number): HistoryEntry | undefined
   };
 }
 
-export function summarize(entry: HistoryEntry): HistorySummary {
-  const stats = diffStats(entry.before, entry.after);
+function summary(entry: Omit<HistorySummary, "added" | "removed">, stats: { added: number; removed: number }): HistorySummary {
   return {
     id: entry.id,
     at: entry.at,
@@ -125,24 +127,13 @@ export function summarize(entry: HistoryEntry): HistorySummary {
   };
 }
 
-function summarizeStored(stored: StoredEntry): HistorySummary {
-  return {
-    id: stored.id,
-    at: stored.at,
-    engine: stored.engine,
-    prompt: stored.prompt,
-    source: stored.source,
-    added: stored.added,
-    removed: stored.removed,
-    location: stored.location
-  };
+export function summarize(entry: HistoryEntry): HistorySummary {
+  return summary(entry, diffStats(entry.before, entry.after));
 }
 
 export function showEntry(entry: HistoryEntry) {
-  return {
-    ...summarize(entry),
-    diffLines: lineDiff(entry.before, entry.after)
-  };
+  const diffLines = lineDiff(entry.before, entry.after);
+  return { ...summary(entry, statsFromChanges(diffLines)), diffLines };
 }
 
 export class NoteHistory {
@@ -171,7 +162,7 @@ export class NoteHistory {
   list(notePath: string): Promise<HistorySummary[]> {
     return this.serial.run(async () => {
       const file = await this.readFile(notePath);
-      return file.entries.filter(entry => !entry.bridge).reverse().map(summarizeStored);
+      return file.entries.filter(entry => !entry.bridge).reverse().map(entry => summary(entry, entry));
     });
   }
 
@@ -195,23 +186,25 @@ export class NoteHistory {
       file.notePath = notePath;
       if (!file.entries.length && !file.base) file.base = input.before;
       else {
-        const tip = tipAt(file, file.entries.length);
+        const tip = tipLinesAt(file, file.entries.length).join("");
         if (tip !== input.before) {
-          const bridgeStats = diffStats(tip, input.before);
+          const bridge = lineDiff(tip, input.before);
+          const bridgeStats = statsFromChanges(bridge);
           file.entries.push({
             id: uid(),
             at: input.at ?? Date.now(),
             engine: input.engine,
             prompt: "",
             source: input.source,
-            patch: hunks(tip, input.before),
+            patch: hunksFromChanges(bridge),
             added: bridgeStats.added,
             removed: bridgeStats.removed,
             bridge: true
           });
         }
       }
-      const stats = diffStats(input.before, input.after);
+      const changes = lineDiff(input.before, input.after);
+      const stats = statsFromChanges(changes);
       const stored: StoredEntry = {
         id: input.id ?? uid(),
         at: input.at ?? Date.now(),
@@ -220,7 +213,7 @@ export class NoteHistory {
         source: input.source,
         location: input.location,
         title: titleChanged ? input.title : undefined,
-        patch: hunks(input.before, input.after),
+        patch: hunksFromChanges(changes),
         added: stats.added,
         removed: stats.removed
       };

@@ -1,7 +1,7 @@
 import { tr } from "../i18n";
 import { memo } from "preact/compat";
 import { Fragment } from "preact";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { resolveAnchor } from "../core/anchorEngine";
 import { anchorHeading, canUndoEdit, commentPermalink, type Comments } from "../core/comments";
 import { editLocations } from "../core/editLocations";
@@ -267,12 +267,12 @@ function MessageTools({ item, busy, toggle, edit, remove }: {
 
 // Messages are mutated in place. Snapshot visible fields, including nested edit state,
 // so stable rows survive streaming even when the host creates a fresh UI object.
-const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy, resolved, streaming, path, clamp }: {
+const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy, resolved, streaming, path, clamp, compact }: {
   uiRef: { current: CommentUI }; thread: CommentThread; item: Message; busy: boolean;
   resolved: boolean; streaming: boolean; path?: string; text: string; status?: Message["status"];
   editedAt?: number; reactions?: Message["reactions"]; edit?: CommentEditRecord;
   editStatus?: CommentEditRecord["status"]; reverted?: boolean; error?: string; duration?: number;
-  clamp?: boolean;
+  clamp?: boolean; compact: boolean;
 }) {
   const ui = uiRef.current;
   const { comments, actions } = ui;
@@ -301,7 +301,7 @@ const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy,
         <button type="button" class="miao-text-button" onClick={save}>{tr("保存", "Save")}</button>
         <button type="button" class="miao-text-button" onClick={() => { setEditing(false); setText(item.text); }}>{tr("取消", "Cancel")}</button>
       </div>
-    </div> : <ReplyBody header chatRow chatActions={item.role === "assistant" && !streaming && !resolved ? {
+    </div> : <ReplyBody header chatRow compact={compact} chatActions={item.role === "assistant" && !streaming && !resolved ? {
       quote: value => uiRef.current.draftFor(thread.id).quote(value, { messageId: item.id, threadId: thread.id, excerpt: value }),
       retry: () => refill(uiRef.current.draftFor(thread.id),
         thread.messages.find(m => m.role === "user" && m.replyId === item.id), actions)
@@ -339,11 +339,14 @@ export function CommentCard(props: CardProps) {
     if (anchorSource == null) return;
     return (compact && thread.anchor.target !== "title" ? comments.resolveBody(thread.anchor, anchorSource) : resolveAnchor(thread.anchor, anchorSource)).status;
   }, [thread.anchor, anchorSource, compact]);
-  return <CardContents {...props} status={status} onActivate={() => activate.current?.()} />;
+  const onActivate = useCallback(() => activate.current?.(), []);
+  const nav = props.navigation;
+  const navigation = useMemo(() => nav, [nav?.previous, nav?.next, nav?.jump]);
+  return <CardContents {...props} revision={comments.viewRevision} status={status} onActivate={onActivate} navigation={navigation} />;
 }
 
 const CardContents = memo(function CardContents({ ui, thread, compact = false, onActivate, navigation, status }: CardProps & {
-  status?: keyof typeof labels;
+  revision: number; status?: keyof typeof labels;
 }) {
   const { comments, actions } = ui;
   const resolved = comments.isHistorical(thread);
@@ -487,7 +490,7 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
             path={comments.path} busy={busy} resolved={resolved}
             streaming={streaming} text={item.text} status={item.status} editedAt={item.editedAt} reactions={item.reactions}
             edit={edit} editStatus={edit?.status} reverted={edit?.reverted} error={item.error} duration={item.durationMs}
-            clamp={long} />
+            clamp={long} compact={compact && !selected} />
         </Fragment>;
       })}
       {!visible.length ? null : !visible.slice(1).length && !busy && ui.draftFor(thread.id).text.trim()

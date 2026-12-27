@@ -25,7 +25,20 @@ type State = {
 };
 
 const key = (path: string) => historyKey(path).replace("history/", "authors/");
-const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 24);
+const digests = new Map<string, string>();
+function hash(text: string): string {
+  const known = digests.get(text);
+  if (known !== undefined) return known;
+  const bytes = Buffer.from(text, "utf8");
+  const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+  // Rows are slices that keep their whole note alive, so cache a decoded copy.
+  // Very long rows (embedded data) are cheap to rehash and costly to retain.
+  if (text.length <= 4096) {
+    if (digests.size >= 8192) digests.clear();
+    digests.set(bytes.toString("utf8"), digest);
+  }
+  return digest;
+}
 const clean = (row: string) => row.replace(/\r?\n$/, "");
 
 // A reordered paragraph can be represented as deletion + insertion. Relink
@@ -90,10 +103,11 @@ function replay(file: HistoryFile): Rows {
       const owner = entry.bridge || entry.source === "restore" ? undefined : entry.engine;
       // Adding a final newline or converting CRLF does not change authorship.
       const inserted = added.map(clean);
-      const retained = align({ rows: tip.rows.slice(from, to), by: tip.by.slice(from, to) }, inserted, [], owner);
+      const retained = from === to ? undefined :
+        align({ rows: tip.rows.slice(from, to), by: tip.by.slice(from, to) }, inserted, [], owner);
       for (let i = 0; i < inserted.length; i++) {
         next.rows.push(inserted[i]!);
-        next.by.push(retained[i]);
+        next.by.push(retained ? retained[i] : owner);
       }
       cursor = to;
     }

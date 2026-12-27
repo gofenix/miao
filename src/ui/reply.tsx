@@ -1,8 +1,8 @@
 import { tr } from "../i18n";
 import { Attachments } from "./attachments";
 import { memo } from "preact/compat";
-import { elapsedText, liveStatus, toolLabel, toolSummary } from "./toolSummary";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { activeSubagentCount, displayCommand, elapsedText, liveActivityInfo, stepLabel, stepSummaryText, toolAction, toolIcon, toolSummary } from "./toolSummary";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { agentStatus, waitingForResponse } from "../core/types";
 import type { FileChange, FileUndo, LiveChatSegment, Message, ToolStep } from "../core/types";
@@ -53,9 +53,11 @@ export function changeFileLabels(paths: string[]): string[] {
 }
 
 function splitLiveFence(text: string): { head: string; tail?: string } {
-  const marks = [...text.matchAll(/```/g)];
-  if (marks.length % 2 === 0) return { head: text };
-  const start = marks.at(-1)!.index!;
+  let start = -1;
+  for (let i = text.indexOf("```"); i !== -1; i = text.indexOf("```", i + 3)) {
+    start = start < 0 ? i : -1;
+  }
+  if (start < 0) return { head: text };
   return { head: text.slice(0, start), tail: text.slice(start) };
 }
 
@@ -91,21 +93,43 @@ const LiveText = memo(function LiveText({ text, source, actions }: { text: strin
     {tail && <pre class="miao-prose">{tail.replace(/^```[^\n]*\n?/, "")}</pre>}
   </>;
 });
-export const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source, live = false }: { text: string; actions: UIActions; source: string; live?: boolean }) {
-  const [preview, setPreview] = useState(live);
+export const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source, live = false, lazy = false }: { text: string; actions: UIActions; source: string; live?: boolean; lazy?: boolean }) {
+  const [preview, setPreview] = useState(live || (lazy && !!actions.markdown));
   const ref = useRef<HTMLDivElement>(null);
   const markdown = actions.markdown;
   useEffect(() => {
     const host = ref.current;
     if (!host || !markdown || live) return;
     const segment = host.ownerDocument.createElement("div");
-    host.appendChild(segment);
-    const dispose = markdown(text, segment, source, () => setPreview(false));
-    return () => { dispose(); segment.remove(); };
-  }, [markdown, text, source, live]);
+    const root = host.closest<HTMLElement>(".miao-chat-log");
+    let dispose: (() => void) | undefined;
+    let observer: IntersectionObserver | undefined;
+    let cancelled = false;
+    const render = () => {
+      if (cancelled || segment.parentNode) return;
+      observer?.disconnect();
+      host.appendChild(segment);
+      segment.hidden = !!observer;
+      dispose = markdown(text, segment, source, () => {
+        if (!cancelled) { segment.hidden = false; setPreview(false); }
+      });
+    };
+    if (root && root.clientHeight > 0 && typeof IntersectionObserver !== "undefined") {
+      setPreview(true);
+      observer = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) render();
+      }, { root, rootMargin: "450px 0px" });
+      // The Markdown host is hidden until ready. Observe the visible preview's container.
+      observer.observe(host.parentElement!);
+    } else {
+      if (lazy) setPreview(false);
+      render();
+    }
+    return () => { cancelled = true; observer?.disconnect(); dispose?.(); segment.remove(); };
+  }, [markdown, text, source, live, lazy]);
   return <>
     {(live || (preview && markdown)) && <LiveText text={text} source={source} actions={actions} />}
-    {!live && (markdown ? <div hidden={preview} class="miao-markdown markdown-rendered" ref={ref} />
+    {!live && (markdown ? <div class="miao-markdown markdown-rendered" ref={ref} hidden={preview} />
       : <PreviewMarkdown text={text} source={source} open={actions.openLink} />)}
   </>;
 });
@@ -133,6 +157,11 @@ export function commentWhen(at: number, now = Date.now()): string {
   if (delta < 86_400_000) return Math.floor(delta / 3_600_000) + tr(" 小时前", " hr ago");
   const date = new Date(at);
   return shortDate(date);
+}
+
+export function sameLocalDay(a: number, b: number): boolean {
+  const x = new Date(a), y = new Date(b);
+  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
 }
 
 export function dayLabel(at: number, now = Date.now()): string {
@@ -171,51 +200,116 @@ export function CopyMessage({ text, actions }: { text: string; actions: UIAction
       })();
     }}><Icon name={copied ? "check" : "copy"} size={14} /></button>;
 }
-function ToolRow({ step, finished }: { step: ToolStep; finished: boolean }) {
+function ShellCommandBlock({ step, actions }: { step: ToolStep; actions: UIActions }) {
+  const [expanded, setExpanded] = useState(false);
+  const cmd = displayCommand(step.input);
+  if (!cmd && !step.output) return null;
+  const long = cmd.length > 260 || cmd.split("\n").length > 4;
+  return <div class="miao-shell-block">
+    {cmd && <div class="miao-shell-cmd">
+      <span class="miao-shell-prompt">$</span>
+      <div class="miao-shell-main">
+        <pre class={"miao-shell-code" + (long && !expanded ? " is-clamped" : "")}>{cmd}</pre>
+        {long && <button type="button" class="miao-shell-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? tr("收起", "Show less") : tr("展开更多", "Show more")}
+        </button>}
+      </div>
+      <CopyMessage actions={actions} text={step.output ? cmd + "\n" + step.output : cmd} />
+    </div>}
+    {step.output && <pre class="miao-shell-out">{step.output}</pre>}
+  </div>;
+}
+
+function formatted(value: string) {
+  if (!/^[{\[]/.test(value.trimStart())) return value;
+  try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
+}
+
+function ToolDetail({ step, actions }: { step: ToolStep; actions: UIActions }) {
+  const kind = toolAction(step.name, step.server);
+  if (kind === "command") return <ShellCommandBlock step={step} actions={actions} />;
+  const input = kind === "subagent" && !step.output ? stepSummaryText(step)
+    : step.input.trim() === "{}" ? "" : formatted(step.input);
+  if (!input && !step.output) return null;
+  return <div class="miao-step-detail">
+    {input && <><small>{tr("输入", "Input")}</small><pre>{input}</pre></>}
+    {step.output && <><small>{tr("输出", "Output")}</small><pre>{formatted(step.output)}</pre></>}
+  </div>;
+}
+
+function ToolRow({ step, finished, actions }: { step: ToolStep; finished: boolean; actions: UIActions }) {
   const [open, setOpen] = useState(false);
+  const kind = toolAction(step.name, step.server);
+  const hideCommandPreview = open && kind === "command" && !!displayCommand(step.input);
   const pending = step.output === undefined && !step.failed;
   const status = step.failed ? tr("失败", "Failed") : pending ? finished ? tr("未完成", "Incomplete") : tr("运行中", "Running") : tr("已完成", "Completed");
   return <details class="miao-tool-step" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
       <span class={"miao-step-status" + (step.failed ? " is-failed" : "")} aria-label={status}>
-        {pending && !finished ? <i class="miao-pulse" /> : <Icon name={step.failed || pending ? "close" : "check"} size={13} />}
+        {pending && !finished ? <i class="miao-pulse" /> : <Icon name={toolIcon(step.name, step.server)} size={13} />}
       </span>
-      <span class="miao-step-name">{toolLabel(step.name)}</span>
-      <span class="miao-step-input">{step.target || (step.input.length > 180 ? step.input.slice(0, 180) + "…" : step.input)}</span>
+      <span class="miao-step-name">{stepLabel(step)}</span>
+      {hideCommandPreview ? <span class="miao-step-input" aria-hidden="true" />
+        : <span class="miao-step-input">{stepSummaryText(step)}</span>}
+      {step.failed && <span class="miao-step-fail-mark"><Icon name="close" size={11} /></span>}
       {step.durationMs != null && <small>{elapsedText(step.durationMs)}</small>}
       <Icon name="chevron" size={12} />
     </summary>
-    {open && <div class="miao-step-detail">
-      {step.input && <><small>{tr("输入", "Input")}</small><pre>{step.input}</pre></>}
-      {step.output && <><small>{tr("输出", "Output")}</small><pre>{step.output}</pre></>}
-    </div>}
+    {open && <ToolDetail step={step} actions={actions} />}
   </details>;
 }
-const TraceGroup = memo(function TraceGroup({ segment, finished }: { segment: Extract<LiveChatSegment, { type: "tools" }>; finished: boolean }) {
+const TraceGroup = memo(function TraceGroup({ segment, finished, actions }: {
+  segment: Extract<LiveChatSegment, { type: "tools" }>; finished: boolean; actions: UIActions;
+}) {
   const [open, setOpen] = useState(false);
   const info = toolSummary(segment.steps, finished);
-  const label = info.label;
   return <details class="miao-trace-summary" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary aria-label={label} class={info.failed ? "is-failed" : ""}>
-      {info.running ? <i class="miao-pulse" /> : <Icon name={info.icon} size={15} />}
-      <span>{label}</span>
+    <summary aria-label={info.ariaLabel}>
+      {info.running ? <i class="miao-pulse" /> : <Icon name={info.icon} size={14} />}
+      <span>{info.label}</span>
       <Icon name="chevron" size={12} />
     </summary>
     {open && <div class="miao-trace-body">
-      <div class="miao-tool-track">{segment.steps.map(step => <ToolRow key={step.id} step={step} finished={finished} />)}</div>
+      <div class="miao-tool-track">{segment.steps.map(step => <ToolRow key={step.id} step={step} finished={finished} actions={actions} />)}</div>
     </div>}
   </details>;
 });
-function UserText({ text }: { text: string; actions: UIActions }) {
+
+function UserText({ text, foldable }: { text: string; foldable: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const likelyTall = foldable && (text.length > 500 || text.split("\n").length > 10);
+  const [tall, setTall] = useState(likelyTall);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!foldable || !el) return;
+    const measure = () => {
+      // Hidden views and layout-free test hosts have no measurement yet.
+      const height = el.scrollHeight;
+      setTall(height ? height > 220 : likelyTall);
+    };
+    measure();
+    const Observer = el.ownerDocument.defaultView?.ResizeObserver;
+    if (!Observer) return;
+    const observer = new Observer(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, foldable, likelyTall]);
   const blocks = splitSent(text);
-  if (!blocks.some(block => block.type === "quote")) return <div class="miao-prose">{text}</div>;
-  return <div class="miao-prose">
-    {blocks.map((block, i) => {
+  const prose = <div class="miao-prose" ref={ref}>
+    {blocks.some(block => block.type === "quote") ? blocks.map((block, i) => {
       if (block.type !== "quote") return block.text;
       // Hand-typed Markdown quotes are ordinary prose. Only sourced chips jump.
       return <blockquote class="miao-sent-quote is-typed" key={i}>{block.text}</blockquote>;
-    })}
+    }) : text}
   </div>;
+  if (!foldable) return prose;
+  return <>
+    <div class={"miao-user-body" + (tall && !expanded ? " is-folded" : "")}>{prose}</div>
+    {tall && <button type="button" class="miao-user-fold-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? tr("收起", "Show less") : tr("展开全部", "Show more")}
+    </button>}
+  </>;
 }
 export function followBottom(el: HTMLElement, follow: { current: boolean }) {
   if (!follow.current) return;
@@ -235,7 +329,7 @@ export function trackScroll(el: HTMLElement, follow: { current: boolean }, thres
 
 export function preserveReadingPosition(event: MouseEvent, nearBottom: { current: boolean }, threshold: number) {
   const el = event.currentTarget as HTMLElement;
-  if (!(event.target as Element).closest(".miao-work-toggle, .miao-trace-summary summary, .miao-change-toggle")) return;
+  if (!(event.target as Element).closest(".miao-work-toggle, .miao-trace-summary summary, .miao-change-toggle, .miao-live-activity, .miao-user-fold-toggle, .miao-shell-more")) return;
   nearBottom.current = false;
   el.ownerDocument.defaultView?.requestAnimationFrame(() => {
     if (el.isConnected) nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
@@ -249,14 +343,17 @@ export function lastActivity(segments: LiveChatSegment[]): number {
   return -1;
 }
 
+function hasText(segment: LiveChatSegment): segment is { type: "text"; text: string } {
+  return segment.type === "text" && !!segment.text.trim();
+}
+
 export function processLength(segments: LiveChatSegment[]): number {
   const last = lastActivity(segments);
   if (last < 0) return 0;
-  if (segments.slice(last + 1).some(segment => segment.type === "text" && segment.text)) return last + 1;
+  if (segments.slice(last + 1).some(hasText)) return last + 1;
   let textAt = -1;
   for (let i = last - 1; i >= 0; i--) {
-    const segment = segments[i];
-    if (segment?.type === "text" && segment.text) { textAt = i; break; }
+    if (hasText(segments[i]!)) { textAt = i; break; }
   }
   if (textAt < 0) return last + 1;
   for (let i = textAt; i >= 0; i--) {
@@ -270,34 +367,58 @@ export function workLength(segments: LiveChatSegment[]): number {
   return last < 0 ? 0 : last + 1;
 }
 
-export const WorkProcess = memo(function WorkProcess({ segments, count, answerFrom, finished, actions, source, children, showLiveText, duration }: {
-  showLiveText?: boolean; segments: LiveChatSegment[]; count: number; answerFrom?: number; finished: boolean; actions: UIActions; source: string; children: ComponentChildren; duration?: string;
+function turnLabel(message: Message, live: boolean, activeSubagents: number) {
+  if (live) return <>
+    {Number.isFinite(message.at) ? <>{tr("处理中 ", "Working for ")}<Elapsed at={message.at} /></> : tr("处理中…", "Working…")}
+    {activeSubagents > 0 && " · " + tr(`${activeSubagents} 个子任务`, activeSubagents === 1 ? "1 active agent" : `${activeSubagents} active agents`)}
+  </>;
+  const duration = message.durationMs != null ? elapsedText(message.durationMs) : "";
+  if (message.status === "stopped") return duration ? tr(`已停下 · ${duration}`, `Stopped after ${duration}`) : tr("已停下", "Stopped");
+  if (message.status === "error") return duration ? tr(`未能完成 · ${duration}`, `Couldn’t finish · ${duration}`) : tr("未能完成", "Couldn’t finish");
+  return duration ? tr(`用时 ${duration}`, `Worked for ${duration}`) : tr("思考与步骤", "Worked");
+}
+
+export function WorkProcess({ message, count, hideFrom, live, actions, source, showTime, hasBody }: {
+  message: Message; count: number; hideFrom: number; live: boolean; actions: UIActions; source: string;
+  showTime?: boolean; hasBody: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const hideFrom = answerFrom ?? count;
-  return <div class="miao-work">
-    <button type="button" class="miao-work-toggle" aria-expanded={expanded}
-      aria-label={(expanded ? tr("收起思考与步骤", "Collapse reasoning and steps") : tr("展开思考与步骤", "Expand reasoning and steps")) + (duration ? " · " + duration : "")}
-      onClick={() => setExpanded(!expanded)}>
-      {children}<Icon name="chevron" size={14} />
-    </button>
-    {expanded && <div class="miao-work-content">
-      {duration && <small class="miao-work-duration">{duration}</small>}
+  const segments = message.segments ?? [];
+  const liveInfo = live && !expanded && liveActivityInfo(segments, message.text, message[agentStatus], message[waitingForResponse], message.retrying);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const activeSubagents = live ? activeSubagentCount(segments) : 0;
+  const label = <span class="miao-progress-name">{turnLabel(message, live, activeSubagents)}</span>;
+  const activity = liveInfo && <>
+    <Icon name={liveInfo.icon} size={14} />
+    <span class={"miao-live-activity-text miao-shimmer" + (liveInfo.isThought ? " is-thought" : "")}>{liveInfo.label}</span>
+  </>;
+  return <div class="miao-turn-fold" data-status={live ? "running" : message.status} data-has-body={hasBody ? "true" : "false"}>
+    <div class="miao-turn-fold-head">
+      {count > 0 ? <button ref={toggle} type="button" class="miao-work-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {label}<Icon name="chevron" size={13} />
+      </button> : <div class="miao-run-status">{label}</div>}
+      {showTime && Number.isFinite(message.at) && <MessageTime at={message.at} />}
+    </div>
+    {activity && (count > 0
+      ? <button type="button" class="miao-live-activity is-clickable" onClick={() => {
+        setExpanded(true);
+        toggle.current?.focus({ preventScroll: true });
+      }}>{activity}</button>
+      : <div class="miao-live-activity">{activity}</div>)}
+    {expanded && count > 0 && <div class="miao-work-content">
       {segments.slice(0, count).map((segment, index) => {
-        if (!finished && showLiveText && segment.type === "text") return null;
-        if (segment.type === "text" && index >= hideFrom) return null;
-        if (segment.type === "tools") return <TraceGroup key={index} segment={segment} finished={finished} />;
-        if (segment.type === "text") return <div key={index} class="miao-reply-segment">
-          <MarkdownBlock text={segment.text} actions={actions} source={source} />
-        </div>;
+        if (segment.type === "tools") return <TraceGroup key={index} segment={segment} finished={!live} actions={actions} />;
+        if (segment.type === "text" && (index >= hideFrom || !hasText(segment))) return null;
+        const content = <LiveParagraph text={segment.text} source={source} open={actions.openLink} />;
+        if (segment.type === "text") return <div key={index} class="miao-work-note">{content}</div>;
         return <div key={index} class="miao-thought">
-          <div class="miao-thought-title">{tr("思路", "Reasoning")}</div>
-          <PreviewMarkdown text={segment.text} source={source} open={actions.openLink} />
+          <div class="miao-thought-title"><Icon name="brain" size={13} />{tr("思路", "Thought")}</div>
+          {content}
         </div>;
       })}
     </div>}
   </div>;
-});
+}
 
 function ChangeUndo({ reversible, undo, undoDisabled, multi }: {
   multi?: boolean;
@@ -372,62 +493,57 @@ export function answerText(message: Message): string {
   const segments = message.segments;
   if (message.role !== "assistant" || !segments?.length) return message.text;
   const start = processLength(segments);
-  const end = workLength(segments);
   const last = lastActivity(segments);
-  const visible = last >= 0 && !segments.slice(last + 1).some(segment => segment.type === "text" && segment.text)
+  const visible = last >= 0 && !segments.slice(last + 1).some(hasText)
     ? segments.slice(start, last)
     : segments.slice(start);
-  const text = visible.map(s => s.type === "text" ? s.text : "").join("");
-  return text || message.text;
+  const text = visible.map(s => hasText(s) ? s.text : "").join("");
+  return text || (message.text.trim() ? message.text : "");
 }
 
-export function ReplyBody({ chatRow, chatActions, message, source, actions, streaming = false, openFile, undo, undoDisabled, header, tools }: {
+export function ReplyBody({ chatRow, chatActions, isLatest, compact, message, source, actions, streaming = false, openFile, undo, undoDisabled, header, tools }: {
   chatRow?: boolean; chatActions?: { quote: (text: string) => void; retry: () => void; resend?: () => void };
-  header?: boolean; tools?: ComponentChildren;
+  header?: boolean; tools?: ComponentChildren; isLatest?: boolean; compact?: boolean;
   message: Message; source: string; actions: UIActions; streaming?: boolean; openFile?: OpenFile; undo?: () => void; undoDisabled?: boolean;
 }) {
   const segments = message.segments ?? [];
   const reversible = message.fileUndo?.filter(verifiedEdit) ?? [];
   const live = streaming && message.role === "assistant" && !message.status;
   const body = (text: string) => {
-    if (message.role === "user") return <UserText text={text} actions={actions} />;
+    if (message.role === "user") return <UserText text={text} foldable={!!chatRow} />;
     if (live && !chatRow) return <div class="miao-prose">{text}</div>;
-    return <MarkdownBlock live={live} text={text} source={message.sourcePath ?? source} actions={actions} />;
+    return <MarkdownBlock live={live} lazy={!!chatRow && !live && typeof IntersectionObserver !== "undefined"} text={text} source={message.sourcePath ?? source} actions={actions} />;
   };
   const count = message.role === "assistant" ? processLength(segments) : 0;
   const work = message.role === "assistant" ? workLength(segments) : 0;
   const last = lastActivity(segments);
-  const trailing = !live && last >= 0 && !segments.slice(last + 1).some(segment => segment.type === "text");
+  const hasPostText = last >= 0 && segments.slice(last + 1).some(hasText);
+  const visible = last >= 0 && !hasPostText ? segments.slice(count, last) : segments.slice(count);
   const answer = !chatRow ? message.text : live ? "" : answerText(message);
-  const progress = live ? liveStatus(segments, message.text, message[agentStatus], message[waitingForResponse], message.retrying) : "";
-  const calls = chatRow && !live ? segments.reduce((n, segment) => n + (segment.type === "tools" ? segment.steps.length : 0), 0) : 0;
-  const duration = message.durationMs != null ? elapsedText(message.durationMs) : "";
-  const status = live ? <>{progress && <span class="miao-progress-name" aria-label={progress}>{progress}</span>}</> :
-    message.status === "stopped" ? tr("已停下", "Stopped") : message.status === "error" ? tr("没能完成", "Couldn’t finish") :
-    work ? tr("思考与步骤", "Reasoning and steps") : null;
-  const activity = work ? <WorkProcess showLiveText={chatRow} segments={segments} count={work} answerFrom={count} actions={actions} source={message.sourcePath ?? source}
-      finished={!live} duration={duration && !live ? tr("用时 ", "Took ") + duration : undefined}>{status}{calls > 0 && <span class="miao-progress-name"> · {tr(`${calls} 步`, calls === 1 ? "1 step" : `${calls} steps`)}</span>}</WorkProcess> :
-      message.role === "assistant" && status && <div class="miao-run-status">{status}</div>;
-  const visible = live && chatRow ? segments : trailing ? segments.slice(count, last) : segments.slice(count);
+  const interrupted = message.status === "stopped" || message.status === "error";
+  const fold = message.role === "assistant" && (work > 0 || live || interrupted);
+  const hasBody = !!(message.attachments?.length || message.error || message.notice || message.changes?.length || message.editRecord ||
+    (segments.length ? visible.some(hasText) : message.text.trim()));
   return <>
-    {header ? <div class="miao-message-label" data-status={live ? "running" : message.status}>
+    {header && <div class="miao-message-label">
       <strong>{message.role === "user" ? tr("你", "You") : <><AgentIcon agent={message.agent ?? "pi"} size={16} />{AGENT_LABELS[message.agent ?? "pi"]}</>}</strong>
-      <MessageTime at={message.at} />
+      {(!fold || compact || !chatRow) && <MessageTime at={message.at} />}
       {message.background && <span class="miao-follow-badge">{tr("主动跟进", "Follow-up")}</span>}
       {message.editedAt != null && <time class="miao-comment-edited" aria-label={new Date(message.editedAt).toLocaleString(tr("zh-CN", "en-US"))}>{tr("已编辑", "Edited")}</time>}
-      {activity}
       <span class="miao-message-actions">{!chatActions && <CopyMessage text={answer} actions={actions} />}{tools}</span>
-    </div> : activity}
-    {segments.length ? visible.map((segment, index) => segment.type === "text" &&
-      <div class="miao-reply-segment" key={index + (live && chatRow ? 0 : count)}>{body(segment.text)}</div>
+    </div>}
+    {fold && <WorkProcess message={message} count={work} hideFrom={count} live={live} actions={actions}
+      source={message.sourcePath ?? source} showTime={chatRow && header && !compact} hasBody={hasBody} />}
+    {segments.length ? visible.map((segment, index) => hasText(segment) &&
+      <div class="miao-reply-segment" key={index + count}>{body(segment.text)}</div>
     ) : message.text ? body(message.text) : null}
     {!!message.attachments?.length && <Attachments files={message.attachments} preview={actions.preview} />}
     {(message.error || message.notice) && <div class="miao-error" role="status">{message.error || message.notice}</div>}
     {message.notice && message.error && <div class="miao-notice" role="status">{message.notice}</div>}
-    {chatActions && <div class="miao-answer-tools">
+    {chatActions && <div class={"miao-answer-tools" + (isLatest || interrupted ? " is-always" : "")}>
       {answer && <><CopyMessage text={answer} actions={actions} />
         <button type="button" class="miao-icon-button" aria-label={tr("引用回答", "Quote reply")} onClick={() => chatActions.quote(answer)}><Icon name="quote" size={14} /></button></>}
-      {(message.status === "error" || message.status === "stopped") && <>
+      {interrupted && <>
         {chatActions.resend && <button type="button" class="miao-text-button" aria-label={tr("重试", "Retry")} onClick={chatActions.resend}>{tr("重试", "Retry")}</button>}
         <button type="button" class="miao-text-button" aria-label={tr("编辑后重发", "Edit and resend")} onClick={chatActions.retry}>{tr("编辑后重发", "Edit and resend")}</button>
       </>}

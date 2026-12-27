@@ -25,16 +25,18 @@ export class PluginStorage {
   constructor(readonly adapter: VaultStorage, readonly root: string) {}
   path(relative: string): string { return this.root + "/" + relative; }
   async init(): Promise<void> {
-    for (const folder of ["chats", "comments", "attachments", "pi-sessions", "inline-drafts", "history"]) {
+    await Promise.all(["chats", "comments", "attachments", "pi-sessions", "inline-drafts", "history"].map(async folder => {
       const path = this.path(folder);
       if (!(await this.adapter.exists(path))) await this.adapter.mkdir(path);
-    }
+    }));
   }
   async read<T>(relative: string, fallback: T): Promise<T> {
     const path = this.path(relative);
     return await this.adapter.exists(path) ? JSON.parse(await this.adapter.read(path)) as T : fallback;
   }
-  write(relative: string, value: unknown): Promise<void> { return this.adapter.write(this.path(relative), JSON.stringify(value)); }
+  write(relative: string, value: unknown): Promise<void> { return this.writeRaw(relative, JSON.stringify(value)); }
+  /** Write JSON the caller has already serialized. */
+  writeRaw(relative: string, serialized: string): Promise<void> { return this.adapter.write(this.path(relative), serialized); }
   async remove(relative: string): Promise<void> {
     const path = this.path(relative);
     if (await this.adapter.exists(path)) await this.adapter.remove(path);

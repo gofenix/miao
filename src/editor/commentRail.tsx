@@ -134,6 +134,7 @@ function RailScroll({ focus, reveal, height, packed, hidden, children }: RailScr
 }
 
 export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: string, options: {
+  cardHeights?: ReadonlyMap<string, number>;
   visible: readonly VisibleComment[]; order: readonly string[]; resolvedCount: number;
   anchors: readonly CommentAnchorBox[]; viewport: { top: number; bottom: number };
   expanded: boolean; hasDraft: boolean; min: number; max: number; documentScrollTop?: number;
@@ -175,7 +176,12 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
     }
     const height = Math.max(0, cardsMax - cardsMin);
     const placed = new Map<string, number>();
-    const recorded = new Map([...layer.querySelectorAll<HTMLElement>("[data-miao-placement]")].map(el => [el.dataset.miaoPlacement, el.offsetHeight]));
+    const heights = options.cardHeights;
+    const recorded = heights && cards.every(item => heights.has(item.id)) ? heights :
+      new Map([...layer.querySelectorAll<HTMLElement>("[data-miao-placement]")].map(el => {
+        const id = el.dataset.miaoPlacement!;
+        return [id, heights?.get(id) ?? el.offsetHeight] as const;
+      }));
     const measuredTotal = cards.reduce((sum, item) => sum + (recorded.get(item.id) || 104), 0);
     // Sparse vs dense depends on measured card height, not which anchors are
     // currently on screen — otherwise body scroll flips layout mid-gesture.

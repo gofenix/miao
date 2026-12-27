@@ -11,7 +11,7 @@ import { SelectionToolbar } from "./selection";
 type Mode = "open" | "selected" | "draft";
 type ReadingTarget = { id: string; anchor: TextAnchor; mode: Mode };
 const modes: Mode[] = ["open", "selected", "draft"];
-const ignored = ".inline-title, .metadata-container, .frontmatter, .internal-embed, .collapse-indicator, .copy-code-button, .callout-title, a, button, input, script, style, svg, [hidden]";
+const ignored = ".inline-title, .metadata-container, .frontmatter, .internal-embed, .collapse-indicator, .copy-code-button, .callout-title, .footnote-backref, button, input, script, style, svg, [hidden]";
 const interactive = "a, button, input, .collapse-indicator, .callout-title, .copy-code-button";
 const block = /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BR|DD|DIV|DL|DT|FIGURE|H[1-6]|HR|LI|OL|P|PRE|SECTION|TABLE|TD|TH|TR|UL)$/;
 const context = 64;
@@ -409,7 +409,7 @@ export class ReadingCommentLayer {
     const range = this.nativeSelection();
     if (!range) { this.selectionKey = this.dismissed = undefined; return; }
     if (this.selecting) return;
-    if (this.sizer && range.toString() === (this.sizer.textContent ?? "")) return;
+    if (!range.toString().trim()) return;
     let anchor: TextAnchor | undefined, key: string;
     if (this.title?.contains(range.startContainer)) {
       const title = this.title.textContent ?? "", before = range.cloneRange();

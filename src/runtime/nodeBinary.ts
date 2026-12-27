@@ -14,6 +14,10 @@ export function looksLikeNodeBinary(file: string): boolean {
   return base === "node" || base === "node.exe" || /^node(\.\d+)*$/.test(base);
 }
 
+const nodeCommands = new Map<string, { expires: number; result: Promise<string> }>();
+
+export function resetNodeCommandCache(): void { nodeCommands.clear(); }
+
 /**
  * Resolve a real system `node` for MCP/tool spawns.
  * Reuses CLI discovery PATH expansion (GUI lean PATH, nvm/fnm/homebrew).
@@ -21,6 +25,18 @@ export function looksLikeNodeBinary(file: string): boolean {
  */
 export async function resolveNodeCommand(env: NodeJS.ProcessEnv = process.env): Promise<string> {
   if (!isElectronRuntime() && looksLikeNodeBinary(process.execPath)) return process.execPath;
+  const key = env.PATH ?? env.Path ?? "";
+  const now = Date.now();
+  const cached = nodeCommands.get(key);
+  if (cached && cached.expires > now) return cached.result;
+  for (const [path, entry] of nodeCommands) if (entry.expires <= now) nodeCommands.delete(path);
+  const result = discoverNode(env);
+  nodeCommands.set(key, { expires: now + 5 * 60_000, result });
+  result.catch(() => { if (nodeCommands.get(key)?.result === result) nodeCommands.delete(key); });
+  return result;
+}
+
+async function discoverNode(env: NodeJS.ProcessEnv): Promise<string> {
   const discovery = new RuntimeDiscovery({ command: "node" as const, env });
   try {
     const found = await discovery.detect();

@@ -3,8 +3,9 @@ import { CompanionPanel } from "./companion";
 import type { MarkdownView } from "obsidian";
 import type { JSX } from "preact";
 import { Fragment, memo } from "preact/compat";
-import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Attachment, Shape, NoteContext, Message } from "../core/types";
+import { verifiedEdit } from "../core/vaultUndo";
 import { noteTitle } from "../core/noteTitle";
 import type { VaultChat } from "../core/vaultChatRunner";
 import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
@@ -12,7 +13,7 @@ import { Miao } from "./miao";
 import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
-import { type OpenFile, CopyMessage, ReplyBody, followBottom, trackScroll, preserveReadingPosition, commentWhen, dayLabel } from "./reply";
+import { type OpenFile, CopyMessage, ReplyBody, followBottom, trackScroll, preserveReadingPosition, commentWhen, dayLabel, sameLocalDay } from "./reply";
 import { Draft, refill, Icon, IconButton, useObservable, type UIActions } from "./shared";
 
 export type ChatProps = {
@@ -39,21 +40,20 @@ function sessionHasImages(chat: VaultChat): boolean {
   return !!chat.session?.messages.some(item => item.attachments?.length);
 }
 
-const MessageRow = memo(function MessageRow({ item, chat, text, draft, actions, source, openFile, undoDisabled, streaming, resend }:
+const MessageRow = memo(function MessageRow({ item, chat, text, draft, actions, source, openFile, undoDisabled, streaming, ask, onResend, isLatest, pinned }:
   Pick<ChatProps, "chat" | "actions" | "openFile" | "draft"> & {
     item: Message; text: string; source: string; status: Message["status"]; streaming: boolean;
-    undoDisabled: boolean; resend?: () => void;
+    undoDisabled: boolean; ask?: Message; onResend?: (ask: Message) => void; isLatest: boolean; pinned?: boolean;
   }) {
-  const previous = () => chat.session?.messages.find(m => m.role === "user" && m.replyId === item.id);
-  return <article class={"miao-message " + item.role} data-miao-message={item.id}>
+  return <article class={"miao-message " + item.role} data-miao-message={item.id} data-miao-pinned={pinned ? "true" : undefined}>
     {item.role === "user" && (text || !!item.attachments?.length) && <div class="miao-question-tools">
       {text && <CopyMessage text={text} actions={actions} />}
       <button type="button" class="miao-icon-button" aria-label={tr("填回输入框", "Edit in composer")} onClick={() => recallMessage(chat, draft, item, actions)}><Icon name="pencil" size={14} /></button>
     </div>}
-    <ReplyBody chatRow chatActions={!streaming && item.role === "assistant" ? {
+    <ReplyBody chatRow isLatest={isLatest} chatActions={!streaming && item.role === "assistant" ? {
         quote: value => draft.quote(value, { messageId: item.id, excerpt: value }),
-        retry: () => recallMessage(chat, draft, previous(), actions),
-        resend
+        retry: () => recallMessage(chat, draft, ask, actions),
+        resend: ask && onResend ? () => onResend(ask) : undefined
       } : undefined} header={item.role === "assistant"} message={item} actions={actions} source={source} openFile={openFile} streaming={streaming}
       undo={() => void chat.undoFiles(item.id).catch(actions.report)} undoDisabled={undoDisabled} />
   </article>;
@@ -67,6 +67,24 @@ function selectionLines(view?: MarkdownView) {
   return last > first ? tr(`第 ${first}–${last} 行`, `Lines ${first}–${last}`) : tr(`第 ${first} 行`, `Line ${first}`);
 }
 
+type ReadingAnchor = { id: string; offset: number };
+
+function captureAnchor(el: HTMLElement): ReadingAnchor | undefined {
+  const bounds = el.getBoundingClientRect();
+  for (const row of el.querySelectorAll<HTMLElement>("[data-miao-message]")) {
+    if (row.closest("[data-miao-pinned]")) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > bounds.top && rect.top < bounds.bottom)
+      return { id: row.dataset.miaoMessage!, offset: rect.top - bounds.top };
+  }
+}
+
+function transcriptRow(el: HTMLElement, id: string) {
+  return Array.from(el.querySelectorAll<HTMLElement>(`[data-miao-message="${CSS.escape(id)}"]`))
+    .find(row => !row.closest("[data-miao-pinned]"));
+}
+
+const INITIAL_WINDOW = 40;
 const noCompanion = { subscribe: () => () => {} };
 
 export function ChatView({ chat, companion, shape, setShape, currentNote, currentNoteView, openFile, draft: fallback, draftFor, peekDraft, actions, runtime, onNewChat, drag }: ChatProps) {
@@ -90,6 +108,63 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
   const [focusWatch, setFocusWatch] = useState<{ watchId: string; findingId?: string }>();
   const close = useCallback(() => { setMenu(false); setCompanionOpen(false); setFocusWatch(undefined); setConfirmDelete(false); setRenaming(false); }, []);
   const session = chat.session;
+  const messages = session?.messages;
+  const askByReplyId = useMemo(() => {
+    const map = new Map<string, Message>();
+    for (const m of messages ?? []) if (m.role === "user" && m.replyId) map.set(m.replyId, m);
+    return map;
+  }, [messages, messages?.length]);
+  const total = messages?.length ?? 0;
+  const tail = Math.max(0, total - INITIAL_WINDOW);
+  const [windowStart, setWindowStart] = useState(tail);
+  const previous = useRef({ id: session?.id, total });
+  const reset = previous.current.id !== session?.id;
+  const growth = nearBottom.current ? Math.max(0, total - Math.max(INITIAL_WINDOW, previous.current.total)) : 0;
+  const startIndex = reset ? tail : Math.min(tail, windowStart + growth);
+  const readingAnchorRef = useRef<ReadingAnchor>();
+  const automaticTop = useRef<number>();
+  const clearAnchor = () => {
+    readingAnchorRef.current = undefined;
+    automaticTop.current = undefined;
+  };
+  const restoreAnchor = (el: HTMLElement, anchor: ReadingAnchor) => {
+    if (!el.isConnected || !el.clientHeight || nearBottom.current) return;
+    const row = transcriptRow(el, anchor.id);
+    if (!row) return clearAnchor();
+    const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+    if (Math.abs(delta) >= 1) {
+      el.scrollTop += delta;
+      automaticTop.current = el.scrollTop;
+    }
+  };
+  const visibleMessages = startIndex ? messages?.slice(startIndex) : messages;
+  const earlier = Math.min(startIndex, INITIAL_WINDOW);
+  // Keep the latest file change accessible even when its turn has left the transcript window.
+  const undoIndex = useMemo(() => {
+    if (messages && startIndex) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.fileUndo?.some(verifiedEdit)) return i;
+      }
+    }
+    return -1;
+  }, [messages, messages?.length, !!startIndex, chat.active?.chatId]);
+  const previousChange = undoIndex >= 0 && undoIndex < startIndex ? messages?.[undoIndex] : undefined;
+  const loadEarlier = () => {
+    const el = log.current;
+    if (!el || !earlier) return;
+    readingAnchorRef.current = captureAnchor(el);
+    nearBottom.current = false;
+    setWindowStart(startIndex - earlier);
+  };
+  useLayoutEffect(() => {
+    previous.current = { id: session?.id, total };
+    if (reset) clearAnchor();
+    if (windowStart !== startIndex) setWindowStart(startIndex);
+    if (log.current && readingAnchorRef.current) {
+      restoreAnchor(log.current, readingAnchorRef.current);
+      setAway(true);
+    }
+  }, [session?.id, total, startIndex]);
   const focusNew = useRef<string>();
   useLayoutEffect(() => {
     if (focusNew.current && focusNew.current === session?.id)
@@ -121,20 +196,79 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       setLines(view?.file?.path === note.path ? selectionLines(view) : "");
     };
     update();
-    doc.addEventListener("selectionchange", update);
-    return () => doc.removeEventListener("selectionchange", update);
+    let frame: number | undefined;
+    const win = doc.defaultView ?? window;
+    const schedule = (event: Event) => {
+      frame ??= win.requestAnimationFrame(() => { frame = undefined; update(event); });
+    };
+    doc.addEventListener("selectionchange", schedule);
+    return () => {
+      doc.removeEventListener("selectionchange", schedule);
+      if (frame !== undefined) win.cancelAnimationFrame(frame);
+    };
   }, [note?.path, pinned, chat.attachNote, shape, currentNoteView]);
   const scrollEnd = () => { if (log.current) followBottom(log.current, nearBottom); };
-  const stickBottom = () => { nearBottom.current = true; setAway(false); scrollEnd(); };
+  const stickBottom = () => { clearAnchor(); nearBottom.current = true; setAway(false); scrollEnd(); };
+  const resendContext = useRef({ chat, runtime, stickBottom });
+  resendContext.current = { chat, runtime, stickBottom };
+  const onResend = useCallback((ask: Message) => {
+    const { chat, runtime, stickBottom } = resendContext.current;
+    stickBottom();
+    const note = ask.retryNote;
+    chat.send(ask.text, ask.attachments ?? [], note ? { path: note.path, title: note.title, location: note.location } : undefined,
+      runtime.value, runtime.value, undefined, !!note);
+  }, []);
   useLayoutEffect(() => {
-    setAway(false); nearBottom.current = true;
+    clearAnchor(); setAway(false); nearBottom.current = true;
     scrollEnd();
     if (!transcript.current || !log.current) return;
-    const observer = new ResizeObserver(scrollEnd);
+    const observer = new ResizeObserver(() => {
+      if (nearBottom.current) scrollEnd();
+      else if (log.current && readingAnchorRef.current) restoreAnchor(log.current, readingAnchorRef.current);
+    });
     observer.observe(log.current);
     observer.observe(transcript.current);
-    return () => observer.disconnect();
+    return () => { clearAnchor(); observer.disconnect(); };
   }, [session?.id, shape]);
+  const [target, setTarget] = useState<{ id: string; chatId: string; context: boolean }>();
+  useLayoutEffect(() => {
+    if (!target) return;
+    setTarget(undefined);
+    const el = log.current;
+    if (!el || target.chatId !== session?.id) return;
+    const row = transcriptRow(el, target.id);
+    if (!row) return;
+    row.scrollIntoView({ block: target.context ? "nearest" : "center", inline: "nearest" });
+    automaticTop.current = el.scrollTop;
+    nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 64;
+    readingAnchorRef.current = nearBottom.current ? undefined
+      : { id: target.id, offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top };
+    setAway(!nearBottom.current);
+  }, [target, session?.id]);
+  const reveal = useCallback((id: string, context: boolean) => {
+    const index = messages?.findIndex(message => message.id === id) ?? -1;
+    if (index < 0 || !session || !log.current) return false;
+    clearAnchor();
+    setTarget({ id, chatId: session.id, context });
+    nearBottom.current = false;
+    if (context || index < startIndex) setWindowStart(Math.min(startIndex, Math.max(0, index - 4)));
+    return true;
+  }, [messages, session?.id, startIndex]);
+  useLayoutEffect(() => {
+    const request = chat.revealRequest;
+    if (!request || request.chatId !== session?.id || !log.current) return;
+    chat.consumeReveal(request.seq);
+    reveal(request.messageId, false);
+  }, [chat, chat.revealRequest, session?.id, shape, reveal]);
+  useLayoutEffect(() => {
+    const section = log.current?.closest(".miao-chat");
+    const onReveal = (event: Event) => {
+      const { detail } = event as CustomEvent<{ messageId: string; found?: boolean }>;
+      if (detail?.messageId && reveal(detail.messageId, true)) detail.found = true;
+    };
+    section?.addEventListener("miao-reveal-message", onReveal);
+    return () => section?.removeEventListener("miao-reveal-message", onReveal);
+  }, [shape, reveal]);
   const last = session?.messages.at(-1);
   const running = useRef<string>();
   const [finished, setFinished] = useState<string>();
@@ -307,31 +441,45 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
     {!collapsed && <div class="miao-chat-log" ref={log} onClickCapture={event => preserveReadingPosition(event, nearBottom, 64)}
       onMouseUp={quote.onMouseUp} onKeyUp={quote.onKeyUp} onScroll={event => {
       const el = event.currentTarget;
-      trackScroll(el, nearBottom, 64);
+      const adjusted = automaticTop.current !== undefined && Math.abs(automaticTop.current - el.scrollTop) < 1;
+      automaticTop.current = undefined;
+      if (!adjusted) {
+        trackScroll(el, nearBottom, 64);
+        readingAnchorRef.current = nearBottom.current ? undefined : captureAnchor(el);
+      }
       setAway(!nearBottom.current);
+      if (!adjusted && el.scrollTop < 120 && readingAnchorRef.current) loadEarlier();
       if (hasCurrentUnread) companion?.checkVisible?.();
     }}>
       {quote.popup}
       <div ref={transcript}>
+        {previousChange && <>
+          <div class="miao-day-sep" role="separator">{tr("最近的文件修改", "Latest file change")}</div>
+          <MessageRow pinned item={chat.undoing === previousChange.id ? { ...previousChange } : previousChange}
+            streaming={false} isLatest={false} chat={chat} draft={draft} actions={actions}
+            source={previousChange.sourcePath ?? note?.path ?? ""} openFile={openFile}
+            text={previousChange.text} status={previousChange.status} undoDisabled={busy || !!chat.undoing}
+            ask={askByReplyId.get(previousChange.id)} onResend={busy ? undefined : onResend} />
+        </>}
         {!session?.messages.length && !items.length && <div class="miao-empty"><Miao state="curious" size={68} />
           <strong>{noteName ? tr(`聊聊《${noteName}》`, `Discuss “${noteName}”`) : tr("随时聊一聊", "Start a conversation")}</strong>
           <span>{noteName ? tr("可以一起改段落、留批注，或聊聊下一步。", "Revise a paragraph, leave a comment, or discuss what comes next.") : tr("理清思路、翻找旧笔记，或把想法写下来。", "Explore an idea, find old notes, or start a draft.")}</span>
         </div>}
-        {session?.messages.map((item, index) => {
+        {earlier > 0 && <button type="button" class="miao-text-button miao-earlier" onClick={loadEarlier}>
+          {tr(`查看更早的 ${earlier} 条消息`, `Load ${earlier} earlier messages`)}
+        </button>}
+        {visibleMessages?.map((item, index) => {
           const streaming = item === activeReply && item.role === "assistant" && !item.status;
           const changing = streaming || item.id === chat.undoing;
-          const prev = session.messages[index - 1];
-          const split = !!prev && dayLabel(prev.at) !== dayLabel(item.at);
-          const ask = item.role === "assistant" ? session.messages.find(m => m.role === "user" && m.replyId === item.id) : undefined;
+          const prev = visibleMessages[index - 1];
+          const split = prev ? !sameLocalDay(prev.at, item.at) : startIndex > 0;
+          const ask = item.role === "assistant" ? askByReplyId.get(item.id) : undefined;
           return <Fragment key={item.id}>
             {split && <div class="miao-day-sep" role="separator">{dayLabel(item.at)}</div>}
-            <MessageRow item={changing ? { ...item } : item} streaming={streaming}
+            <MessageRow item={changing ? { ...item } : item} streaming={streaming} isLatest={index === visibleMessages.length - 1}
               chat={chat} draft={draft} actions={actions} source={item.sourcePath ?? note?.path ?? ""} openFile={openFile}
               text={item.text} status={item.status} undoDisabled={!!item.fileUndo?.length && (busy || !!chat.undoing)}
-              resend={ask && !busy ? () => {
-                stickBottom();
-                chat.send(ask.text, ask.attachments ?? [], ask.retryNote ? { path: ask.retryNote.path, title: ask.retryNote.title, location: ask.retryNote.location } : undefined, runtime.value, runtime.value, undefined, !!ask.retryNote);
-              } : undefined} />
+              ask={ask} onResend={ask && !busy ? onResend : undefined} />
           </Fragment>;
         })}
       </div>

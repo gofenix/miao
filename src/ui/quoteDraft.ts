@@ -160,7 +160,20 @@ export function revealQuoteSource(doc: Document, source: QuoteSource | undefined
       ? doc.querySelector(`[data-comment-id="${CSS.escape(source.threadId)}"] [data-miao-message="${CSS.escape(source.messageId)}"]`)
       : undefined;
     const el = scoped ?? doc.querySelector(`[data-miao-message="${CSS.escape(source.messageId)}"]`);
-    if (!el || !match(el)) return false;
+    if (!el && !source.threadId) {
+      const chat = origin?.closest(".miao-chat") ?? doc.querySelector(".miao-chat");
+      const detail = { messageId: source.messageId, found: false };
+      chat?.dispatchEvent(new CustomEvent("miao-reveal-message", { detail }));
+      if (!detail.found) return false;
+      const retry = (remaining: number) => doc.defaultView?.requestAnimationFrame(() => {
+        const row = chat?.querySelector(`[data-miao-message="${CSS.escape(detail.messageId)}"]`);
+        if (row) flashQuote(doc, row);
+        else if (remaining > 1) retry(remaining - 1);
+      });
+      retry(2);
+      return true;
+    }
+    if (!el) return false;
     target = el;
   } else if (source?.threadId) {
     const card = doc.querySelector(`[data-comment-id="${CSS.escape(source.threadId)}"]`);
@@ -178,14 +191,18 @@ export function revealQuoteSource(doc: Document, source: QuoteSource | undefined
     target = hits[0];
   }
   if (!target) return false;
+  flashQuote(doc, target);
+  return true;
+}
+
+function flashQuote(doc: Document, target: Element) {
   target.scrollIntoView({ block: "nearest", inline: "nearest" });
   target.classList.add("miao-quote-flash");
   const win = doc.defaultView;
   const previous = flashes.get(target);
   if (previous) win?.clearTimeout(previous);
   flashes.set(target, win?.setTimeout(() => {
-    target?.classList.remove("miao-quote-flash");
-    flashes.delete(target!);
+    target.classList.remove("miao-quote-flash");
+    flashes.delete(target);
   }, 1200) ?? 0);
-  return true;
 }

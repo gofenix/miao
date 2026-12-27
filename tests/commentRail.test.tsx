@@ -1,4 +1,6 @@
 /** @vitest-environment happy-dom */
+import { setLanguage } from "../src/i18n";
+import { SelectionToolbar } from "../src/editor/selection";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { Draft } from "../src/ui/shared";
@@ -618,4 +620,23 @@ it("keeps the note rail and anchor source out of Obsidian table cell editors", a
     expect(cell.querySelector(".miao-editor-layer")).toBeNull();
     expect(ui).not.toHaveBeenCalled();
   } finally { editor.destroy(); pane.remove(); }
+});
+
+it("keeps reattachment separate from the translated comment actions", () => {
+  const host = document.createElement("div");
+  const props = { placement: { top: 0, left: 0 }, onSelect: vi.fn(), onQuote: vi.fn(), onWrite: vi.fn() };
+  const labels = () => Array.from(host.querySelectorAll("button"), button => button.textContent);
+  try {
+    setLanguage("en");
+    render(<SelectionToolbar {...props} />, host);
+    expect(labels()).toEqual(["Quote in chat", "Comment", "Write together"]);
+    render(<SelectionToolbar {...props} rebind />, host);
+    expect(labels()).toEqual(["Attach here"]);
+    host.querySelector("button")!.click();
+    expect(props.onSelect).toHaveBeenCalledOnce();
+    expect(props.onQuote).not.toHaveBeenCalled();
+    setLanguage("zh");
+    render(<SelectionToolbar {...props} rebind />, host);
+    expect(labels()).toEqual(["绑定到此处"]);
+  } finally { setLanguage("zh"); render(null, host); }
 });

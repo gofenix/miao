@@ -6,39 +6,39 @@ const file = (id: string) => "comments/" + storageId(id) + ".json";
 export class CommentStore {
   private readonly serial = new Serial();
   constructor(private readonly storage: PluginStorage) {}
+  /** Always read from disk: another store instance or file sync may have changed the index. */
+  private entries(): Promise<NoteEntry[]> { return this.storage.read<NoteEntry[]>(INDEX, []); }
   get(path: string): Promise<NoteComments | undefined> {
     return this.serial.run(async () => {
-      const entries = await this.storage.read<NoteEntry[]>(INDEX, []);
-      const id = entries.find(entry => entry.path === path)?.id;
+      const id = (await this.entries()).find(entry => entry.path === path)?.id;
       return id ? this.storage.read(file(id), undefined) : undefined;
     });
   }
   save(path: string, threads: CommentThread[]): Promise<void> {
-    const snapshot = structuredClone(threads);
+    // Serialize before queuing so later mutations cannot reach the saved bytes.
+    const serializedThreads = JSON.stringify(threads);
     return this.serial.run(async () => {
-      const entries = await this.storage.read<NoteEntry[]>(INDEX, []);
+      const entries = await this.entries();
       const current = entries.find(entry => entry.path === path);
       const id = current?.id ?? uid();
-      await this.storage.write(file(id), { id, threads: snapshot });
+      await this.storage.writeRaw(file(id), `{"id":${JSON.stringify(id)},"threads":${serializedThreads}}`);
       if (!current) await this.storage.write(INDEX, [...entries, { path, id }]);
     });
   }
   rename(oldPath: string, newPath: string): Promise<void> {
     return this.serial.run(async () => {
-      const entries = await this.storage.read<NoteEntry[]>(INDEX, []);
       let changed = false;
-      for (const entry of entries) {
-        if (entry.path === oldPath || entry.path.startsWith(oldPath + "/")) {
-          entry.path = newPath + entry.path.slice(oldPath.length);
-          changed = true;
-        }
-      }
-      if (changed) await this.storage.write(INDEX, entries);
+      const next = (await this.entries()).map(entry => {
+        if (entry.path !== oldPath && !entry.path.startsWith(oldPath + "/")) return entry;
+        changed = true;
+        return { ...entry, path: newPath + entry.path.slice(oldPath.length) };
+      });
+      if (changed) await this.storage.write(INDEX, next);
     });
   }
   delete(path: string): Promise<string[]> {
     return this.serial.run(async () => {
-      const entries = await this.storage.read<NoteEntry[]>(INDEX, []);
+      const entries = await this.entries();
       const matching = entries.filter(entry => entry.path === path || entry.path.startsWith(path + "/"));
       if (!matching.length) return [];
       const attachments: string[] = [];

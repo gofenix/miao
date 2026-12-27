@@ -274,8 +274,20 @@ export class Comments extends Observable {
       void this.saveThread(note).catch(this.report);
     }, 500));
   }
+  // Threads are mutable. Memoized cards need a new revision on model updates, not scroll.
+  viewRevision = 0;
+  protected override publish(): void {
+    this.viewRevision++;
+    super.publish();
+  }
   contentRevision = 0;
-  contentsEdited(): void { this.contentRevision++; this.publish(); }
+  get railOverride() { return this.currentNote?.railOverride; }
+  contentsEdited(): void {
+    const note = this.currentNote;
+    if (!note?.threads.length && !note?.draft && !note?.savedDrafts?.length) return;
+    this.contentRevision++;
+    this.publish();
+  }
   select(id?: string): void {
     this.selected = id;
     this.publish();

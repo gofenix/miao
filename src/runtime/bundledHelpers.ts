@@ -15,12 +15,14 @@ export function bundledHelpers(home = homedir(), sources = __MIAO_HELPERS__) {
   const historyTool = path.join(directory, "miao-history.cjs");
   const piExtension = path.join(directory, "miao-history-pi.js");
 
-  async function install(file: string, text: string, mode: number) {
+  const historyBuf = Buffer.from(sources.history);
+  const piBuf = Buffer.from(sources.pi);
+  async function install(file: string, text: Buffer, mode: number) {
     const stat = await lstat(file).catch(error => {
       if (error.code !== "ENOENT") throw error;
     });
     if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error(tr("Miao 工具文件路径异常：", "Invalid Miao helper path: ") + file);
-    if (stat && (await readFile(file)).equals(Buffer.from(text))) return;
+    if (stat && (await readFile(file)).equals(text)) return;
     const temp = file + "." + randomUUID();
     try {
       await writeFile(temp, text, { flag: "wx", mode });
@@ -41,8 +43,7 @@ export function bundledHelpers(home = homedir(), sources = __MIAO_HELPERS__) {
         ));
       }
     }
-    await install(historyTool, sources.history, 0o700);
-    await install(piExtension, sources.pi, 0o600);
+    await Promise.all([install(historyTool, historyBuf, 0o700), install(piExtension, piBuf, 0o600)]);
   }
   return { historyTool, piExtension, ensure };
 }

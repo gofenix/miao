@@ -7,7 +7,7 @@ import { RuntimeSelection } from "../src/runtime/runtimeSelection";
 import { DEFAULT_SETTINGS } from "../src/settingsModel";
 import { SettingsPage, type SettingsAgentsHost } from "../src/ui/settingsAgents";
 import { commentWhen, dayLabel, ReplyBody } from "../src/ui/reply";
-import { elapsedText, liveStatus, toolLabel, toolSummary } from "../src/ui/toolSummary";
+import { elapsedText, liveActivityInfo, liveStatus, stepLabel, toolLabel, toolSummary } from "../src/ui/toolSummary";
 
 afterEach(() => setLanguage("zh"));
 
@@ -58,7 +58,7 @@ it("localizes tool aliases and dates at render time without translating provider
   expect(toolLabel("mcp__miao__miao_note_read")).toBe("Read note");
   expect(toolLabel("vendor/自定义工具")).toBe("vendor/自定义工具");
   expect(liveStatus([], "", "模型处理中")).toBe("模型处理中");
-  expect(toolSummary([{ id: "x", name: "read_file", input: "" }], false).label).toBe("Read · 1 running");
+  expect(toolSummary([{ id: "x", name: "read_file", input: "" }], false)).toMatchObject({ label: "Read 1 file", ariaLabel: "Read 1 file (1 running)" });
   expect(elapsedText(3660000)).toBe("1h 1m");
   const at = new Date(2026, 2, 5).getTime();
   expect(commentWhen(at, at + 60000)).toBe("1 min ago");
@@ -66,6 +66,26 @@ it("localizes tool aliases and dates at render time without translating provider
   setLanguage("zh");
   expect(toolLabel("mcp__miao__miao_note_read")).toBe("阅读笔记");
   expect(dayLabel(at, at + 86400000 * 3)).toBe("3月5日");
+});
+
+it("localizes collaboration, memory and edit summaries and empty shell inputs", () => {
+  setLanguage("en");
+  expect(["spawnAgent", "spawn_agent", "sendInput", "resumeAgent", "closeAgent", "close_agent"].map(name => toolLabel(name)))
+    .toEqual(["Start subagent", "Start subagent", "Message subagent", "Resume subagent", "Close subagent", "Close subagent"]);
+  expect([{ kind: "started" }, { kind: "completed" }, { kind: "interacted" }, { tool: "wait" }]
+    .map(data => stepLabel({ id: "a", name: "subAgentActivity", input: JSON.stringify(data) })))
+    .toEqual(["Started subagent", "Subagent completed", "Updated subagent", "Wait for subagent"]);
+  const memory = ["memory_context", "memory_forget"].map(name => ({ name, id: name, input: "{}" }));
+  expect(memory.map(step => toolLabel(step.name))).toEqual(["Memory context", "Forget memory"]);
+  expect(toolSummary(memory, true).label).toBe("Used memory");
+  const step = { id: "1", name: "edit", input: "{}" };
+  expect(toolSummary([step], true).label).toBe("1 edit");
+  expect(toolSummary([step, step], true).label).toBe("2 edits");
+  expect(toolSummary([{ ...step, target: "a.md" }, { ...step, input: '{"path":"a.md"}' }], true).label).toBe("Edited 1 file");
+  expect(liveActivityInfo([{ type: "tools", steps: [{ ...step, name: "execute" }] }], "")?.label).toBe("Running command…");
+  setLanguage("zh");
+  expect(memory.map(step => toolLabel(step.name))).toEqual(["读取记忆", "遗忘记忆"]);
+  expect(toolSummary(memory, true).label).toBe("访问了记忆");
 });
 
 it("renders English change controls while preserving Chinese filenames and messages", () => {
@@ -82,5 +102,47 @@ it("renders English change controls while preserving Chinese filenames and messa
   expect(root.textContent).toContain("计划.md");
   expect(root.textContent).toContain("Deleted");
   expect(root.textContent).toContain("View change");
+  act(() => render(null, root));
+});
+
+it.each([
+  ["zh", "执行了 4 条命令、协作了子任务", "（2 项失败）", "（1 项进行中）"],
+  ["en", "Ran 4 commands, worked with subagents", " (2 failed)", " (1 running)"]
+])("merges subagent activity and waits without visual failure counts in %s", (locale, label, failed, pending) => {
+  setLanguage(locale);
+  const names = [...Array<string>(4).fill("Command"), ...Array<string>(5).fill("subAgentActivity"), ...Array<string>(4).fill("wait")];
+  const steps = names.map((name, i) => ({ id: String(i), name, input: "", failed: i < 2, output: i === 12 ? undefined : "" }));
+  expect(toolSummary(steps, false)).toEqual({
+    label, ariaLabel: label + failed + pending, failed: 2, pending: 1, activeSubagents: 1, running: true, icon: "terminal"
+  });
+  expect(toolSummary(steps, true)).toMatchObject({ label, ariaLabel: label + failed, running: false });
+});
+
+it("lowercases subsequent English clauses while preserving custom tool names", () => {
+  setLanguage("en");
+  const summary = (...names: string[]) => toolSummary(names.map((name, i) => ({ name, id: String(i), input: "" })), true).label;
+  expect(summary("Bash", "Bash", "Bash", "Bash", "wait", "spawnAgent", "read", "grep"))
+    .toBe("Ran 4 commands, worked with subagents, +2 more");
+  expect(summary("Bash", "MyTool")).toBe("Ran 1 command, MyTool");
+  expect(summary("read", "Bash")).toBe("Read 1 file, ran 1 command");
+});
+
+it("uses English for live progress, completed duration and user folding", () => {
+  setLanguage("en");
+  const root = document.createElement("div");
+  const actions = { attach: vi.fn(), remove: vi.fn(), report: vi.fn() };
+  const step = { id: "a", name: "spawn_agent", input: "{}" };
+  const message = { role: "assistant" as const, id: "r", at: Date.now(), text: "",
+    segments: [{ type: "tools" as const, steps: [step] }] };
+  act(() => render(<ReplyBody chatRow header streaming message={message} actions={actions} source="" />, root));
+  expect(root.querySelector(".miao-work-toggle")?.textContent).toMatch(/Working for \d+s · 1 active agent/);
+  expect(root.querySelector(".miao-live-activity")?.textContent).toBe("Working with subagents…");
+  act(() => render(<ReplyBody chatRow header message={{ ...message, status: "done", durationMs: 65000 }} actions={actions} source="" />, root));
+  expect(root.querySelector(".miao-work-toggle")?.textContent).toBe("Worked for 1m 5s");
+  act(() => render(<ReplyBody chatRow message={{ role: "user", id: "u", at: 1, text: "long".repeat(200) }} actions={actions} source="" />, root));
+  const toggle = root.querySelector<HTMLButtonElement>(".miao-user-fold-toggle")!;
+  expect(toggle.textContent).toBe("Show more");
+  act(() => toggle.click());
+  expect(toggle.textContent).toBe("Show less");
   act(() => render(null, root));
 });

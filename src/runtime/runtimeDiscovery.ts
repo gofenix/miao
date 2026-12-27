@@ -15,7 +15,7 @@ function partnerLabel(command: string): string {
 }
 
 export type FoundRuntime = { binary: string; version: string; env: NodeJS.ProcessEnv };
-type DiscoveryOptions = { command?: "pi" | "codex" | "claude" | "agy" | "opencode" | "node"; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
+type DiscoveryOptions = { ttlMs?: number; command?: "pi" | "codex" | "claude" | "agy" | "opencode" | "node"; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; now?: () => number;
   executable?: (file: string) => Promise<boolean>; version?: (file: string, env: NodeJS.ProcessEnv) => Promise<string>;
   directories?: (root: string) => Promise<string[]> };
 async function executable(file: string): Promise<boolean> {
@@ -68,7 +68,9 @@ export class RuntimeDiscovery {
     const now = (this.options.now ?? Date.now)();
     if (!refresh && this.cache?.override === override && this.cache.expires > now) return this.cache.result;
     const result = this.search(override);
-    this.cache = { override, expires: now + 15_000, result };
+    const ttl = this.options.ttlMs ?? 15_000;
+    const entry = this.cache = { override, expires: now + ttl, result };
+    result.catch(() => { entry.expires = now + Math.min(ttl, 15_000); });
     return result;
   }
   private async search(override: string): Promise<FoundRuntime> {
@@ -78,12 +80,20 @@ export class RuntimeDiscovery {
     const pathKey = Object.keys(env).find(key => key.toUpperCase() === "PATH") ?? "PATH";
     const dirs = (env[pathKey] ?? "").split(paths.delimiter).map(dir => dir.replace(/^"|"$/g, "")).filter(dir => paths.isAbsolute(dir));
     const versions = this.options.directories ?? directories;
+    const addVersions = async (roots: Map<string, string[]>) => {
+      const groups = await Promise.all([...roots].map(async ([root, suffix]) =>
+        (await versions(root)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+          .map(entry => paths.join(root, entry, ...suffix))));
+      for (const group of groups) dirs.push(...group);
+    };
     if (windows) {
       dirs.push(paths.join(env.APPDATA || paths.join(home, "AppData", "Roaming"), "npm"));
       if (env.LOCALAPPDATA) dirs.push(paths.join(env.LOCALAPPDATA, "Volta", "bin"));
-      for (const [root, suffix] of [[env.NVM_HOME, []], [env.FNM_DIR ? paths.join(env.FNM_DIR, "node-versions") : env.APPDATA ? paths.join(env.APPDATA, "fnm", "node-versions") : undefined, ["installation"]]] as const) {
-        if (root) for (const entry of (await versions(root)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) dirs.push(paths.join(root, entry, ...suffix));
-      }
+      const roots = new Map<string, string[]>();
+      if (env.NVM_HOME) roots.set(env.NVM_HOME, []);
+      const fnm = env.FNM_DIR ? paths.join(env.FNM_DIR, "node-versions") : env.APPDATA ? paths.join(env.APPDATA, "fnm", "node-versions") : undefined;
+      if (fnm) roots.set(fnm, ["installation"]);
+      await addVersions(roots);
     } else {
       dirs.push("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
         ...[".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".local/share/mise/shims", ".asdf/shims"].map(dir => paths.join(home, dir)));
@@ -95,9 +105,7 @@ export class RuntimeDiscovery {
         [paths.join(home, "Library/Application Support/fnm/node-versions"), ["installation", "bin"]]
       ]);
       if (env.FNM_DIR) roots.set(paths.join(env.FNM_DIR, "node-versions"), ["installation", "bin"]);
-      for (const [root, suffix] of roots) {
-        for (const entry of (await versions(root)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) dirs.push(paths.join(root, entry, ...suffix));
-      }
+      await addVersions(roots);
     }
     if (override && !paths.isAbsolute(override)) throw new Error(tr("请填写 CLI 的绝对路径。", "Enter the absolute path to the CLI."));
     const unique = [...new Set(dirs)];

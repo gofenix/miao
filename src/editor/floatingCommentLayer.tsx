@@ -9,6 +9,14 @@ import { commentLabel, commentRail, commentScrollBehavior, orderVisibleComments,
 import { documentCommentOrder, type CommentAnchorBox } from "./layout";
 import { SelectionToolbar, type ToolbarPosition } from "./selection";
 type DisplayAnchor = Range & { id: string; mode: "draft" | "open" | "selected" };
+function sameDecorations(a: DisplayAnchor[], b: DisplayAnchor[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!, y = b[i]!;
+    if (x.id !== y.id || x.from !== y.from || x.to !== y.to || x.mode !== y.mode) return false;
+  }
+  return true;
+}
 const updateAnchors = StateEffect.define<DisplayAnchor[]>();
 const marks = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -55,7 +63,8 @@ class FloatingCommentLayer {
   private dismissedSelection?: string;
   private dismissedTitle?: string;
   private title?: HTMLElement;
-  private lastMarks = "";
+  private lastMarks: DisplayAnchor[] = [];
+  private readonly cardHeights = new Map<string, number>();
   private destroyed = false;
   private wide?: boolean;
   private source?: string;
@@ -76,7 +85,14 @@ class FloatingCommentLayer {
       this.sourceDirty = true;
       this.schedule();
     });
-    this.observer = new ResizeObserver(this.schedule);
+    this.observer = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        const card = entry.target as HTMLElement;
+        const id = card.dataset.miaoPlacement;
+        if (id && this.observed.has(card)) this.cardHeights.set(id, entry.borderBoxSize?.[0]?.blockSize ?? card.offsetHeight);
+      }
+      this.schedule();
+    });
     this.observer.observe(view.dom);
     this.titleObserver = new MutationObserver(records => {
       if (this.findTitle() !== this.title || (this.title && records.some(record => this.title!.contains(record.target)))) this.schedule();
@@ -192,7 +208,7 @@ class FloatingCommentLayer {
     head.setEnd(range.startContainer, range.startOffset);
     const from = head.toString().length, quote = range.toString(), to = from + quote.length;
     const text = title.textContent ?? "";
-    if (!quote || text.slice(from, to) !== quote) return;
+    if (!quote.trim() || text.slice(from, to) !== quote) return;
     return { range, text, from, to, key: JSON.stringify([text, from, to]) };
   }
   private selectionChange = () => {
@@ -437,7 +453,7 @@ class FloatingCommentLayer {
   private draw(): void {
     const view = this.view, ui = this.bridge.ui(), comments = ui.comments;
     const active = this.active();
-    this.bindTitle(this.findTitle());
+    if (!this.title?.isConnected) this.bindTitle(this.findTitle());
     const bounds = view.dom.getBoundingClientRect();
     if (!bounds.height) return;
     const scroller = view.scrollDOM.getBoundingClientRect();
@@ -547,9 +563,8 @@ class FloatingCommentLayer {
         else add(range, "draft", "draft");
       }
     }
-    const serialized = JSON.stringify(decorations);
-    if (serialized !== this.lastMarks) {
-      this.lastMarks = serialized;
+    if (!sameDecorations(decorations, this.lastMarks)) {
+      this.lastMarks = decorations;
       view.dispatch({ effects: updateAnchors.of(decorations) });
     }
     let toolbar: (ToolbarPosition & { anchor: TextAnchor; key: string }) | undefined;
@@ -566,7 +581,7 @@ class FloatingCommentLayer {
           anchor = makeAnchor(title.text, title, "title");
           rect = title.range.getBoundingClientRect();
         }
-      } else if (view.hasFocus && sel.from < sel.to && sel.to - sel.from < view.state.doc.length && this.dismissedSelection !== selKey) {
+      } else if (view.hasFocus && sel.from < sel.to && text.slice(sel.from, sel.to).trim() && this.dismissedSelection !== selKey) {
         key = selKey;
         anchor = makeAnchor(text, sel);
         end = coordsInView(sel.to);
@@ -587,6 +602,7 @@ class FloatingCommentLayer {
     }
     const ordered = documentCommentOrder(order);
     const nodes = commentRail(this.el, this.bridge, text, {
+      cardHeights: this.cardHeights,
       visible: orderVisibleComments(visible, ordered), order: ordered.filter(id => id !== "draft"),
       resolvedCount: (allThreads?.length ?? 0) - threads.length, anchors,
       viewport: scroller, documentScrollTop: view.scrollDOM.scrollTop, expanded, hasDraft: active && !!comments.draft, min, max, select: this.select, jump: this.jump,
@@ -627,7 +643,11 @@ class FloatingCommentLayer {
     this.paintHover(hovered);
     const measured = new Set<Element>([view.dom, ...this.el.querySelectorAll("[data-miao-placement]")]);
     if (this.title) measured.add(this.title);
-    for (const item of this.observed) if (!measured.has(item)) this.observer.unobserve(item);
+    for (const item of this.observed) if (!measured.has(item)) {
+      this.observer.unobserve(item);
+      const id = (item as HTMLElement).dataset.miaoPlacement;
+      if (id) this.cardHeights.delete(id);
+    }
     for (const item of measured) if (!this.observed.has(item)) this.observer.observe(item);
     this.observed = measured;
   }
