@@ -20,6 +20,7 @@ import { RuntimeSelection, PI_EFFORTS } from "../src/runtime/runtimeSelection";
 import { minimalEdit } from "../src/core/lineDiff";
 import type { VaultUndoAccess } from "../src/core/vaultUndo";
 import { Draft, Icon, type UIActions } from "../src/ui/shared";
+import { vaultNoteSource } from "../src/ui/noteMention";
 const home = "工作笔记/交付手册.md";
 const actionNote = "工作笔记/行动项.md";
 const notes = new Map([
@@ -116,6 +117,7 @@ function Preview() {
     },
     preview: path => attachmentUrls.get(path),
     remove: async path => { const url = attachmentUrls.get(path); if (url) URL.revokeObjectURL(url); attachmentUrls.delete(path); },
+    notes: vaultNoteSource({ vault: { getMarkdownFiles: () => [...notes.keys()].map(path => ({ path })) } }),
     openLink: link => { const path = [...notes.keys()].find(name => name === link || name.split("/").at(-1)?.replace(/\.md$/, "") === link); if (path) openFile(path); },
     report: error => {
       setNotice(errorText(error)); window.clearTimeout(noticeTimer.current);

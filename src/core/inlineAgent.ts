@@ -3,14 +3,15 @@ import { insertionAnchor, makeAnchor, resolveAnchor } from "./anchorEngine";
 import { blockText, currentBlock, mapBlock, writtenRanges } from "./inlineBlock";
 import type { DocExecutor, NoteAccess } from "./comments";
 import { lineDiff } from "./lineDiff";
-import { editPending, finishSteering, liveAction, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { editPending, finishSteering, liveAction, liveWaiting, movePending, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { restorable, savedAnchor, savedAttachments, savedQueued, savedRange, savedRows, savedRuntime, snapshotQueued, type QueueJournal, type SavedInlineQueue } from "./queueStore";
 import { Observable } from "./observable";
 import { rangesOverlap, type TextChange } from "./positionMap";
 import { PresenceBoard } from "./presence";
 import { NoteGate } from "./noteGate";
 import { conflictRegions, resolvePrefer, threeWayMerge } from "./threeWayMerge";
 import { errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type LiveChatSegment, type Message, type Range, type TextAnchor } from "./types";
-import { AGENT_DISPLAY, AGENT_ORDER, mentionedAgent, mentionedAnyAgent, syncScopeChoice, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
+import { AGENT_DISPLAY, AGENT_ORDER, isAgentKind, mentionedAgent, mentionedAnyAgent, syncScopeChoice, type AgentKind, type RuntimeChoice, type RuntimeScope } from "../runtime/runtimeSelection";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
 
@@ -156,6 +157,142 @@ export class InlineAgent extends Observable {
     private readonly drafts?: InlineDraftStore
   ) { super(); this.writes = notes.gate ?? new NoteGate(); }
 
+  private journal?: QueueJournal;
+  private cleanupMedia?: (path: string) => Promise<void>;
+
+  async persistQueue(journal: QueueJournal, cleanup: (path: string) => Promise<void>): Promise<void> {
+    if (this.journal || this.closed) return;
+    const rows = await journal.load();
+    const release = (path: string) => { void cleanup(path).catch(this.report); };
+    const merged: Record<string, unknown>[] = [];
+    for (const row of rows) {
+      const same = merged.find(entry => entry.id === row.id && entry.notePath === row.notePath);
+      if (same) same.items = [...savedRows(same.items), ...savedRows(row.items)];
+      else merged.push({ ...row });
+    }
+    for (const row of merged) {
+      const items = savedRows(row.items).flatMap(value => savedQueued(value) ?? [])
+        .map(item => item.runtime ? item : { ...item, uncertain: true as const });
+      const messages = savedRows(row.messages).flatMap((entry): Message[] => {
+        if (typeof entry.id !== "string" || typeof entry.text !== "string" || (entry.role !== "user" && entry.role !== "assistant")) return [];
+        const attachments = savedAttachments(entry.attachments);
+        return [{
+          id: entry.id, role: entry.role, text: entry.text, at: typeof entry.at === "number" ? entry.at : Date.now(),
+          ...(attachments.length ? { attachments } : {}),
+          ...(typeof entry.replyId === "string" ? { replyId: entry.replyId } : {}),
+          ...(isAgentKind(entry.agent) ? { agent: entry.agent } : {}),
+          ...(entry.role === "assistant" ? { status: entry.status === "done" || entry.status === "error" ? entry.status : "stopped" as const } : {}),
+          ...(typeof entry.durationMs === "number" ? { durationMs: entry.durationMs } : {})
+        }];
+      });
+      const { id, notePath } = row;
+      const range = savedRange(row.range), runtime = savedRuntime(row.runtime);
+      const drop = () => {
+        for (const entry of [...items, ...messages]) for (const file of entry.attachments ?? []) release(file.path);
+      };
+      if (typeof id !== "string" || !id || typeof notePath !== "string" || !notePath || !range || !runtime) { drop(); continue; }
+      const existing = this.sessions.get(id);
+      if (this.queues.has(id) || (existing && (existing.notePath !== notePath || !existing.draft))) continue;
+      let source: string;
+      try { source = await this.notes.read(notePath); }
+      catch (error) {
+        if (this.closed) return;
+        let missing = (error as { code?: unknown } | null)?.code === "ENOENT";
+        if (this.notes.exists) {
+          try { missing = !(await this.notes.exists(notePath)); }
+          catch { missing = false; }
+        }
+        if (this.closed) return;
+        if (missing) drop();
+        else journal.defer(row, error);
+        continue;
+      }
+      if (this.closed) return;
+      const pending = restorable(items, messages, release)
+        .map(({ id: key, text, attachments, runtime: choice }) => ({ id: key, text, runtime: choice!, ...(attachments.length ? { attachments } : {}) }));
+      if (!pending.length) {
+        for (const entry of messages) for (const file of entry.attachments ?? []) release(file.path);
+        continue;
+      }
+      const anchor = savedAnchor(row.anchor);
+      const resolved = anchor && resolveAnchor(anchor, source).range;
+      const session: InlineSession = existing ?? {
+        id, notePath, range: resolved ? { ...resolved } : range, anchor, approximate: row.approximate === true,
+        phase: "stopped", prompt: typeof row.prompt === "string" ? row.prompt : "", runtime,
+        startedAt: typeof row.startedAt === "number" ? row.startedAt : Date.now(),
+        liveText: messages.at(-1)?.role === "assistant" ? messages.at(-1)!.text : "", messages, expanded: false
+      };
+      if (existing) {
+        const last = messages.at(-1);
+        if (last?.role === "assistant" && existing.editRecord) last.editRecord = existing.editRecord;
+        if (messages.length) session.messages = messages;
+      }
+      const choices = row.runtimeChoices && typeof row.runtimeChoices === "object" ? row.runtimeChoices as Record<string, unknown> : {};
+      session.runtimeChoices = { ...session.runtimeChoices };
+      for (const agent of AGENT_ORDER) {
+        const choice = choices[agent] ? savedRuntime({ ...(choices[agent] as object), agent }) : undefined;
+        if (choice) session.runtimeChoices[agent] = { model: choice.model, thinking: choice.thinking };
+      }
+      syncScopeChoice(session, session.runtime);
+      const natives = row.runtimeSessions && typeof row.runtimeSessions === "object" ? row.runtimeSessions as Record<string, { id?: unknown; count?: unknown; protocol?: unknown } | undefined> : {};
+      for (const agent of AGENT_ORDER) {
+        const native = natives[agent];
+        if (typeof native?.id !== "string" || !Number.isSafeInteger(native.count)) continue;
+        (session.runtimeSessions ??= {})[agent] = { id: native.id, count: native.count as number,
+          ...(typeof native.protocol === "number" ? { protocol: native.protocol } : {}) };
+      }
+      if (typeof row.runtimeSession === "string") session.runtimeSession = row.runtimeSession;
+      if (isAgentKind(row.runtimeAgent)) session.runtimeAgent = row.runtimeAgent;
+      if (typeof row.sessionProtocol === "number") session.sessionProtocol = row.sessionProtocol;
+      this.sessions.set(id, session);
+      this.queues.set(id, pending);
+    }
+    if (this.closed) return;
+    this.journal = journal;
+    this.cleanupMedia = cleanup;
+    this.saveQueue();
+    this.publish();
+  }
+
+  private saveQueue(): void {
+    const journal = this.journal;
+    if (!journal || this.closed) return;
+    const rows: SavedInlineQueue[] = [], ids: string[] = [];
+    for (const [id, queue] of this.queues) {
+      const session = this.sessions.get(id);
+      if (!session || !queue.length) continue;
+      const { notePath, range, anchor, approximate, prompt, runtime, runtimeChoices, runtimeChoice, startedAt,
+        runtimeSession, runtimeAgent, runtimeSessions, sessionProtocol } = session;
+      rows.push({
+        id, notePath, range: { ...range }, anchor, approximate, prompt, runtime: { ...runtime }, runtimeChoices, runtimeChoice, startedAt,
+        runtimeSession, runtimeAgent, runtimeSessions, sessionProtocol,
+        messages: session.messages.map(({ id: key, role, text, at, attachments, replyId, agent, status, durationMs }) => ({
+          id: key, role, text, at, attachments, replyId, agent, durationMs,
+          status: role === "assistant" ? status ?? "stopped" : undefined
+        })),
+        items: queue.map(item => snapshotQueued(item, journal.uncertain))
+      });
+      ids.push(...queue.map(item => item.id));
+    }
+    journal.save(rows, ids);
+  }
+
+  private releaseFiles(session: InlineSession | undefined, files?: Attachment[]): void {
+    if (!files?.length) return;
+    if (session?.media) session.media.release(files);
+    else if (this.cleanupMedia) for (const file of files) void this.cleanupMedia(file.path).catch(this.report);
+  }
+
+  moveQueued(id: string, key: string, target: string): void {
+    const queue = this.queues.get(id);
+    if (this.closed || !queue || !this.sessions.has(id)) return;
+    const moved = movePending(queue, key, target, this.active.get(id));
+    if (!moved) return;
+    this.queues.set(id, moved);
+    this.saveQueue();
+    this.publish();
+  }
+
   list(notePath?: string): InlineSession[] {
     const all = [...this.sessions.values()].sort((a, b) => a.startedAt - b.startedAt);
     return notePath ? all.filter(item => item.notePath === notePath) : all;
@@ -261,6 +398,7 @@ export class InlineAgent extends Observable {
       session.runtime = { ...session.runtime, ...change };
     }
     syncScopeChoice(session, session.runtime);
+    if (this.queues.has(id)) this.saveQueue();
     this.syncPresence(session);
     this.publish();
   }
@@ -334,7 +472,12 @@ export class InlineAgent extends Observable {
         session.notePath = newPath + session.notePath.slice(oldPath.length);
       }
     }
+    for (const row of this.journal?.deferred ?? []) {
+      const path = row.notePath;
+      if (typeof path === "string" && (path === oldPath || path.startsWith(oldPath + "/"))) row.notePath = newPath + path.slice(oldPath.length);
+    }
     this.presence.renameNote(oldPath, newPath);
+    this.saveQueue();
     this.publish();
   }
 
@@ -367,6 +510,7 @@ export class InlineAgent extends Observable {
     if (session.inputDraft?.trim() === text.trim()) delete session.inputDraft;
     if (pending) {
       this.queues.set(id, [...this.queues.get(id) ?? [], { id: uid(), text, runtime: turn, attachments }]);
+      this.saveQueue();
       this.publish();
       return;
     }
@@ -408,6 +552,7 @@ export class InlineAgent extends Observable {
     if (session.inputDraft?.trim() === text.trim()) delete session.inputDraft;
     const item = { id: uid(), text, runtime: session.runningRuntime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
+    this.saveQueue();
     active.restartKey = item.id;
     active.abort.abort();
     this.publish();
@@ -429,8 +574,11 @@ export class InlineAgent extends Observable {
     if (!item.correction && !session.draft && ["compose", "stopped", "error", "done"].includes(session.phase)) return "send";
   }
 
-  editQueued(id: string, key: string, text: string): void {
-    editPending(this.queues.get(id)?.find(item => item.id === key), text, this.active.get(id));
+  editQueued(id: string, key: string, text: string, attachments?: Attachment[]): void {
+    const item = this.closed ? undefined : this.queues.get(id)?.find(entry => entry.id === key);
+    const dropped = editPending(item, text, this.active.get(id), attachments);
+    this.releaseFiles(this.sessions.get(id), dropped);
+    this.saveQueue();
     this.publish();
   }
 
@@ -441,13 +589,18 @@ export class InlineAgent extends Observable {
     const item = queue.find(entry => entry.id === key)!;
     const active = this.active.get(id);
     if (action === "steer" && active) {
-      return promoteSteer(active, item, () => this.steerTurn(active, item.text), () => {
+      const journal = this.journal;
+      return promoteSteer(active, item, () => journal
+        ? journal.attempt(item.id, () => this.saveQueue()).then(() => this.steerTurn(active, item.text))
+        : this.steerTurn(active, item.text), () => {
         const rest = this.queues.get(id)?.filter(entry => entry !== item);
         if (rest?.length) this.queues.set(id, rest);
         else this.queues.delete(id);
+        this.saveQueue();
       }, () => this.publish());
     }
     this.queues.set(id, [item, ...queue.filter(entry => entry !== item)]);
+    this.saveQueue();
     if (action === "send") {
       const session = this.sessions.get(id)!;
       session.quiet = false;
@@ -471,9 +624,12 @@ export class InlineAgent extends Observable {
     if (this.active.get(id)?.promoting?.key === key) return;
     const queue = this.queues.get(id);
     if (!queue) return;
-    this.sessions.get(id)?.media?.release(queue.find(item => item.id === key)?.attachments);
+    const session = this.sessions.get(id), files = queue.find(item => item.id === key)?.attachments;
+    if (session?.media) session.media.release(files);
+    else this.releaseFiles(session, files);
     this.queues.set(id, queue.filter(item => item.id !== key));
     if (!(this.queues.get(id)?.length)) this.queues.delete(id);
+    this.saveQueue();
     this.publish();
   }
 
@@ -676,8 +832,17 @@ export class InlineAgent extends Observable {
   }
 
   dispose(): void {
+    const kept = new Set(this.journal ? this.queues.keys() : []);
+    if (this.journal) {
+      this.saveQueue();
+      this.journal.seal();
+    }
     this.closed = true;
-    for (const session of this.sessions.values()) this.releaseMedia(session);
+    for (const session of this.sessions.values()) {
+      if (!kept.has(session.id)) { this.releaseMedia(session); continue; }
+      session.media?.dispose();
+      delete session.media;
+    }
     this.queues.clear();
     for (const run of this.active.values()) run.abort.abort();
     for (const timer of this.dropTimers.values()) clearTimeout(timer);
@@ -725,6 +890,11 @@ export class InlineAgent extends Observable {
       this.drop(session.id);
       void this.clearDraft(session.id);
     }
+    if (this.journal?.deferred.length) {
+      for (const path of this.journal.forgetDeferred(row => typeof row.notePath === "string" && match(row.notePath)))
+        void this.cleanupMedia?.(path).catch(this.report);
+      this.saveQueue();
+    }
   }
 
   canResumeQueue(id: string): boolean {
@@ -741,7 +911,13 @@ export class InlineAgent extends Observable {
   }
 
   private releaseMedia(session: InlineSession) {
-    if (!session.media) return;
+    if (!session.media) {
+      if (this.cleanupMedia) {
+        const files = new Map([...this.queueOf(session.id), ...session.messages].flatMap(item => item.attachments ?? []).map(file => [file.path, file]));
+        this.releaseFiles(session, [...files.values()]);
+      }
+      return;
+    }
     for (const item of this.queueOf(session.id)) session.media.release(item.attachments);
     const sent = new Set(session.messages.flatMap(item => item.attachments ?? []));
     session.media.release([...sent]);
@@ -754,7 +930,7 @@ export class InlineAgent extends Observable {
     this.dropTimers.delete(id);
     const session = this.sessions.get(id);
     if (session) this.releaseMedia(session);
-    this.queues.delete(id);
+    if (this.queues.delete(id)) this.saveQueue();
     // Keep durable conflict drafts after chrome dismiss — only clear terminal non-conflict state.
     if (session && !session.draft) void this.clearDraft(id);
     this.sessions.delete(id);
@@ -762,7 +938,7 @@ export class InlineAgent extends Observable {
     this.publish();
   }
 
-  private async dispatch(session: InlineSession, runtime: RuntimeChoice, correction = false): Promise<void> {
+  private async dispatch(session: InlineSession, runtime: RuntimeChoice, correction = false, durable?: QueueJournal): Promise<void> {
     const keepPaused = !!session.draft && this.queues.has(session.id);
     const canSteer = supportsSteer(runtime.agent, resumableNativeSession(session, runtime.agent));
     const active: ActiveRun = { session, canSteer, abort: new AbortController(), steering: {}, writing: false };
@@ -784,12 +960,13 @@ export class InlineAgent extends Observable {
     this.syncPresence(session);
     this.publish();
     try {
-      await this.run(session, active, runtime, correction);
+      await this.run(session, active, runtime, correction, durable);
     } finally {
       const head = this.queues.get(session.id)?.[0];
       if (session.draft && head && head.id === active.restartKey) delete head.correction;
       this.active.delete(session.id);
       delete session.runningRuntime;
+      if (head) this.saveQueue();
       if (!this.closed && this.sessions.has(session.id)) this.onFinished?.(session);
       this.publish();
     }
@@ -809,12 +986,16 @@ export class InlineAgent extends Observable {
     const queue = this.queues.get(session.id)!;
     const head = queue.shift()!;
     if (!queue.length) this.queues.delete(session.id);
+    const durable = this.journal?.holds(head.id) ? this.journal : undefined;
     session.prompt = head.text;
-    session.messages.push(message("user", head.text, head.attachments));
-    await this.dispatch(session, head.runtime, !!head.correction);
+    const ask = message("user", head.text, head.attachments);
+    if (durable) ask.id = head.id;
+    session.messages.push(ask);
+    this.saveQueue();
+    await this.dispatch(session, head.runtime, !!head.correction, durable);
   }
 
-  private async run(session: InlineSession, active: ActiveRun, runtime: RuntimeChoice, correction: boolean): Promise<void> {
+  private async run(session: InlineSession, active: ActiveRun, runtime: RuntimeChoice, correction: boolean, durable?: QueueJournal): Promise<void> {
     const ask = session.messages.at(-1);
     const reply = message("assistant", "");
     reply.agent = runtime.agent;
@@ -824,6 +1005,7 @@ export class InlineAgent extends Observable {
     reply.at = session.turnStartedAt ?? reply.at;
     this.publish();
     try {
+      if (durable) await durable.flush();
       const [path, base, title] = await this.writes.run(session.notePath, () => {
         const path = session.notePath;
         return Promise.all([path, this.notes.read(path), this.notes.readTitle(path)]);

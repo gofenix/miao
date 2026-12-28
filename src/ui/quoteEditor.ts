@@ -1,5 +1,6 @@
 import { tr } from "../i18n";
-import { chipLabel, compact, partsLength, type DraftPart, type QuoteChip } from "./quoteDraft";
+import { uid } from "../core/types";
+import { atLineEdge, chipLabel, codeTokens, compact, isLongPaste, offsetText, partsLength, pasteCount, pastePreview, serializeDraft, sliceParts, type DraftPart, type QuoteChip } from "./quoteDraft";
 
 const CHIP = "[data-miao-quote-id]";
 
@@ -32,7 +33,8 @@ export function readEditor(el: HTMLElement): { parts: DraftPart[]; chips: QuoteC
         source: node.dataset.quoteMessage ? {
           messageId: node.dataset.quoteMessage, threadId: node.dataset.quoteThread || undefined,
           excerpt: node.dataset.quoteExcerpt ?? ""
-        } : undefined
+        } : undefined,
+        ...(node.dataset.miaoPasted ? { pasted: true as const } : {})
       });
       parts.push({ type: "quote", id });
       return;
@@ -94,7 +96,7 @@ export function insertPlain(el: HTMLElement, text: string): void {
 
 function chipNode(doc: Document, chip: QuoteChip): HTMLElement {
   const node = doc.createElement("span");
-  node.className = "miao-quote-chip" + (chip.comment.trim() ? " has-comment" : "");
+  node.className = "miao-quote-chip" + (chip.pasted ? " miao-paste-chip" : chip.comment.trim() ? " has-comment" : "");
   node.contentEditable = "false";
   node.dataset.miaoQuoteId = chip.id;
   node.dataset.quoteText = chip.text;
@@ -104,17 +106,27 @@ function chipNode(doc: Document, chip: QuoteChip): HTMLElement {
     if (chip.source.threadId) node.dataset.quoteThread = chip.source.threadId;
     node.dataset.quoteExcerpt = chip.source.excerpt;
   }
-  node.title = chip.text;
-  node.setAttribute("aria-label", tr("引用：", "Quote: ") + chipLabel(chip.text));
+  if (chip.pasted) {
+    node.dataset.miaoPasted = "true";
+    node.title = tr("展开粘贴内容", "Expand pasted text");
+    node.setAttribute("aria-label", tr("展开粘贴内容：", "Expand pasted text: ") + pasteCount(chip.text));
+    const count = doc.createElement("span");
+    count.className = "miao-paste-count";
+    count.textContent = pasteCount(chip.text);
+    node.append(count);
+  } else {
+    node.title = chip.text;
+    node.setAttribute("aria-label", tr("引用：", "Quote: ") + chipLabel(chip.text));
+  }
   const label = doc.createElement("span");
   label.className = "miao-quote-chip-label";
-  label.textContent = chipLabel(chip.text);
+  label.textContent = chip.pasted ? pastePreview(chip.text) : chipLabel(chip.text);
   node.append(label);
   const remove = doc.createElement("button");
   remove.type = "button";
   remove.className = "miao-quote-chip-remove";
   remove.dataset.miaoQuoteRemove = chip.id;
-  remove.setAttribute("aria-label", tr("删除引用", "Remove quote"));
+  remove.setAttribute("aria-label", chip.pasted ? tr("删除粘贴内容", "Remove pasted text") : tr("删除引用", "Remove quote"));
   remove.textContent = "×";
   node.append(remove);
   if (chip.comment.trim()) {
@@ -126,13 +138,143 @@ function chipNode(doc: Document, chip: QuoteChip): HTMLElement {
   return node;
 }
 
-function appendText(el: HTMLElement, value: string): void {
+function appendLines(el: HTMLElement, value: string, kind?: string): void {
   const doc = el.ownerDocument;
   const lines = value.split("\n");
   lines.forEach((line, i) => {
-    if (line) el.append(doc.createTextNode(line));
+    if (line) {
+      if (kind) {
+        const span = doc.createElement("span");
+        span.className = "miao-input-code is-" + kind;
+        span.textContent = line;
+        el.append(span);
+      } else el.append(doc.createTextNode(line));
+    }
     if (i < lines.length - 1) el.append(doc.createElement("br"));
   });
+}
+
+function appendText(el: HTMLElement, value: string): void {
+  let at = 0;
+  for (const token of codeTokens(value)) {
+    if (token.from > at) appendLines(el, value.slice(at, token.from));
+    appendLines(el, value.slice(token.from, token.to), token.kind);
+    at = token.to;
+  }
+  if (at < value.length) appendLines(el, value.slice(at));
+}
+
+/** Repaint code highlighting after typing without disturbing a selection. */
+export function refreshCode(el: HTMLElement, parts: readonly DraftPart[], chips: readonly QuoteChip[]): void {
+  const painted = !!el.querySelector(".miao-input-code");
+  if (!painted && !parts.some(part => part.type === "text" && codeTokens(part.value).length)) return;
+  const selection = el.ownerDocument.getSelection();
+  const inside = !!selection?.rangeCount && el.contains(selection.anchorNode);
+  if (inside && !selection!.isCollapsed) return;
+  const caret = inside ? caretOffset(el) : 0;
+  const scroll = el.scrollTop;
+  paintEditor(el, parts, new Map(chips.map(chip => [chip.id, chip])));
+  if (inside) setCaret(el, caret);
+  el.scrollTop = scroll;
+}
+
+const CLIP = "application/x-miao-draft";
+let lastClip: { plain: string; data: string } | undefined;
+
+export function writeClip(data: DataTransfer | null | undefined, parts: readonly DraftPart[], chips: readonly QuoteChip[], from: number, to: number): boolean {
+  const slice = sliceParts(parts, from, to);
+  const map = new Map(chips.map(chip => [chip.id, chip]));
+  const plain = serializeDraft(slice, map);
+  if (!plain) return false;
+  data?.setData("text/plain", plain);
+  const used = chips.filter(chip => slice.some(part => part.type === "quote" && part.id === chip.id));
+  lastClip = undefined;
+  if (!used.length) return true;
+  const payload = JSON.stringify({ plain, parts: slice, chips: used });
+  try {
+    data?.setData(CLIP, payload);
+    if (!data || data.getData?.(CLIP) !== payload) lastClip = { plain, data: payload };
+  } catch { lastClip = { plain, data: payload }; }
+  return true;
+}
+
+/** Internal copies keep their chips; outside text stays plain and long pastes fold. */
+export function readClip(data: DataTransfer | null | undefined, text: string): { parts: DraftPart[]; chips: QuoteChip[] } {
+  let raw = "";
+  try { raw = data?.getData?.(CLIP) ?? ""; } catch { /* unsupported clipboard type */ }
+  if (!raw && lastClip?.plain === text) raw = lastClip.data;
+  if (raw) {
+    try {
+      const clip = JSON.parse(raw) as { plain: string; parts: DraftPart[]; chips: QuoteChip[] };
+      if (clip.plain.replace(/\r\n?/g, "\n") === text.replace(/\r\n?/g, "\n") && Array.isArray(clip.parts) && Array.isArray(clip.chips)) {
+        const ids = new Map<string, string>();
+        const chips = clip.chips.filter(chip => typeof chip?.text === "string" && chip.text.trim()).map(chip => {
+          const id = uid();
+          ids.set(chip.id, id);
+          return { ...chip, id, comment: typeof chip.comment === "string" ? chip.comment : "" };
+        });
+        const parts = compact(clip.parts.flatMap<DraftPart>(part => part.type === "text"
+          ? (typeof part.value === "string" ? [{ type: "text", value: part.value }] : [])
+          : ids.has(part.id) ? [{ type: "quote", id: ids.get(part.id)! }] : []));
+        if (parts.length) return { parts, chips };
+      }
+    } catch { /* fall through to plain text */ }
+  }
+  const value = text.replace(/\r\n?/g, "\n");
+  if (isLongPaste(value)) {
+    const chip: QuoteChip = { id: uid(), text: value, comment: "", pasted: true };
+    return { parts: [{ type: "quote", id: chip.id }], chips: [chip] };
+  }
+  return { parts: [{ type: "text", value }], chips: [] };
+}
+
+function lineHeight(el: HTMLElement): number {
+  const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+  const size = parseFloat(style?.lineHeight ?? "");
+  return Number.isFinite(size) ? size : (parseFloat(style?.fontSize ?? "") || 14) * 1.6;
+}
+
+function caretRect(el: HTMLElement, offset: number): DOMRect | undefined {
+  const point = locate(el, offset);
+  const range = el.ownerDocument.createRange();
+  range.setStart(point.node, point.offset);
+  range.collapse(true);
+  const rect = range.getClientRects?.()[0] ?? range.getBoundingClientRect?.();
+  return rect?.height ? rect : undefined;
+}
+
+/** Whether the caret sits on the first (up) or last (down) visual line. */
+export function editorAtEdge(el: HTMLElement, parts: readonly DraftPart[], up: boolean, fallback: number): boolean {
+  const selection = el.ownerDocument.getSelection();
+  const inside = !!selection?.rangeCount && el.contains(selection.anchorNode);
+  const { from, to } = inside ? selectionRange(el) : { from: fallback, to: fallback };
+  const text = offsetText(parts);
+  if (!atLineEdge(text, from, to, up)) return false;
+  if (!inside || !text) return true;
+  const caret = caretRect(el, from), edge = caretRect(el, up ? 0 : text.length);
+  return !caret || !edge || Math.abs(caret.top - edge.top) < lineHeight(el) / 2;
+}
+
+export function textareaAtEdge(input: HTMLTextAreaElement, up: boolean): boolean {
+  const { value, selectionStart: from, selectionEnd: to } = input;
+  if (!atLineEdge(value, from, to, up)) return false;
+  if (!value || !input.clientWidth || from === (up ? 0 : value.length)) return true;
+  const doc = input.ownerDocument, style = doc.defaultView?.getComputedStyle(input);
+  if (!style) return true;
+  const mirror = doc.createElement("div");
+  for (const name of ["font", "letter-spacing", "padding", "border", "box-sizing", "tab-size", "overflow-wrap", "word-break"])
+    mirror.style.setProperty(name, style.getPropertyValue(name));
+  Object.assign(mirror.style, { position: "absolute", visibility: "hidden", whiteSpace: "pre-wrap", width: input.offsetWidth + "px", left: "-9999px", top: "0" });
+  const mark = (offset: number) => {
+    mirror.textContent = value.slice(0, offset);
+    const probe = doc.createElement("span");
+    probe.textContent = value.slice(offset, offset + 1) || ".";
+    mirror.append(probe, value.slice(offset + 1));
+    return probe.offsetTop;
+  };
+  doc.body.append(mirror);
+  try { return Math.abs(mark(from) - mark(up ? 0 : value.length)) < lineHeight(input) / 2; }
+  finally { mirror.remove(); }
 }
 
 function pointOffset(root: HTMLElement, node: Node, offset: number): number {

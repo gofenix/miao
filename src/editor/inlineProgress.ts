@@ -2,6 +2,9 @@ import { tr } from "../i18n";
 import { elapsedText, liveStatus } from "../ui/toolSummary";
 import type { CommentEditRecord, LiveChatSegment, ToolStep } from "../core/types";
 import type { InlinePhase } from "../core/inlineAgent";
+import type { UIActions } from "../ui/shared";
+import { h, render } from "preact";
+import { MarkdownBlock, PreviewMarkdown } from "../ui/reply";
 
 export type InlineProgressState = {
   phase: InlinePhase;
@@ -25,7 +28,44 @@ export type InlineProgressHandlers = {
   toolbarElapsed?: HTMLElement | null;
   setExpanded: (expanded: boolean) => void;
   report?: (error: unknown) => void;
+  ui?: UIActions;
+  source?: string;
 };
+
+const roots = new WeakMap<HTMLElement, { root: HTMLDivElement; ui: UIActions; wrapped: UIActions }>();
+
+function unmount(el: Element | null | undefined) {
+  const entry = el && roots.get(el as HTMLElement);
+  if (!entry) return;
+  roots.delete(el as HTMLElement);
+  render(null, entry.root);
+  entry.root.remove();
+}
+
+function mount(el: HTMLElement, ui: UIActions) {
+  let entry = roots.get(el);
+  if (!entry || entry.ui !== ui) {
+    unmount(el);
+    const root = el.ownerDocument.createElement("div");
+    el.replaceChildren(root);
+    const markdown = ui.markdown;
+    // Renderers that fill synchronously without signalling readiness are shown at once.
+    const wrapped: UIActions = markdown ? { ...ui, markdown: (text, target, source, ready) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; ready?.(); } };
+      const dispose = markdown(text, target, source, finish);
+      if (!done && target.childNodes.length) finish();
+      return dispose;
+    } } : ui;
+    entry = { root, ui, wrapped };
+    roots.set(el, entry);
+  }
+  el.classList.add("miao-markdown");
+  return entry;
+}
+
+const fallback: UIActions = { attach: async () => { throw new Error("unsupported"); }, remove: async () => {}, report: () => {} };
+const plain = (text: string) => !/\n\s*\n|[`*\[#>|~]|\]\(|^\s*([-+]|\d+[.)])\s/m.test(text);
 
 const elapsedTimers = new WeakMap<HTMLElement, ReturnType<typeof setInterval>>();
 const openSteps = new WeakMap<HTMLElement, Set<string>>();
@@ -268,7 +308,8 @@ const segmentClass = {
   tools: "miao-tool-track"
 };
 
-function patchWorkContent(content: HTMLElement, segments: LiveChatSegment[], count: number, finished: boolean, open: Set<string>, report?: (error: unknown) => void): void {
+function patchWorkContent(content: HTMLElement, segments: LiveChatSegment[], count: number, finished: boolean, open: Set<string>, handlers: InlineProgressHandlers): void {
+  const report = handlers.report;
   let slot = 0;
   for (const segment of segments.slice(0, count)) {
     if (segment.type === "text" && !segment.text.trim()) continue;
@@ -277,14 +318,18 @@ function patchWorkContent(content: HTMLElement, segments: LiveChatSegment[], cou
       const next = document.createElement("div");
       next.className = segmentClass[segment.type];
       next.dataset.miaoSegKind = segment.type;
-      if (entry) entry.replaceWith(next);
+      if (entry) { unmount(entry); entry.replaceWith(next); }
       else content.append(next);
       entry = next;
     }
     if (segment.type === "tools") patchToolTrack(entry, segment.steps, finished, open, report);
-    else patchTextInPlace(entry, segment.text);
+    else if (plain(segment.text)) { unmount(entry); patchTextInPlace(entry, segment.text); }
+    else {
+      const { root } = mount(entry, handlers.ui ?? fallback);
+      render(h(PreviewMarkdown, { text: segment.text, source: handlers.source ?? "", open: handlers.ui?.openLink, report }), root);
+    }
   }
-  while (content.childElementCount > slot) content.lastElementChild!.remove();
+  while (content.childElementCount > slot) { unmount(content.lastElementChild); content.lastElementChild!.remove(); }
 }
 
 export function replyProse(segments: LiveChatSegment[] | undefined, liveText: string): string {
@@ -395,12 +440,13 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
           deferred.delete(host);
         });
       } else {
-        patchWorkContent(content, state.segments ?? [], count, finished, open, handlers.report);
+        patchWorkContent(content, state.segments ?? [], count, finished, open, handlers);
         content.dataset.miaoProgressSig = sig;
       }
     }
     applyHeightLock(content, lockHeight, INLINE_WORK_MAX_HEIGHT);
   } else {
+    for (const el of content?.children ?? []) unmount(el);
     content?.remove();
   }
 
@@ -428,10 +474,13 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
       host.append(live);
     }
     const body = live.querySelector(".miao-inline-live-body") as HTMLElement;
-    const node = body.firstChild;
-    if (node instanceof Text && prose.startsWith(node.data)) {
-      if (prose.length > node.length) node.appendData(prose.slice(node.length));
-    } else body.textContent = prose;
+    const ui = handlers.ui;
+    if (plain(prose) && (!finished || !ui?.markdown) && !roots.has(body)) patchTextInPlace(body, prose);
+    else {
+      const entry = mount(body, ui ?? fallback);
+      render(h(MarkdownBlock, { text: finished && state.liveText ? state.liveText : prose, actions: entry.wrapped,
+        source: handlers.source ?? "", live: !finished, hold: true }), entry.root);
+    }
     const copy = live.querySelector(".miao-inline-copy") as HTMLButtonElement;
     copy.onclick = event => {
       event.preventDefault();
@@ -449,6 +498,7 @@ export function syncInlineProgress(host: HTMLElement, state: InlineProgressState
     // Live prose is usually short; ratchet avoids a tall empty box.
     applyHeightLock(live, lockHeight, INLINE_LIVE_MAX_HEIGHT);
   } else {
+    unmount(live?.querySelector(".miao-inline-live-body"));
     live?.remove();
   }
 
@@ -471,4 +521,5 @@ export function destroyInlineProgress(host: HTMLElement | null | undefined): voi
   deferred.get(host)?.();
   clearElapsed(host);
   openSteps.delete(host);
+  for (const el of host.querySelectorAll(".miao-inline-live-body, [data-miao-seg-kind]")) unmount(el);
 }

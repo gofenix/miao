@@ -3,6 +3,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Observable } from "../core/observable";
 import { uid, type Message, type Attachment } from "../core/types";
+import type { NoteSource } from "./noteMention";
 import { compact, insertAt, partsLength, serializeDraft, splitSent, userText, type DraftPart, type QuoteChip, type QuoteSource } from "./quoteDraft";
 export type UIActions = {
   duplicate?: (file: Attachment) => Promise<Attachment>;
@@ -11,20 +12,48 @@ export type UIActions = {
   preview?: (path: string) => string | undefined;
   markdown?: (text: string, el: HTMLElement, sourcePath: string, ready?: () => void) => () => void;
   openLink?: (link: string, sourcePath: string) => void;
+  notes?: NoteSource;
   report: (error: unknown) => void;
 };
 export class Draft extends Observable {
   target: Message["retryNote"];
-  releaseTarget() { this.target = undefined; this.publish(); }
+  releaseTarget() { this.parkBrowsing(); this.target = undefined; this.publish(); }
   failed: ReturnType<Draft["snapshot"]>[] = [];
-  discardFailed(): void {
+  discardFailed(actions?: UIActions): void {
     if (!this.failed.length) return;
-    this.failed.shift();
+    const dropped = this.failed.shift();
+    if (actions) for (const file of dropped?.attachments ?? []) void actions.remove(file.path).catch(actions.report);
     this.publish();
+  }
+  /** The unsent draft set aside while browsing sent messages. */
+  browsing?: ReturnType<Draft["snapshot"]>;
+  browse(saved: ReturnType<Draft["snapshot"]>, entry: Pick<Message, "text" | "retryNote">): void {
+    this.browsing = saved;
+    this.target = entry.retryNote;
+    this.load(entry.text, true, true);
+  }
+  /** End browsing and hand back the set-aside draft when it had content. */
+  takeBrowsing(): ReturnType<Draft["snapshot"]> | undefined {
+    const saved = this.browsing;
+    this.browsing = undefined;
+    return saved && (saved.chips.length || saved.attachments.length || userText(saved.parts).trim()) ? saved : undefined;
+  }
+  /** Keep the set-aside draft recoverable when the recalled message is edited. */
+  parkBrowsing(): void {
+    const saved = this.takeBrowsing();
+    if (saved && !this.closed) this.failed.push(saved);
+  }
+  restoreBrowsing(): void {
+    const saved = this.browsing;
+    if (!saved) return;
+    this.browsing = undefined;
+    if (this.closed) return;
+    this.target = saved.target;
+    this.restore(saved);
   }
   recover(saved: ReturnType<Draft["snapshot"]>) {
     if (this.closed) return;
-    if (!this.text && !this.pending && !this.chips.length && !this.attachments.length) {
+    if (!this.browsing && !this.text && !this.pending && !this.chips.length && !this.attachments.length) {
       this.target = saved.target;
       this.restore(saved);
     } else {
@@ -42,6 +71,7 @@ export class Draft extends Observable {
   beforeQuote?: () => void;
   get quotes(): string[] { return this.chips.map(chip => chip.text); }
   set quotes(values: string[]) {
+    this.parkBrowsing();
     this.chips = values.filter(text => text.trim()).map(text => ({ id: uid(), text, comment: "" }));
     const kept = this.parts.filter(part => part.type === "text");
     this.parts = compact([...this.chips.map(chip => ({ type: "quote" as const, id: chip.id })), ...kept]);
@@ -51,6 +81,7 @@ export class Draft extends Observable {
   }
   quote(text: string, source?: QuoteSource): string | undefined {
     if (!text.trim()) return;
+    this.parkBrowsing();
     this.beforeQuote?.();
     const chip: QuoteChip = { id: uid(), text, comment: "", source };
     const next = insertAt(this.parts, this.caret, [{ type: "quote", id: chip.id }]);
@@ -66,6 +97,7 @@ export class Draft extends Observable {
   removeQuote(index: number): void {
     const chip = this.chips[index];
     if (!chip) return;
+    this.parkBrowsing();
     this.chips = this.chips.filter((_, i) => i !== index);
     this.parts = this.parts.filter(part => part.type !== "quote" || part.id !== chip.id);
     this.syncText();
@@ -74,14 +106,32 @@ export class Draft extends Observable {
     this.bump();
     this.publish();
   }
+  expandPaste(id: string): void {
+    const chip = this.chips.find(item => item.id === id && item.pasted);
+    if (!chip) return;
+    this.parkBrowsing();
+    let at = 0;
+    for (const part of this.parts) {
+      if (part.type === "quote" && part.id === id) break;
+      at += part.type === "text" ? part.value.length : 1;
+    }
+    this.chips = this.chips.filter(item => item !== chip);
+    this.parts = compact(this.parts.map(part => part.type === "quote" && part.id === id ? { type: "text", value: chip.text } : part));
+    this.caret = at + chip.text.length;
+    this.syncText();
+    this.bump();
+    this.publish();
+  }
   setComment(id: string, comment: string): void {
     const chip = this.chips.find(item => item.id === id);
     if (!chip || chip.comment === comment) return;
+    this.parkBrowsing();
     chip.comment = comment;
     this.bump();
     this.publish();
   }
   applyEditor(parts: DraftPart[], chips: QuoteChip[], caret: number): void {
+    this.parkBrowsing();
     this.parts = compact(parts);
     const known = new Map(this.chips.map(chip => [chip.id, chip]));
     this.chips = chips.map(chip => {
@@ -96,6 +146,7 @@ export class Draft extends Observable {
     return { target: this.target, parts: this.parts.map(part => ({ ...part })), chips: this.chips.map(chip => ({ ...chip, source: chip.source && { ...chip.source } })), attachments: this.attachments, caret: this.caret };
   }
   restore(saved: ReturnType<Draft["snapshot"]>): void {
+    this.parkBrowsing();
     this.parts = saved.parts;
     this.chips = saved.chips;
     this.attachments = saved.attachments;
@@ -111,7 +162,8 @@ export class Draft extends Observable {
   private closed = false;
   constructor(text = "") { super(); this.text = text; if (text) this.parts = [{ type: "text", value: text }]; this.caret = text.length; }
   set(text: string): void { this.load(text, true); }
-  load(text: string, bump = true): void {
+  load(text: string, bump = true, browsing = false): void {
+    if (!browsing) this.parkBrowsing();
     const blocks = splitSent(text);
     if (blocks.some(block => block.type === "quote")) {
       this.chips = [];
@@ -137,6 +189,7 @@ export class Draft extends Observable {
   private syncText(): void { this.text = userText(this.parts); }
   private bump(): void { this.epoch++; }
   async copyImages(files: Attachment[], actions: UIActions) {
+    this.parkBrowsing();
     this.pending++;
     this.publish();
     const copies: Attachment[] = [];
@@ -152,6 +205,7 @@ export class Draft extends Observable {
     }
   }
   async attach(files: File[], actions: UIActions): Promise<void> {
+    this.parkBrowsing();
     this.pending++;
     this.publish();
     try {
@@ -164,20 +218,186 @@ export class Draft extends Observable {
       }
     } finally { this.pending--; this.publish(); }
   }
+  /** Hold sending while documents load, then hand the blocks over unless the draft closed. */
+  async loadPastes(load: () => Promise<string[]>, insert: (blocks: string[]) => void = blocks => this.insertPastes(blocks)): Promise<void> {
+    this.parkBrowsing();
+    this.pending++;
+    this.publish();
+    try {
+      const blocks = await load();
+      if (!this.closed && blocks.length) insert(blocks);
+    } finally { this.pending--; this.publish(); }
+  }
+  insertPastes(blocks: readonly string[]): void {
+    this.parkBrowsing();
+    this.beforeQuote?.();
+    const chips = blocks.map((text): QuoteChip => ({ id: uid(), text, comment: "", pasted: true }));
+    const next = insertAt(this.parts, this.caret, chips.map(chip => ({ type: "quote" as const, id: chip.id })));
+    this.chips = [...this.chips, ...chips];
+    this.parts = next.parts;
+    this.caret = next.caret;
+    this.focusQuote = true;
+    this.syncText();
+    this.bump();
+    this.publish();
+  }
   remove(file: Attachment, actions: UIActions): void {
+    this.parkBrowsing();
     this.attachments = this.attachments.filter(item => item !== file);
     void actions.remove(file.path).catch(actions.report);
     this.publish();
   }
   clear(): void {
+    this.parkBrowsing();
     this.target = undefined;
     this.chips = []; this.parts = []; this.caret = 0; this.focusQuote = false;
     this.text = ""; this.attachments = []; this.bump(); this.publish();
   }
+  dropMissing(paths: ReadonlySet<string>): void {
+    if (this.closed || !paths.size) return;
+    const keep = (files: Attachment[]) => files.filter(file => !paths.has(file.path));
+    this.attachments = keep(this.attachments);
+    this.failed = this.failed.map(entry => ({ ...entry, attachments: keep(entry.attachments) }));
+    if (this.browsing) this.browsing = { ...this.browsing, attachments: keep(this.browsing.attachments) };
+    this.publish();
+  }
+  /** Stop accepting late attachments while keeping the saved ones on disk. */
+  detach(): void { this.restoreBrowsing(); this.closed = true; }
   dispose(actions: UIActions): void {
     this.closed = true;
-    for (const file of [...this.attachments, ...this.failed.splice(0).flatMap(entry => entry.attachments)]) void actions.remove(file.path).catch(actions.report);
+    const kept = this.browsing?.attachments ?? [];
+    for (const file of new Set([...this.attachments, ...kept, ...this.failed.splice(0).flatMap(entry => entry.attachments)])) void actions.remove(file.path).catch(actions.report);
     this.clear();
+  }
+}
+
+type DraftSnapshot = ReturnType<Draft["snapshot"]>;
+type StoredDraft = DraftSnapshot & { failed?: DraftSnapshot[]; path?: string };
+export type DraftStorage = { load: () => unknown; save: (data: unknown) => void };
+
+const ATTACHMENT = /^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i;
+
+function filledDraft(entry: DraftSnapshot): boolean {
+  return entry.parts.length > 0 || entry.attachments.length > 0;
+}
+
+function readSnapshot(raw: unknown): DraftSnapshot | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const value = raw as Partial<DraftSnapshot>;
+  const chips = (Array.isArray(value.chips) ? value.chips : []).filter(chip =>
+    chip && typeof chip.id === "string" && typeof chip.text === "string" && chip.text.trim()).map((chip): QuoteChip => ({
+    id: chip.id, text: chip.text, comment: typeof chip.comment === "string" ? chip.comment : "",
+    ...(chip.source && typeof chip.source.messageId === "string" ? { source: { ...chip.source, excerpt: String(chip.source.excerpt ?? "") } } : {}),
+    ...(chip.pasted ? { pasted: true as const } : {})
+  }));
+  const ids = new Set(chips.map(chip => chip.id));
+  const parts = compact((Array.isArray(value.parts) ? value.parts : []).flatMap<DraftPart>(part =>
+    part?.type === "text" && typeof part.value === "string" ? [{ type: "text", value: part.value }]
+    : part?.type === "quote" && ids.delete(part.id) ? [{ type: "quote", id: part.id }] : []));
+  const attachments = (Array.isArray(value.attachments) ? value.attachments : [])
+    .filter(file => file && typeof file.path === "string" && ATTACHMENT.test(file.path))
+    .map(file => ({ path: file.path, name: String(file.name ?? "") }));
+  const target = value.target === null || (value.target && typeof value.target.path === "string") ? value.target : undefined;
+  const caret = typeof value.caret === "number" ? Math.max(0, Math.min(value.caret, partsLength(parts))) : partsLength(parts);
+  return { target, parts, chips: chips.filter(chip => !ids.has(chip.id)), attachments, caret };
+}
+
+/** Device-local unsent drafts for one vault, keyed by chat session or comment thread. */
+export class DraftStore {
+  private readonly stored = new Map<string, StoredDraft>();
+  private readonly live = new Map<string, { draft: Draft; stop: () => void; path?: string }>();
+  private timer?: ReturnType<typeof setTimeout>;
+  private dirty = false;
+  constructor(private readonly storage: DraftStorage, private readonly actions: UIActions,
+    private readonly exists?: (path: string) => Promise<boolean>) {
+    try {
+      const data = storage.load() as { drafts?: Record<string, unknown> } | null | undefined;
+      for (const [key, raw] of Object.entries(data?.drafts ?? {})) {
+        const entry = readSnapshot(raw);
+        if (!entry) continue;
+        const extra = raw as Partial<StoredDraft>;
+        const failed = (Array.isArray(extra.failed) ? extra.failed : []).map(readSnapshot)
+          .filter((item): item is DraftSnapshot => !!item && filledDraft(item));
+        if (!filledDraft(entry) && !failed.length) continue;
+        this.stored.set(key, { ...entry, failed, path: typeof extra.path === "string" ? extra.path : undefined });
+      }
+    } catch (error) { console.warn("Miao: could not read saved drafts", error); }
+  }
+  has(key: string): boolean { return this.stored.has(key); }
+  keys(): string[] { return [...this.stored.keys()]; }
+  pathOf(key: string): string | undefined { return this.live.get(key)?.path ?? this.stored.get(key)?.path; }
+  open(key: string, draft: Draft, path?: string): Draft {
+    const saved = this.stored.get(key);
+    if (saved) {
+      draft.target = saved.target;
+      draft.failed = saved.failed ?? [];
+      draft.restore({ target: saved.target, parts: saved.parts, chips: saved.chips, attachments: saved.attachments, caret: saved.caret });
+      this.verify(draft);
+    }
+    const entry = { draft, path: path ?? saved?.path, stop: () => {} };
+    entry.stop = draft.subscribe(() => this.capture(key));
+    this.live.set(key, entry);
+    return draft;
+  }
+  private verify(draft: Draft): void {
+    const exists = this.exists;
+    const files = [...draft.attachments, ...draft.failed.flatMap(entry => entry.attachments)];
+    if (!exists || !files.length) return;
+    void Promise.all(files.map(async file => await exists(file.path).catch(() => true) ? undefined : file.path))
+      .then(missing => draft.dropMissing(new Set(missing.filter((path): path is string => !!path))));
+  }
+  private capture(key: string): void {
+    const entry = this.live.get(key);
+    if (!entry) return;
+    const { draft, path } = entry;
+    const snapshot = draft.browsing ?? draft.snapshot();
+    const failed = draft.failed.filter(filledDraft);
+    if (filledDraft(snapshot) || failed.length) this.stored.set(key, { ...snapshot, failed, path });
+    else if (!this.stored.delete(key)) return;
+    this.schedule();
+  }
+  private schedule(): void {
+    this.dirty = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), 300);
+  }
+  flush(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!this.dirty) return;
+    this.dirty = false;
+    try { this.storage.save(this.stored.size ? { drafts: Object.fromEntries(this.stored) } : null); }
+    catch (error) { console.warn("Miao: could not save drafts", error); }
+  }
+  /** Forget a draft and delete its images. */
+  drop(key: string): void {
+    const entry = this.live.get(key);
+    if (entry) {
+      entry.stop();
+      this.live.delete(key);
+      entry.draft.dispose(this.actions);
+    } else {
+      const saved = this.stored.get(key);
+      for (const file of [...saved?.attachments ?? [], ...(saved?.failed ?? []).flatMap(item => item.attachments)])
+        void this.actions.remove(file.path).catch(this.actions.report);
+    }
+    if (this.stored.delete(key)) this.schedule();
+  }
+  movePath(from: string, to: string): void {
+    const next = (path?: string) => path === from || path?.startsWith(from + "/") ? to + path.slice(from.length) : path;
+    for (const entry of this.live.values()) entry.path = next(entry.path);
+    for (const [key, saved] of this.stored) {
+      const path = next(saved.path);
+      if (path === saved.path) continue;
+      this.stored.set(key, { ...saved, path });
+      this.schedule();
+    }
+  }
+  close(): void {
+    for (const key of this.live.keys()) this.capture(key);
+    for (const entry of this.live.values()) { entry.stop(); entry.draft.detach(); }
+    this.live.clear();
+    this.flush();
   }
 }
 export function commentComposerInput(root: ParentNode | null | undefined): HTMLElement | undefined {

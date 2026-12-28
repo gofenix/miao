@@ -14,6 +14,7 @@ import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
 import { answerText, commentWhen, ReplyBody, trackScroll, preserveReadingPosition } from "./reply";
 import { Draft, refill, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
+import { rowEstimate } from "./streamMarkdown";
 
 export type CommentUI = { comments: Comments; actions: UIActions; runtime: RuntimeSelection;
   sendToAgent: boolean; remove: (id: string) => Promise<void>;
@@ -169,14 +170,7 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
   const agentName = AGENT_LABELS[runtime.value.agent];
   const toAgent = enabled || !!mentionedAgent(draft.text, runtime.agents);
   return <div class="miao-comment-footer">
-    <Composer recall={thread ? () => {
-      for (let i = thread.messages.length - 1; i >= 0; i--) {
-        const last = thread.messages[i]!;
-        if (last.role !== "user") continue;
-        refill(draft, last, ui.actions);
-        break;
-      }
-    } : undefined} draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
+    <Composer history={thread ? () => thread.messages.filter(m => m.role === "user") : undefined} draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
       setOverride(value);
       target.enabled = value;
       refresh(n => n + 1);
@@ -184,7 +178,8 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       placeholder={busy ? tr("继续回复…", "Reply…") : toAgent ? tr(`和 ${agentName} 聊聊…`, `Chat with ${agentName}…`) : tr("写下评论，或 @ 搭档…", "Leave a comment or @mention an agent…")} autofocus={autofocus}
       queue={id && queue?.length ? {
         items: queue, action: key => comments.queuedAction(id, key), promote: key => comments.promoteQueued(id, key),
-        edit: (key, text) => comments.editQueued(id, key, text), remove: key => comments.cancelQueued(id, key),
+        edit: (key, text, files) => comments.editQueued(id, key, text, files), remove: key => comments.cancelQueued(id, key),
+        move: (key, target) => comments.moveQueued(id, key, target), editableMedia: true,
         resume: comments.canResumeQueue(id) ? () => comments.resumeQueue(id) : undefined
       } : undefined}
       allowQueue steer={busy && id && active && active.canSteer && delivery(draft.text) ? { runtime: active.runtime, send: text => comments.steer(id, text) } : undefined}
@@ -287,7 +282,9 @@ const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy,
     if (!confirmRemove) { setConfirmRemove(true); return; }
     void comments.removeMessage(thread.id, item.id).catch(actions.report);
   };
-  return <div class={"miao-comment-message" + (clamp ? " miao-reply-clamp" : "")} data-miao-message={item.id}>
+  return <div class={"miao-comment-message" + (clamp ? " miao-reply-clamp" : "")} data-miao-message={item.id}
+    data-miao-live={streaming ? "true" : undefined}
+    style={{ "--miao-row-size": (clamp ? 110 : rowEstimate(item.text) + 24) + "px" }}>
     {item.personal && <small class="miao-personal-note">{tr("仅自己可见", "Only you")}</small>}
     {confirmRemove && <div class="miao-inline-confirm">
       <span>{thread.messages.length > 1 ? tr("删除这条回复？", "Delete this reply?") : tr("移入历史？", "Move to history?")}</span>
@@ -388,6 +385,24 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
   const open = () => { focusReply.current = true; onActivate?.(); comments.select(thread.id); };
   const shown = folded && visible.length > 2 ? [visible[0]!, visible.at(-1)!] : visible;
   const hiddenCount = folded && visible.length > 2 ? visible.length - 2 : 0;
+  const anchor = useRef<{ row: HTMLElement; scroller: HTMLElement; top: number; scroll: number }>();
+  const unfold = () => {
+    const el = messages.current;
+    const rows = el?.querySelectorAll<HTMLElement>(".miao-comment-message");
+    const row = rows?.[rows.length - 1];
+    if (el && row) {
+      const scroller = el.scrollHeight > el.clientHeight ? el : el.closest<HTMLElement>(".miao-comment-list");
+      if (scroller) anchor.current = { row, scroller, top: row.getBoundingClientRect().top, scroll: scroller.scrollTop };
+    }
+    setFolded(false);
+  };
+  useLayoutEffect(() => {
+    const held = anchor.current;
+    anchor.current = undefined;
+    if (!held?.row.isConnected || Math.abs(held.scroller.scrollTop - held.scroll) >= 1) return;
+    const delta = held.row.getBoundingClientRect().top - held.top;
+    if (Math.abs(delta) >= 1) held.scroller.scrollTop += delta;
+  }, [folded]);
   const selectionQuote = useQuote((text, source) => {
     if (resolved) return ui.quoteChat(text);
     if (compact && !selected) open();
@@ -467,7 +482,7 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
       </>}
     </div>
     {rebound}
-    <div class="miao-comment-messages" ref={messages} onClickCapture={event => {
+    <div class={"miao-comment-messages" + (shown.length > 12 ? " miao-long-transcript" : "")} ref={messages} onClickCapture={event => {
       preserveReadingPosition(event, nearBottom, 48);
       const clamp = (event.target as HTMLElement | null)?.closest<HTMLElement>(".miao-reply-clamp");
       const id = clamp?.dataset.miaoMessage;
@@ -485,7 +500,7 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
         const long = !streaming && item.role === "assistant" && item.text.length > 220 && !expandedIds[item.id];
         return <Fragment key={item.id}>
           {index === 1 && hiddenCount > 0 && <button type="button" class="miao-text-button miao-fold-replies"
-            onClick={() => setFolded(false)}>{tr(`查看之前的 ${hiddenCount} 条回复`, hiddenCount === 1 ? "Show earlier reply" : `Show ${hiddenCount} earlier replies`)}</button>}
+            onClick={unfold}>{tr(`查看之前的 ${hiddenCount} 条回复`, hiddenCount === 1 ? "Show earlier reply" : `Show ${hiddenCount} earlier replies`)}</button>}
           <CommentMessage uiRef={uiRef} thread={thread} item={streaming ? { ...item } : item}
             path={comments.path} busy={busy} resolved={resolved}
             streaming={streaming} text={item.text} status={item.status} editedAt={item.editedAt} reactions={item.reactions}
@@ -548,7 +563,7 @@ export function CommentsPanel({ ui }: { ui: CommentUI }) {
       <strong title={path}>{path?.split("/").at(-1) ?? tr("未打开笔记", "No note open")}</strong>
       <small>{tr(`共 ${threads.length} 条`, threads.length === 1 ? "1 comment" : `${threads.length} comments`)}</small>
     </header>
-    <div class="miao-comment-list">
+    <div class={"miao-comment-list" + (threads.length > 12 ? " miao-long-list" : "")}>
       {!threads.length && <EmptyState>{path && !comments.ready ? <strong>{tr("正在加载评论…", "Loading comments…")}</strong> : <>
         <strong>{tr("暂无历史评论", "No resolved comments")}</strong><span>{tr("在正文右侧评论卡片中点击“标记为已解决”后，历史记录会保存在这里。", "Choose “Mark as resolved” on a comment beside your note to move it here.")}</span>
       </>}</EmptyState>}

@@ -4,7 +4,8 @@ import { firstAsk } from "./handoff";
 import { lineDiff } from "./lineDiff";
 import { applyNativeSession, changeHistory, conversationContext, resumableNativeSession } from "./nativeSession";
 import { proposedTitle } from "./noteTitle";
-import { editPending, finishSteering, liveAction, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { editPending, finishSteering, liveAction, liveWaiting, movePending, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { restorable, savedQueued, savedRows, snapshotQueued, type QueueJournal, type SavedCommentQueue } from "./queueStore";
 import { Observable } from "./observable";
 import { NoteGate } from "./noteGate";
 import { draftAddressed, resolvePrefer, threeWayMerge } from "./threeWayMerge";
@@ -31,6 +32,8 @@ export interface CommentRepository {
 export interface NoteAccess {
   gate?: NoteGate;
   read(path: string): Promise<string>;
+  /** Confirms whether a note still exists after a failed read. */
+  exists?(path: string): boolean | Promise<boolean>;
   update(path: string, transform: (current: string) => string): Promise<void>;
   readTitle(path: string): Promise<string>;
   renameTitle(path: string, before: string, after: string): Promise<string>;
@@ -106,21 +109,96 @@ export class Comments extends Observable {
   private readonly writes: NoteGate;
   readonly active = new Map<string, ActiveComment>();
   readonly queues = new Map<string, FollowUp[]>();
+  private journal?: QueueJournal;
+  private readonly queueOwners = new Map<string, NoteState>();
+  async persistQueue(journal: QueueJournal): Promise<void> {
+    if (this.journal || this.closed) return;
+    const rows = await journal.load();
+    const release = (path: string) => { void this.cleanup(path).catch(this.report); };
+    const merged: Record<string, unknown>[] = [];
+    for (const row of rows) {
+      const same = merged.find(entry => entry.path === row.path && entry.threadId === row.threadId);
+      if (same) same.items = [...savedRows(same.items), ...savedRows(row.items)];
+      else merged.push({ ...row });
+    }
+    for (const row of merged) {
+      const items = savedRows(row.items).flatMap(value => savedQueued(value) ?? []);
+      const { path, threadId } = row;
+      if (typeof path !== "string" || !path || typeof threadId !== "string" || !threadId) continue;
+      try {
+        await this.load(path);
+        const state = this.states.get(path);
+        if (!state?.loaded && !state?.deleted) throw new Error("Comments unavailable: " + path);
+      } catch (error) {
+        if (this.closed) return;
+        journal.defer(row, error);
+        continue;
+      }
+      if (this.closed) return;
+      const note = this.states.get(path);
+      const thread = note && !note.deleted ? note.threads.find(entry => entry.id === threadId) : undefined;
+      if (this.queues.has(threadId)) continue;
+      if (!note || !thread || thread.deleted || thread.resolvedAt != null) {
+        for (const item of items) for (const file of item.attachments) release(file.path);
+        continue;
+      }
+      const pending = restorable(items.map(item => item.runtime ? item : { ...item, uncertain: true as const }), thread.messages, release)
+        .map(({ id, text, attachments, runtime }) => ({ id, text, attachments, runtime: runtime! }));
+      if (!pending.length) continue;
+      this.queues.set(threadId, pending);
+      this.queueOwners.set(threadId, note);
+    }
+    if (this.closed) return;
+    this.journal = journal;
+    this.saveQueue();
+    this.publish();
+  }
+  private saveQueue(): void {
+    const journal = this.journal;
+    if (!journal || this.closed) return;
+    const rows: SavedCommentQueue[] = [], ids: string[] = [];
+    for (const [threadId, queue] of this.queues) {
+      const note = this.queueOwners.get(threadId) ?? this.active.get(threadId)?.note ??
+        [...this.states.values()].find(state => state.threads.some(thread => thread.id === threadId));
+      if (!note || note.deleted || !queue.length) continue;
+      this.queueOwners.set(threadId, note);
+      rows.push({ path: note.path, threadId, items: queue.map(item => snapshotQueued(item, journal.uncertain)) });
+      ids.push(...queue.map(item => item.id));
+    }
+    for (const id of this.queueOwners.keys()) if (!this.queues.has(id)) this.queueOwners.delete(id);
+    journal.save(rows, ids);
+  }
+  private ownsQueue(id: string): boolean {
+    const owner = this.queueOwners.get(id);
+    return !owner || owner === this.currentNote;
+  }
+  moveQueued(id: string, key: string, target: string): void {
+    const queue = this.queues.get(id);
+    if (this.closed || !queue || !this.ownsQueue(id) || !this.threads.some(t => t.id === id)) return;
+    const moved = movePending(queue, key, target, this.active.get(id));
+    if (!moved) return;
+    this.queues.set(id, moved);
+    this.saveQueue();
+    this.publish();
+  }
   private discardQueue(id: string): void {
     for (const item of this.queues.get(id) ?? []) this.cancelQueued(id, item.id);
     this.queues.delete(id);
+    this.saveQueue();
   }
   queuedAction(id: string, key: string): QueuedAction {
     const item = this.queues.get(id)?.find(entry => entry.id === key);
     const thread = this.threads.find(entry => entry.id === id);
-    if (!item || this.closed || !thread || thread.resolvedAt != null || this.edits.has(id)) return;
+    if (!item || this.closed || !thread || thread.resolvedAt != null || this.edits.has(id) || !this.ownsQueue(id)) return;
     const active = this.active.get(id);
     if (!active) return item.correction ? undefined : "send";
     return liveAction(active, active.runtime, item);
   }
-  editQueued(id: string, key: string, text: string): void {
-    const item = this.threads.some(t => t.id === id) ? this.queues.get(id)?.find(entry => entry.id === key) : undefined;
-    editPending(item, text, this.active.get(id));
+  editQueued(id: string, key: string, text: string, attachments?: Attachment[]): void {
+    const item = !this.closed && this.ownsQueue(id) && this.threads.some(t => t.id === id) ? this.queues.get(id)?.find(entry => entry.id === key) : undefined;
+    const dropped = editPending(item, text, this.active.get(id), attachments);
+    for (const file of dropped) void this.cleanup(file.path).catch(this.report);
+    this.saveQueue();
     this.publish();
   }
   async promoteQueued(id: string, key: string): Promise<void> {
@@ -130,13 +208,18 @@ export class Comments extends Observable {
     const item = queue.find(entry => entry.id === key)!;
     const active = this.active.get(id);
     if (action === "steer" && active) {
-      return promoteSteer(active, item, () => this.steer(id, item.text), () => {
+      const journal = this.journal;
+      return promoteSteer(active, item, () => journal
+        ? journal.attempt(item.id, () => this.saveQueue()).then(() => this.steer(id, item.text))
+        : this.steer(id, item.text), () => {
         const rest = this.queues.get(id)?.filter(entry => entry !== item);
         if (rest?.length) this.queues.set(id, rest);
         else this.queues.delete(id);
+        this.saveQueue();
       }, () => this.publish());
     }
     this.queues.set(id, [item, ...queue.filter(entry => entry !== item)]);
+    this.saveQueue();
     if (action === "send") return this.sendQueueHead(id);
     item.correction = true;
     active!.restartKey = key;
@@ -151,6 +234,7 @@ export class Comments extends Observable {
     this.queues.set(id, queue.filter(entry => entry !== item));
     if (queue.length === 1) this.queues.delete(id);
     for (const file of item.attachments) void this.cleanup(file.path).catch(this.report);
+    this.saveQueue();
     this.publish();
   }
   rememberRuntime(thread: CommentThread, choice: RuntimeChoice): void {
@@ -179,12 +263,14 @@ export class Comments extends Observable {
     if (active.runtime.agent !== "claude") throw new Error(tr("当前暂无法补充说明，请稍后重试或加入队列。", "Can’t add instructions right now. Try again later or queue the message."));
     const item = { id: uid(), text, attachments: [], runtime: active.runtime, correction: true };
     this.queues.set(id, [item, ...this.queues.get(id) ?? []]);
+    this.queueOwners.set(id, active.note);
+    this.saveQueue();
     active.abort.abort();
     this.publish();
   }
   canResumeQueue(id: string): boolean {
     const thread = this.threads.find(item => item.id === id);
-    return !this.closed && this.queues.has(id) && !!thread && thread.resolvedAt == null && !this.active.has(id) && !this.edits.has(id);
+    return !this.closed && this.queues.has(id) && this.ownsQueue(id) && !!thread && thread.resolvedAt == null && !this.active.has(id) && !this.edits.has(id);
   }
   resumeQueue(id: string): void {
     if (this.canResumeQueue(id)) this.sendQueueHead(id);
@@ -193,12 +279,18 @@ export class Comments extends Observable {
     void this.next(this.currentNote!, this.threads.find(item => item.id === id)!).catch(this.report);
   }
   private async next(note: NoteState, thread: CommentThread): Promise<void> {
+    const owner = this.queueOwners.get(thread.id);
+    if (owner && owner !== note) return;
     const queue = this.queues.get(thread.id);
     const item = queue?.shift();
     if (!queue?.length) this.queues.delete(thread.id);
     if (!item) return;
-    thread.messages.push(message("user", item.text, item.attachments));
-    await this.dispatch(note, thread, item.runtime, !!item.correction);
+    const durable = this.journal?.holds(item.id) ? this.journal : undefined;
+    this.saveQueue();
+    const ask = message("user", item.text, item.attachments);
+    if (durable) ask.id = item.id;
+    thread.messages.push(ask);
+    await this.dispatch(note, thread, item.runtime, !!item.correction, false, durable);
   }
   private readonly states = new Map<string, NoteState>();
   private readonly pending = new Map<NoteState, Promise<void>>();
@@ -382,6 +474,11 @@ export class Comments extends Observable {
     this.active.get(id)?.abort.abort();
   }
   dispose(): void {
+    if (this.journal) {
+      this.saveQueue();
+      this.journal.seal();
+      this.queues.clear();
+    }
     this.closed = true;
     for (const id of this.queues.keys()) this.discardQueue(id);
     for (const entry of this.active.values()) entry.abort.abort();
@@ -412,6 +509,8 @@ export class Comments extends Observable {
       this.queues.set(thread.id, [...this.queues.get(thread.id) ?? [], {
         id: uid(), text, attachments, runtime: { ...runtime }
       }]);
+      this.queueOwners.set(thread.id, note);
+      this.saveQueue();
       thread.personal = false;
       this.rememberRuntime(thread, options?.selector ?? runtime);
       this.publish();
@@ -445,7 +544,8 @@ export class Comments extends Observable {
     thread: CommentThread,
     runtime: RuntimeChoice,
     correction = false,
-    keepPaused = false
+    keepPaused = false,
+    durable?: QueueJournal
   ): Promise<void> {
     const canSteer = supportsSteer(runtime.agent, resumableNativeSession(thread, runtime.agent));
     const active: ActiveComment = { note, runtime, canSteer, abort: new AbortController(), steering: {}, writing: false };
@@ -453,6 +553,7 @@ export class Comments extends Observable {
     this.publish();
     try {
       await this.saveThread(note).catch(this.report);
+      if (durable) await durable.flush();
       if (this.live(note, thread)) await this.run(note, thread, active, runtime, correction);
     } finally {
       this.active.delete(thread.id);
@@ -470,6 +571,7 @@ export class Comments extends Observable {
   async rename(oldPath: string, newPath: string): Promise<void> {
     const rename = (path: string) => path === oldPath || path.startsWith(oldPath + "/") ? newPath + path.slice(oldPath.length) : path;
     const saving = this.store.rename(oldPath, newPath);
+    for (const row of this.journal?.deferred ?? []) if (typeof row.path === "string") row.path = rename(row.path);
     for (const [path, state] of this.states) {
       const next = rename(path);
       if (next === path) continue;
@@ -478,12 +580,17 @@ export class Comments extends Observable {
       this.states.set(next, state);
     }
     if (this.path) this.path = rename(this.path);
+    this.saveQueue();
     this.publish();
     await saving;
   }
   async delete(path: string): Promise<void> {
     const matches = (file: string) => file === path || file.startsWith(path + "/");
     const removed: string[] = [];
+    if (this.journal?.deferred.length) {
+      removed.push(...this.journal.forgetDeferred(row => typeof row.path === "string" && matches(row.path)));
+      this.saveQueue();
+    }
     for (const [file, state] of this.states) {
       if (matches(file)) {
         state.deleted = true;

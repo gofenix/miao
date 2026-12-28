@@ -4,22 +4,25 @@ import { Facet, StateEffect, StateField, type Extension } from "@codemirror/stat
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import { Fragment, h, render } from "preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Queued, type ComposerQueue } from "../ui/queued";
+import { QueueAttachButton, Queued, QueueMedia, useQueueMedia, type ComposerQueue } from "../ui/queued";
 import { MenuItem, Popover } from "../ui/popover";
 import type { InlineAgent, InlineFollowUp, InlinePhase, InlineSession } from "../core/inlineAgent";
 import type { QueuedAction } from "../core/queuedTurn";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { resumableNativeSession } from "../core/nativeSession";
-import { AGENT_DISPLAY, AGENT_LABELS, mentionText, mentionedAnyAgent, type AgentKind, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { AGENT_LABELS, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { CONTEXT_FILE_ACCEPT, isDocumentFile, readDocuments, splitFiles } from "../ui/documentContext";
+import { detectMention, useContextMentions, mentionToken, NoteMentionOption, type ContextMention } from "../ui/noteMention";
+import { useVoiceHelp, VoiceButton } from "../ui/voiceInput";
 import { agentStatus, waitingForResponse, type LiveChatSegment } from "../core/types";
 import { Draft, Icon, type UIActions, useObservable } from "../ui/shared";
 import { AgentIcon } from "../ui/agentIcon";
 import { useQuote } from "../ui/quote";
-import { quoteMarkdown } from "../ui/quoteDraft";
+import { codeTokens, HistoryCursor, isLongPaste, pasteCount, pastePreview, quoteMarkdown, refoldText, unfoldText, type FoldedText } from "../ui/quoteDraft";
+import { textareaAtEdge } from "../ui/quoteEditor";
 import type { Attachment } from "../core/types";
 import { RuntimeSelector } from "../ui/runtimeSelector";
 import { copyText, destroyInlineProgress, processLength, replyProse, statusLabel, syncInlineProgress } from "./inlineProgress";
-import { MarkdownBlock } from "../ui/reply";
 import { restoreEditorFocus } from "./slashReceipt";
 import { scrollDeltaForBlockResize } from "./presenceLayout";
 
@@ -145,7 +148,8 @@ function isIme(event: KeyboardEvent): boolean {
 
 function sameQueue(a: InlinePaint["queue"], b: InlinePaint["queue"]): boolean {
   return a.length === b.length && a.every((item, i) => item.id === b[i]?.id && item.text === b[i]?.text &&
-    item.action === b[i]?.action && item.correction === b[i]?.correction && item.runtime.agent === b[i]?.runtime.agent);
+    item.action === b[i]?.action && item.correction === b[i]?.correction && item.runtime.agent === b[i]?.runtime.agent &&
+    item.attachments === b[i]?.attachments);
 }
 
 type PanelProps = { paint: InlinePaint; actions: InlineActions };
@@ -203,6 +207,11 @@ function growInlineInput(input: HTMLTextAreaElement) {
 
 // CM can unmount an offscreen widget while a paste is still being saved.
 const mediaDrafts = new WeakMap<InlineSession, Draft>();
+const queueEdits = new WeakMap<InlineSession, QueueMedia>();
+function dropQueueEdit(session: InlineSession) {
+  queueEdits.get(session)?.discard();
+  queueEdits.delete(session);
+}
 function mediaFor(session?: InlineSession, ui?: UIActions) {
   if (!session || !ui) return new Draft();
   const previous = mediaDrafts.get(session);
@@ -215,9 +224,29 @@ function mediaFor(session?: InlineSession, ui?: UIActions) {
     release: files => {
       for (const file of files ?? []) void ui.remove(file.path).catch(ui.report);
     },
-    dispose: () => { mediaDrafts.delete(session); draft.dispose(ui); }
+    dispose: () => { dropQueueEdit(session); mediaDrafts.delete(session); draft.dispose(ui); }
   };
   return draft;
+}
+
+// Folded pastes stay out of the textarea while the session keeps the full text.
+const inlineFolds = new WeakMap<InlineSession, FoldedText>();
+type InlineRecall = { cursor: HistoryCursor<string, FoldedText & { caret: number }>; shown: string };
+const inlineHistory = new WeakMap<InlineSession, InlineRecall>();
+let foldSeq = 0;
+
+function InlineCode({ text }: { text: string }) {
+  const tokens = useMemo(() => codeTokens(text), [text]);
+  if (!tokens.length) return null;
+  const nodes: import("preact").ComponentChildren[] = [];
+  let at = 0;
+  for (const token of tokens) {
+    if (token.from > at) nodes.push(text.slice(at, token.from));
+    nodes.push(h("span", { class: "miao-input-code is-" + token.kind }, text.slice(token.from, token.to)));
+    at = token.to;
+  }
+  nodes.push(text.slice(at) + "\u200b");
+  return h("div", { class: "miao-inline-code", "aria-hidden": "true", style: { display: "none" } }, nodes);
 }
 
 function InlineComposer({ paint, actions, selector, area }: PanelProps & { area: import("preact").RefObject<HTMLTextAreaElement>; selector?: ReturnType<typeof RuntimeSelector> | null }) {
@@ -233,53 +262,101 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
   const [followOpen, setFollowOpen] = useState(false);
   const [, refresh] = useState(0);
   // The session owns unsent text. A pending queue edit must never replace that draft.
-  const value = editing?.text ?? (session?.phase === "compose" ? session.prompt : session?.inputDraft ?? "");
+  const full = editing?.text ?? (session?.phase === "compose" ? session.prompt : session?.inputDraft ?? "");
+  let folded = !editing && session ? inlineFolds.get(session) : undefined;
+  if (folded && session && unfoldText(folded) !== full) { inlineFolds.delete(session); folded = undefined; }
+  const value = folded?.visible ?? full;
   const [draft, setDraft] = useState(value);
+  const folds = folded?.folds ?? [];
+  const fullText = () => {
+    const visible = area.current?.value ?? draft;
+    const state = !editing && session ? inlineFolds.get(session) : undefined;
+    return state ? unfoldText(state.visible === visible ? state : refoldText(state, visible)) : visible;
+  };
+  const recall = useMemo<InlineRecall>(() => {
+    const found = session && inlineHistory.get(session);
+    if (found) return found;
+    const next: InlineRecall = { cursor: new HistoryCursor(), shown: "" };
+    if (session) inlineHistory.set(session, next);
+    return next;
+  }, [session]);
   const present = editing && queue.items.some(item => item.id === editing.id);
-  const text = draft.trim();
+  const text = (folded ? full : draft).trim();
+  const codeOnly = useMemo(() => /^ {0,3}(`{3,}|~{3,})/.test(draft) && (codeTokens(draft).at(-1)?.to ?? -1) >= draft.trimEnd().length, [draft]);
   const ui = actions.ui;
   const media = useMemo(() => mediaFor(session, ui), [session, ui]);
   useObservable(media);
-  const files = editing ? queue.items.find(row => row.id === editing.id)?.attachments ?? [] : media.attachments;
+  const staged = session && queueEdits.get(session);
+  const queueMedia = useQueueMedia(editing && staged?.id === editing.id ? staged : undefined);
+  useLayoutEffect(() => { if (session && staged && !present) dropQueueEdit(session); }, [session, staged, present]);
+  const files = editing ? queueMedia?.files ?? queue.items.find(row => row.id === editing.id)?.attachments ?? [] : media.attachments;
   const add = (list?: FileList | null, event?: Event) => {
-    if (!ui || editing) return;
-    const images = Array.from(list ?? []).filter(file => file.type.startsWith("image/"));
-    if (!images.length) return;
+    if (!ui || (editing && !(present && queueMedia))) return;
+    const { images, documents } = splitFiles(list);
+    const docs = editing || !session ? [] : event?.type === "paste" ? documents.filter(isDocumentFile) : documents;
+    if (!images.length && !docs.length) return;
     event?.preventDefault();
     event?.stopPropagation();
-    void media.attach(images, ui);
+    if (editing) { void queueMedia?.attach(images); return; }
+    if (images.length) void media.attach(images, ui);
+    if (docs.length && session) void media.loadPastes(
+      () => readDocuments(docs, inlineFolds.get(session)?.folds.map(fold => fold.text) ?? [], actions.report),
+      blocks => {
+        const now = actions.session(id);
+        if (!now || now.editingDraft) return;
+        recall.cursor.reset();
+        const stored = now.phase === "compose" ? now.prompt : now.inputDraft ?? "";
+        const previous = inlineFolds.get(now);
+        const state = previous && unfoldText(previous) === stored ? previous : { visible: stored, folds: [] };
+        const input = area.current?.isConnected ? area.current : null;
+        const at = Math.min(input ? input.selectionEnd : state.visible.length, state.visible.length);
+        const index = state.folds.findIndex(item => item.at > at);
+        const next = [...state.folds];
+        next.splice(index < 0 ? next.length : index, 0, ...blocks.map(text => ({ id: "paste-" + ++foldSeq, at, text })));
+        const result = { visible: state.visible, folds: next };
+        if (input) show(result, at);
+        else { inlineFolds.set(now, result); actions.updatePrompt(id, unfoldText(result)); }
+      });
   };
   const [menu, setMenu] = useState<{ from: number; query: string }>();
   const [highlighted, setHighlighted] = useState(0);
   const agents = actions.runtime?.agents ?? [];
-  const target = useMemo(() => !editing && mentionedAnyAgent(draft), [editing, draft]);
-  const matches = menu ? agents.filter(agent => agent.startsWith(menu.query) ||
-    AGENT_DISPLAY[agent].toLowerCase().startsWith(menu.query) || (agent === "claude" && menu.query === "cc")) : [];
+  const visibleSource = menu && ui?.notes ? draft.slice(0, menu.from) + draft.slice(menu.from + 1 + menu.query.length) : draft;
+  const mentionSource = folded ? (visibleSource === draft ? full : unfoldText(refoldText(folded, visibleSource))) : visibleSource;
+  const target = useMemo(() => !editing && mentionedAnyAgent(mentionSource), [editing, mentionSource]);
+  const matches = useContextMentions(agents, menu, ui?.notes);
+  const voiceHelp = useVoiceHelp([id, session, phase, full, draft, media.attachments, media.pending, editing?.id, steering,
+    paint.selectedAgent, paint.model, paint.thinking]);
   const changed = () => {
     if (composing.current) return;
+    voiceHelp.hide();
     const input = area.current!;
     setDraft(input.value);
     if (editing) {
       if (session) session.editingDraft = { ...editing, text: input.value };
     } else {
-      actions.updatePrompt(id, input.value);
+      recall.cursor.reset();
+      const state = session && inlineFolds.get(session);
+      if (session && state) {
+        const next = refoldText(state, input.value);
+        inlineFolds.set(session, next);
+        actions.updatePrompt(id, unfoldText(next));
+      } else actions.updatePrompt(id, input.value);
       const start = input.selectionStart;
-      const before = input.value.slice(0, start);
-      const match = before.includes("@") && /(?:^|[^\p{L}\p{N}_@])(@([a-z]*))$/iu.exec(mentionText(before));
-      setMenu(match && match[1] ? { from: start - match[1].length, query: (match[2] ?? "").toLowerCase() } : undefined);
+      setMenu(detectMention(input.value.slice(0, start), start, !!ui?.notes, true));
       setHighlighted(0);
     }
     growInlineInput(input);
   };
-  const insert = (agent: AgentKind) => {
+  const insert = (item: ContextMention) => {
     const input = area.current;
     if (!menu || !input) return;
-    input.setRangeText("@" + AGENT_LABELS[agent] + " ", menu.from, input.selectionEnd, "end");
+    input.setRangeText(mentionToken(item), menu.from, input.selectionEnd, "end");
     changed();
     input.focus({ preventScroll: true });
   };
   const filled = !!text || !!files.length;
-  const canSend = !steering && !media.pending && filled && (!editing || !!present);
+  const canSend = !steering && !media.pending && !queueMedia?.pending && filled && (!editing || !!present);
   const canSteer = running && canSend && !files.length && paint.supportsSteer && actions.canSteerLive(id, text);
   const steerLabel = paint.agent === "claude" ? tr("停止并发送", "Stop and send") : tr("补充", "Steer");
   const sendLabel = running || (!paint.hasDraft && queue.items.length) ? tr("排队发送", "Add to queue") : tr("发送", "Send");
@@ -296,17 +373,37 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
   const setEditing = (next?: InlineSession["editingDraft"]) => {
     if (!session) return;
     if (next?.id !== session.editingDraft?.id) area.current?.focus();
+    dropQueueEdit(session);
+    if (next && ui && queue.editableMedia)
+      queueEdits.set(session, new QueueMedia(next.id, queue.items.find(row => row.id === next.id)?.attachments, ui));
     session.editingDraft = next;
     refresh(n => n + 1);
   };
+  const show = (state: FoldedText, caret: number) => {
+    const input = area.current;
+    if (!input) return;
+    if (session) {
+      if (state.folds.length) inlineFolds.set(session, state);
+      else inlineFolds.delete(session);
+    }
+    input.value = state.visible;
+    setDraft(state.visible);
+    refresh(n => n + 1);
+    actions.updatePrompt(id, unfoldText(state));
+    growInlineInput(input);
+    input.setSelectionRange(caret, caret);
+  };
   const submit = async (immediate = false) => {
-    const content = area.current!.value.trim();
+    voiceHelp.hide();
+    const content = fullText().trim();
+    if (!editing) recall.cursor.reset();
     if ((!content && !files.length) || media.pending || (!editing && files !== media.attachments)) return;
     setMenu(undefined);
     try {
       if (editing) {
-        if (!present) return;
-        queue.edit(editing.id, content);
+        if (!present || queueMedia?.pending) return;
+        if (queueMedia) { queue.edit(editing.id, content, queueMedia.files); queueMedia.commit(); }
+        else queue.edit(editing.id, content);
         setEditing();
       } else if (!steering) {
         if (immediate) {
@@ -322,7 +419,10 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
         }
         if (area.current) {
           const sessionNow = actions.session(id);
-          const next = sessionNow?.phase === "compose" ? sessionNow.prompt : sessionNow?.inputDraft ?? "";
+          const kept = sessionNow?.phase === "compose" ? sessionNow.prompt : sessionNow?.inputDraft ?? "";
+          const state = sessionNow && inlineFolds.get(sessionNow);
+          const next = state && unfoldText(state) === kept ? state.visible : kept;
+          if (state && sessionNow && next === kept && state.visible !== kept) inlineFolds.delete(sessionNow);
           area.current.value = next;
           setDraft(next);
           growInlineInput(area.current);
@@ -335,15 +435,56 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
     if (!editing && !steering && action && action !== "busy")
       void queue.promote(key).catch(actions.report);
   };
-  const recall = () => {
-    const last = actions.session(id)?.messages.slice().reverse().find(item => item.role === "user")?.text;
+  const browse = (input: HTMLTextAreaElement, up: boolean): boolean => {
+    const { cursor } = recall;
+    const current = fullText();
+    if (cursor.active && (current !== recall.shown || files.length || media.pending)) cursor.reset();
+    // Inline has no recoverable-draft list, so recall only starts from an empty input.
+    if (!cursor.active && (!up || current || files.length || media.pending || steering)) return false;
+    const caret = input.selectionStart;
+    const repeat = cursor.active && caret === cursor.anchor && caret === input.selectionEnd;
+    if (!repeat && !textareaAtEdge(input, up)) { cursor.anchor = -1; return false; }
+    const step = cursor.step(up,
+      () => (actions.session(id)?.messages ?? []).filter(item => item.role === "user" && item.text.trim()).map(item => item.text),
+      () => ({ visible: input.value, folds: (session && inlineFolds.get(session)?.folds) ?? [], caret }));
+    if (!step) return false;
+    if (step === "stay") return true;
+    setMenu(undefined);
+    if ("restore" in step) show(step.restore, step.restore.caret);
+    else {
+      recall.shown = step.entry;
+      show({ visible: step.entry, folds: [] }, step.entry.length);
+      cursor.anchor = step.entry.length;
+    }
+    return true;
+  };
+  const paste = (event: ClipboardEvent) => {
+    add(event.clipboardData?.files, event);
     const input = area.current;
-    if (!last || !input || input.value || editing) return;
-    input.value = last;
-    setDraft(last);
-    actions.updatePrompt(id, last);
-    growInlineInput(input);
-    input.setSelectionRange(last.length, last.length);
+    if (event.defaultPrevented || editing || !input || !session) return;
+    const pasted = event.clipboardData?.getData?.("text/plain")?.replace(/\r\n?/g, "\n");
+    if (!pasted || !isLongPaste(pasted)) return;
+    event.preventDefault();
+    recall.cursor.reset();
+    const from = input.selectionStart, to = input.selectionEnd;
+    const state = refoldText(inlineFolds.get(session) ?? { visible: input.value, folds: [] }, input.value.slice(0, from) + input.value.slice(to));
+    const fold = { id: "paste-" + ++foldSeq, at: from, text: pasted };
+    const index = state.folds.findIndex(item => item.at > from);
+    state.folds.splice(index < 0 ? state.folds.length : index, 0, fold);
+    show(state, from);
+  };
+  const changeFold = (foldId: string, expand: boolean) => {
+    const state = session && inlineFolds.get(session);
+    const fold = state?.folds.find(item => item.id === foldId);
+    if (!state || !fold) return;
+    recall.cursor.reset();
+    const rest = state.folds.filter(item => item !== fold);
+    if (!expand) show({ visible: state.visible, folds: rest }, fold.at);
+    else show({
+      visible: state.visible.slice(0, fold.at) + fold.text + state.visible.slice(fold.at),
+      folds: rest.map(item => state.folds.indexOf(item) > state.folds.indexOf(fold) ? { ...item, at: item.at + fold.text.length } : item)
+    }, fold.at + fold.text.length);
+    area.current?.focus({ preventScroll: true });
   };
   const keydown = (event: KeyboardEvent) => {
     if (isIme(event) || composing.current) return;
@@ -355,7 +496,7 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
         setHighlighted((highlighted + (event.key === "ArrowUp" ? -1 : 1) + matches.length) % matches.length);
       else insert(matches[highlighted] ?? matches[0]!);
     } else if (editing && event.key === "Escape") setEditing();
-    else if (event.key === "Escape" && !editing && !media.pending && (phase === "running" || phase === "writing") && !input.value.trim() && !files.length) {
+    else if (event.key === "Escape" && !editing && !media.pending && (phase === "running" || phase === "writing") && !fullText().trim() && !files.length) {
       const view = EditorView.findFromDOM(input);
       if (view) restoreEditorFocus(view);
     } else if (event.key === "Escape" && !editing && !media.pending && phase !== "running" && phase !== "writing") {
@@ -363,22 +504,23 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
       if (phase === "compose") actions.cancelCompose(id);
       else actions.dismiss(id);
       if (view) restoreEditorFocus(view);
-    } else if (!editing && event.key === "ArrowUp" && !event.altKey && !event.shiftKey && !modifier &&
-        !files.length && !input.value && !input.selectionStart && !input.selectionEnd) {
-      recall();
+    } else if (!editing && (event.key === "ArrowUp" || event.key === "ArrowDown") && !event.altKey && !event.shiftKey && !modifier &&
+        browse(input, event.key === "ArrowUp")) {
+      // browse handled the key
     } else if (!editing && event.key === "ArrowUp" && event.altKey && !input.selectionStart && !input.selectionEnd) {
       const last = queue.items.at(-1);
       if (!last || last.correction || queue.action(last.id) === "busy") return;
       setEditing({ id: last.id, text: last.text });
     } else if (event.key === "Enter") {
       const first = queue.items[0];
-      if (!editing && first && modifier && (event.shiftKey || (!files.length && !media.pending && !input.value.trim())))
+      if (!editing && first && modifier && (event.shiftKey || (!files.length && !media.pending && !fullText().trim())))
         promote(first.id);
       else if (event.shiftKey) return;
       else if (editing) void submit();
       else if (modifier && running) void submit(true);
       else void submit();
     } else {
+      if (["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(event.key)) recall.cursor.anchor = -1;
       if (menu && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) setMenu(undefined);
       return;
     }
@@ -391,30 +533,58 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
       onEdit: row => setEditing({ id: row.id, text: row.text })
     })),
     h("div", { class: "miao-composer miao-inline-body",
-      onDragOver: (event: DragEvent) => { if (ui && !editing && event.dataTransfer?.types.includes("Files")) event.preventDefault(); },
-      onDrop: (event: DragEvent) => add(event.dataTransfer?.files, event) },
+      ondragover: (event: DragEvent) => { if (ui && (!editing || (present && queueMedia)) && event.dataTransfer?.types.includes("Files")) event.preventDefault(); },
+      ondrop: (event: DragEvent) => add(event.dataTransfer?.files, event) },
       !!files.length && h(Attachments, { files, size: "draft", preview: ui?.preview,
-        remove: !editing && ui ? file => media.remove(file, ui) : undefined }),
-      !!matches.length && h("div", { class: "miao-mention", id: id + "-mentions", role: "listbox", "aria-label": tr("提及 Agent", "Mention an agent") },
-        matches.map((agent, index) => h("button", { key: agent, type: "button", role: "option",
+        remove: editing ? (present && queueMedia ? file => queueMedia.remove(file) : undefined) : ui ? file => media.remove(file, ui) : undefined }),
+      !!matches.length && h("div", { class: "miao-mention" + (ui?.notes ? " miao-context-mention" : ""), id: id + "-mentions", role: "listbox",
+        "aria-label": ui?.notes ? tr("提及 Agent 或笔记", "Mention an agent or note") : tr("提及 Agent", "Mention an agent") },
+        matches.map((item, index) => "agent" in item ? h("button", { key: item.agent, type: "button", role: "option",
           id: id + "-mention-" + index, "aria-selected": index === highlighted,
-          onMouseDown: (event: MouseEvent) => event.preventDefault(), onClick: () => insert(agent) },
-          h(AgentIcon, { agent, size: 16 }), h("span", null, "@" + AGENT_LABELS[agent])))),
+          onMouseDown: (event: MouseEvent) => event.preventDefault(), onClick: () => insert(item) },
+          h(AgentIcon, { agent: item.agent, size: 16 }), h("span", null, "@" + AGENT_LABELS[item.agent]))
+          : h(NoteMentionOption, { key: "note:" + item.note.path, note: item.note, id: id + "-mention-" + index,
+            selected: index === highlighted, onSelect: () => insert(item) }))),
+      !!folds.length && h("div", { class: "miao-inline-pastes" }, folds.map(fold => h("span", {
+        key: fold.id, class: "miao-quote-chip miao-paste-chip", role: "button", tabIndex: 0,
+        title: tr("展开粘贴内容", "Expand pasted text"), "aria-label": tr("展开粘贴内容：", "Expand pasted text: ") + pasteCount(fold.text),
+        onMouseDown: (event: MouseEvent) => event.preventDefault(),
+        onClick: () => changeFold(fold.id, true),
+        onKeyDown: (event: KeyboardEvent) => {
+          if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+          event.preventDefault(); event.stopPropagation(); changeFold(fold.id, true);
+        } },
+        h("span", { class: "miao-paste-count" }, pasteCount(fold.text)),
+        h("span", { class: "miao-quote-chip-label" }, pastePreview(fold.text)),
+        h("button", { type: "button", class: "miao-quote-chip-remove", "aria-label": tr("删除粘贴内容", "Remove pasted text"),
+          onClick: (event: MouseEvent) => { event.stopPropagation(); changeFold(fold.id, false); } }, "×")))),
+      h("div", { class: "miao-inline-field" + (codeOnly ? " is-code" : "") },
+      h(InlineCode, { text: draft }),
       h("textarea", {
         ref: area, class: "miao-inline-input miao-composer-input", rows: 1, value: draft,
-        placeholder, "aria-label": editing ? tr("编辑待发送消息，回车更新，Esc 取消", "Edit queued message. Press Enter to update or Esc to cancel.") : tr("行内 AI 输入", "Inline AI prompt"),
+        placeholder: folds.length ? "" : placeholder, "aria-label": editing ? tr("编辑待发送消息，回车更新，Esc 取消", "Edit queued message. Press Enter to update or Esc to cancel.") : tr("行内 AI 输入", "Inline AI prompt"),
         onKeyDown: keydown,
         "aria-controls": matches.length ? id + "-mentions" : undefined,
         "aria-activedescendant": matches.length ? id + "-mention-" + highlighted : undefined,
-        onPaste: (event: ClipboardEvent) => add(event.clipboardData?.files, event),
-        onBlur: () => setMenu(undefined),
-        onClick: () => setMenu(undefined),
-        onCompositionStart: () => { composing.current = true; setMenu(undefined); },
-        onCompositionEnd: () => { composing.current = false; changed(); },
+        onPaste: paste,
+        onBlur: (event: FocusEvent) => {
+          setMenu(undefined);
+          const next = event.relatedTarget as Node | null;
+          if (next && !(event.currentTarget as HTMLElement).closest(".miao-inline-block")?.contains(next)) voiceHelp.hide();
+        },
+        onClick: () => { recall.cursor.anchor = -1; setMenu(undefined); },
+        onScroll: (event: Event) => {
+          const input = event.currentTarget as HTMLTextAreaElement;
+          const mirror = input.previousElementSibling as HTMLElement | null;
+          if (mirror) mirror.scrollTop = input.scrollTop;
+        },
+        onCompositionStart: () => { composing.current = true; voiceHelp.hide(); setMenu(undefined); area.current?.parentElement?.setAttribute("data-composing", ""); },
+        onCompositionEnd: () => { composing.current = false; area.current?.parentElement?.removeAttribute("data-composing"); changed(); },
         onInput: changed
-      }),
+      })),
       editing ? h("div", { class: "miao-composer-tools miao-inline-actions" },
         h("div", { class: "miao-composer-leading" },
+          present && queueMedia && h(QueueAttachButton, { media: queueMedia }),
           h("small", null, present ? tr("编辑待发送消息", "Editing queued message") : tr("消息已离开队列", "Message is no longer queued"))),
         h("button", { type: "button", class: "miao-text-button miao-inline-edit-cancel", onClick: () => setEditing() }, tr("取消", "Cancel")),
         h("button", { type: "button", class: "miao-text-button miao-inline-edit-save",
@@ -423,11 +593,12 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
           onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })))
       : h("div", { class: "miao-composer-tools miao-inline-actions" },
         h("div", { class: "miao-composer-leading" },
-          ui && h("button", { type: "button", class: "miao-icon-button miao-add-image", "aria-label": tr("添加图片", "Add image"), title: tr("添加图片", "Add image"),
+          ui && h("button", { type: "button", class: "miao-icon-button miao-add-image", "aria-label": tr("添加图片或文档", "Add image or document"), title: tr("添加图片或文档", "Add image or document"),
             onClick: () => picker.current?.click() }, h(Icon, { name: "image" })),
+          ui && h(VoiceButton, { focus: () => area.current?.focus({ preventScroll: true }), help: voiceHelp.show }),
           target && h("span", { class: "miao-recipient" }, h(AgentIcon, { agent: target, size: 14 }),
             agents.includes(target) ? tr("本条发送给 ", "Send this message to ") + AGENT_LABELS[target] : AGENT_LABELS[target] + tr(" 已停用", " is disabled"))),
-        ui && h("input", { type: "file", ref: picker, multiple: true, hidden: true, accept: "image/png,image/jpeg,image/webp,image/gif",
+        ui && h("input", { type: "file", ref: picker, multiple: true, hidden: true, accept: CONTEXT_FILE_ACCEPT,
           onChange: event => { add(event.currentTarget.files); event.currentTarget.value = ""; } }),
         selector && h("div", { class: "miao-inline-runtime-host" }, selector),
         running && filled && h("button", { type: "button", class: "miao-inline-send miao-send",
@@ -446,7 +617,8 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
           onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })),
         !running && h("button", { type: "button", class: "miao-inline-send miao-send",
           title: sendLabel, "aria-label": sendLabel, disabled: !canSend,
-          onClick: () => void submit() }, h(Icon, { name: "send", size: 15 })))));
+          onClick: () => void submit() }, h(Icon, { name: "send", size: 15 }))),
+      !editing && !!voiceHelp.text && h("small", { class: "miao-quote-hint miao-voice-help", role: "status", onClick: voiceHelp.hide }, voiceHelp.text)));
 }
 
 function InlinePanel({ paint, actions }: PanelProps) {
@@ -476,33 +648,16 @@ function InlinePanel({ paint, actions }: PanelProps) {
   const progressLabel = running ? statusLabel({ ...paint, segments }) : "";
   const progress = useRef<HTMLDivElement>(null);
   const elapsed = useRef<HTMLSpanElement>(null);
-  const markdownRoot = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!progress.current) return;
     syncInlineProgress(progress.current, { ...paint, segments }, {
-      toolbarElapsed: elapsed.current, setExpanded: expanded => actions.setExpanded(id, expanded), report: actions.report
+      toolbarElapsed: elapsed.current, setExpanded: expanded => actions.setExpanded(id, expanded), report: actions.report,
+      ui: actions.ui, source: actions.session(id)?.notePath ?? ""
     });
-    const body = progress.current.querySelector(".miao-inline-live-body");
-    if (body && !running && paint.liveText && actions.ui) {
-      // Progress owns the streaming text node. Give Preact a separate root so
-      // each sync can replace that text without invalidating the Markdown tree.
-      const root = markdownRoot.current ??= body.ownerDocument.createElement("div");
-      body.replaceChildren(root);
-      body.classList.add("miao-markdown");
-      render(h(MarkdownBlock, { text: paint.liveText, actions: actions.ui, source: actions.session(id)?.notePath ?? "" }), root);
-    } else if (markdownRoot.current) {
-      render(null, markdownRoot.current);
-      markdownRoot.current = null;
-      body?.classList.remove("miao-markdown");
-    }
   }, [paint]);
   useLayoutEffect(() => {
     const host = progress.current;
-    return () => {
-      if (markdownRoot.current) render(null, markdownRoot.current);
-      markdownRoot.current = null;
-      destroyInlineProgress(host);
-    };
+    return () => destroyInlineProgress(host);
   }, [phase === "compose"]);
   return h(Fragment, null,
     h("div", { class: "miao-inline-bar miao-slash-toolbar" },
@@ -685,7 +840,9 @@ function actionsFor(bridge: InlineBridge): InlineActions {
       items,
       action: key => bridge.inline.queuedAction(id, key),
       promote: key => bridge.inline.promoteQueued(id, key),
-      edit: (key, text) => bridge.inline.editQueued(id, key, text),
+      edit: (key, text, files) => bridge.inline.editQueued(id, key, text, files),
+      move: (key, target) => bridge.inline.moveQueued(id, key, target),
+      editableMedia: !!bridge.ui,
       remove: key => bridge.inline.cancelQueued(id, key)
     }),
     updatePrompt: (id, text) => bridge.inline.updateCompose(id, text),

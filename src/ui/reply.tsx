@@ -12,6 +12,8 @@ import { Icon, type UIActions } from "./shared";
 import { splitSent } from "./quoteDraft";
 import { verifiedEdit } from "../core/vaultUndo";
 import { editLocations } from "../core/editLocations";
+import { LivePreview, StreamMarkdown } from "./streamMarkdown";
+export { PreviewMarkdown } from "./streamMarkdown";
 
 export type OpenFile = (path: string, edit?: FileUndo, index?: number) => void;
 
@@ -52,69 +54,59 @@ export function changeFileLabels(paths: string[]): string[] {
   return labels;
 }
 
-function splitLiveFence(text: string): { head: string; tail?: string } {
-  let start = -1;
-  for (let i = text.indexOf("```"); i !== -1; i = text.indexOf("```", i + 3)) {
-    start = start < 0 ? i : -1;
-  }
-  if (start < 0) return { head: text };
-  return { head: text.slice(0, start), tail: text.slice(start) };
+
+function selectionInside(el: Element | null | undefined): boolean {
+  const selection = el?.ownerDocument.getSelection();
+  return !!el && !!selection && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(el);
 }
 
-// Preview-only Markdown: use text nodes, never interpret raw HTML or URL schemes.
-export function PreviewMarkdown({ text, source, open }: { text: string; source: string; open?: UIActions["openLink"] }) {
-  const inline = (value: string): ComponentChildren[] => value.split(/(\[\[[^\]\n]+\]\]|\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60)/g).map((part, i) => {
-    if (part.startsWith("[[") && part.endsWith("]]")) {
-      const [link = "", alias] = part.slice(2, -2).split("|", 2);
-      return <button key={i} class="miao-inline-link" type="button" onClick={() => open?.(link, source)}>{alias ?? link}</button>;
-    }
-    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) return <strong key={i}>{part.slice(2, -2)}</strong>;
-    if (part.startsWith("\x60") && part.endsWith("\x60") && part.length >= 2) return <code key={i}>{part.slice(1, -1)}</code>;
-    return part;
-  });
-  return <div class="miao-markdown">{text.split(/(^\x60{3}[^\n]*\n[\s\S]*?(?:^\x60{3}[^\n]*$|$(?![\s\S])))/m).map((part, idx) => {
-    if (/^\x60{3}/.test(part)) return <pre key={idx}><code>{part.replace(/^\x60{3}[^\n]*\n/, "").replace(/^\x60{3}[^\n]*$/m, "")}</code></pre>;
-    return part.trim().split(/\n\s*\n/).filter(Boolean).map((block, i) => {
-      const key = idx + "-" + i, lines = block.split("\n");
-      if (lines.every(line => /^[-*] /.test(line))) return <ul key={key}>{lines.map((line, j) => <li key={j}>{inline(line.slice(2))}</li>)}</ul>;
-      if (lines.every(line => /^\d+\. /.test(line))) return <ol key={key}>{lines.map((line, j) => <li key={j}>{inline(line.replace(/^\d+\. /, ""))}</li>)}</ol>;
-      if (/^#{1,6} /.test(block)) return <p key={key}><strong>{inline(block.replace(/^#{1,6} /, ""))}</strong></p>;
-      return <p key={key}>{inline(block)}</p>;
-    });
-  })}</div>;
-}
-const LiveParagraph = memo(PreviewMarkdown);
-const LiveText = memo(function LiveText({ text, source, actions }: { text: string; source: string; actions: UIActions }) {
-  if (text.length > 16384) return <div class="miao-prose">{text}</div>;
-  const { head, tail } = splitLiveFence(text);
-  return <>
-    {head.split(/\n\n+/).map((part, i) => part &&
-      <LiveParagraph key={i} text={part} source={source} open={actions.openLink} />)}
-    {tail && <pre class="miao-prose">{tail.replace(/^```[^\n]*\n?/, "")}</pre>}
-  </>;
-});
-export const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source, live = false, lazy = false }: { text: string; actions: UIActions; source: string; live?: boolean; lazy?: boolean }) {
-  const [preview, setPreview] = useState(live || (lazy && !!actions.markdown));
+export const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source, live = false, lazy = false, hold = false }: { text: string; actions: UIActions; source: string; live?: boolean; lazy?: boolean; hold?: boolean }) {
+  const [preview, setPreview] = useState(live || hold || (lazy && !!actions.markdown));
   const ref = useRef<HTMLDivElement>(null);
   const markdown = actions.markdown;
+  const streamed = useRef(live);
+  if (live) streamed.current = true;
   useEffect(() => {
     const host = ref.current;
     if (!host || !markdown || live) return;
-    const segment = host.ownerDocument.createElement("div");
-    const root = host.closest<HTMLElement>(".miao-chat-log");
+    const doc = host.ownerDocument;
+    const segment = doc.createElement("div");
+    const chat = host.closest<HTMLElement>(".miao-chat-log");
+    const comment = chat ? null : host.closest<HTMLElement>(".miao-comment-messages");
+    const root = chat ?? (comment && comment.scrollHeight > comment.clientHeight ? comment : comment?.closest<HTMLElement>(".miao-comment-list") ?? null);
+    const deferred = chat ? chat.clientHeight > 0 : !!comment && lazy && comment.clientHeight > 0;
     let dispose: (() => void) | undefined;
     let observer: IntersectionObserver | undefined;
     let cancelled = false;
+    let release: (() => void) | undefined;
+    let swapped: HTMLElement | undefined;
+    const swap = () => {
+      release?.();
+      if (cancelled) return;
+      const shown = host.previousElementSibling as HTMLElement | null;
+      if (shown?.classList.contains("miao-stream")) {
+        if (selectionInside(shown)) {
+          const resume = () => { if (!selectionInside(shown)) swap(); };
+          doc.addEventListener("selectionchange", resume);
+          release = () => { doc.removeEventListener("selectionchange", resume); release = undefined; };
+          return;
+        }
+        // Swap in one frame so the reply never collapses or doubles.
+        swapped = shown;
+        shown.hidden = true;
+        host.hidden = false;
+      }
+      segment.hidden = false;
+      setPreview(false);
+    };
     const render = () => {
       if (cancelled || segment.parentNode) return;
       observer?.disconnect();
       host.appendChild(segment);
       segment.hidden = !!observer;
-      dispose = markdown(text, segment, source, () => {
-        if (!cancelled) { segment.hidden = false; setPreview(false); }
-      });
+      dispose = markdown(text, segment, source, swap);
     };
-    if (root && root.clientHeight > 0 && typeof IntersectionObserver !== "undefined") {
+    if (deferred && typeof IntersectionObserver !== "undefined") {
       setPreview(true);
       observer = new IntersectionObserver(entries => {
         if (entries.some(entry => entry.isIntersecting)) render();
@@ -125,12 +117,15 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, actions, source
       if (lazy) setPreview(false);
       render();
     }
-    return () => { cancelled = true; observer?.disconnect(); dispose?.(); segment.remove(); };
+    return () => {
+      cancelled = true; release?.(); observer?.disconnect(); dispose?.(); segment.remove();
+      if (swapped?.isConnected) { swapped.hidden = false; host.hidden = true; }
+    };
   }, [markdown, text, source, live, lazy]);
+  const showStream = live || !markdown || preview;
   return <>
-    {(live || (preview && markdown)) && <LiveText text={text} source={source} actions={actions} />}
-    {!live && (markdown ? <div class="miao-markdown markdown-rendered" ref={ref} hidden={preview} />
-      : <PreviewMarkdown text={text} source={source} open={actions.openLink} />)}
+    {showStream && <StreamMarkdown text={text} source={source} actions={actions} host={streamed.current} frozen={!live} />}
+    {!live && markdown && <div class={"miao-markdown markdown-rendered" + (text.length > 8000 ? " is-long" : "")} ref={ref} hidden={preview} />}
   </>;
 });
 export function Elapsed({ at, compact }: { at?: number; compact?: boolean }) {
@@ -409,7 +404,7 @@ export function WorkProcess({ message, count, hideFrom, live, actions, source, s
       {segments.slice(0, count).map((segment, index) => {
         if (segment.type === "tools") return <TraceGroup key={index} segment={segment} finished={!live} actions={actions} />;
         if (segment.type === "text" && (index >= hideFrom || !hasText(segment))) return null;
-        const content = <LiveParagraph text={segment.text} source={source} open={actions.openLink} />;
+        const content = <LivePreview text={segment.text} source={source} open={actions.openLink} report={actions.report} />;
         if (segment.type === "text") return <div key={index} class="miao-work-note">{content}</div>;
         return <div key={index} class="miao-thought">
           <div class="miao-thought-title"><Icon name="brain" size={13} />{tr("思路", "Thought")}</div>

@@ -4,7 +4,8 @@ import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
 import { VaultTurnEdits, preflightVaultEdit, undoVaultEdit, verifiedEdit, type VaultUndoAccess } from "./vaultUndo";
 import { syncScopeChoice, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
-import { editPending, finishSteering, liveAction, liveBlockReason, liveWaiting, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { editPending, finishSteering, liveAction, liveBlockReason, liveWaiting, movePending, promoteSteer, type QueuedAction, type QueueTurn } from "./queuedTurn";
+import { restorable, savedNote, savedQueued, snapshotQueued, type QueueJournal, type SavedChatQueued } from "./queueStore";
 import { Observable } from "./observable";
 import { type HistorySource } from "./noteHistory";
 import { applyNativeSession, conversationContext, resumableNativeSession } from "./nativeSession";
@@ -83,6 +84,70 @@ export class VaultChat extends Observable {
     if (this.entries[0] && !this.session) await this.select(this.entries[0].id);
     this.publish();
   }
+  private journal?: QueueJournal;
+  /** Restore pending turns from a previous run, paused, and keep later changes durable. */
+  async persistQueue(journal: QueueJournal): Promise<void> {
+    if (this.journal || this.closed) return;
+    const rows = await journal.load();
+    const saved = rows.flatMap(row => {
+      const item = savedQueued(row);
+      if (!item || typeof row.chatId !== "string" || !row.chatId) return [];
+      const note = savedNote(row.note);
+      return [{ ...item, chatId: row.chatId, ...(note ? { note } : {}),
+        ...(typeof row.sourcePath === "string" && row.sourcePath ? { sourcePath: row.sourcePath } : {}) } satisfies SavedChatQueued];
+    });
+    const release = (path: string) => { void this.cleanup(path).catch(this.report); };
+    const restored = new Set<SavedChatQueued>();
+    for (const chatId of new Set(saved.map(item => item.chatId))) {
+      const items = saved.filter(item => item.chatId === chatId);
+      let session: ChatSession | undefined;
+      try {
+        session = this.sessions.get(chatId) ?? await this.store.get(chatId);
+        if (session && (session.id !== chatId || !Array.isArray(session.messages))) throw new Error("Invalid chat: " + chatId);
+      } catch (error) {
+        if (this.closed) return;
+        journal.deferred.push(...rows.filter(row => row.chatId === chatId));
+        this.report(error);
+        continue;
+      }
+      if (this.closed) return;
+      if (!session || this.deleting.has(chatId)) {
+        for (const item of items) for (const file of item.attachments) release(file.path);
+        continue;
+      }
+      const live = this.sessions.get(chatId) ?? session;
+      this.sessions.set(chatId, live);
+      for (const item of restorable(items, live.messages, release)) restored.add(item);
+    }
+    if (this.closed) return;
+    const known = new Set(this.queue.map(item => item.id));
+    const items: QueueItem[] = saved.filter(item => restored.has(item) && !known.has(item.id)).map(item => ({ ...item }));
+    for (const item of items) this.paused.add(item.chatId);
+    this.queue = [...items, ...this.queue];
+    this.journal = journal;
+    this.saveQueue();
+    this.publish();
+  }
+  private saveQueue(): void {
+    const journal = this.journal;
+    if (!journal || this.closed) return;
+    journal.save(this.queue.map(item => ({
+      ...snapshotQueued(item, journal.uncertain), chatId: item.chatId,
+      ...(item.note ? { note: retryNote(item.note) } : {}),
+      ...(item.sourcePath ? { sourcePath: item.sourcePath } : {})
+    })), this.queue.map(item => item.id));
+  }
+  moveQueued(key: string, target: string): void {
+    const chatId = this.session?.id;
+    if (this.closed || !chatId || this.deleting.has(chatId)) return;
+    const own = this.queue.filter(item => item.chatId === chatId);
+    const moved = movePending(own, key, target, this.active);
+    if (!moved) return;
+    let index = 0;
+    this.queue = this.queue.map(item => item.chatId === chatId ? moved[index++]! : item);
+    this.saveQueue();
+    this.publish();
+  }
   async select(id: string): Promise<void> {
     if (this.deleting.has(id)) return;
     const generation = ++this.generation;
@@ -145,6 +210,10 @@ export class VaultChat extends Observable {
     this.deleting.add(id);
     this.generation++;
     this.queue.filter(item => item.chatId === id).forEach(item => this.cancelQueued(item.id));
+    if (this.journal?.deferred.some(row => row.chatId === id)) {
+      for (const path of this.journal.forgetDeferred(row => row.chatId === id)) void this.cleanup(path).catch(this.report);
+      this.saveQueue();
+    }
     let removed: string[];
     try { removed = await this.store.delete(id); }
     finally { this.deleting.delete(id); }
@@ -168,6 +237,7 @@ export class VaultChat extends Observable {
       note: attach && note ? { ...note } : undefined, sourcePath: note?.path, runtime: runtime && { ...runtime } }];
     this.publish();
     this.drain();
+    this.saveQueue();
   }
   // A live text-only steer cannot replace the running turn's editor context.
   matchesActiveNote(next?: NoteContext): boolean {
@@ -200,9 +270,11 @@ export class VaultChat extends Observable {
       return tr("附带笔记或选区变了，需等当前回复结束", "The attached note or selection changed. Wait for this reply to finish");
     return liveBlockReason(active, active.item.runtime, item);
   }
-  editQueued(key: string, text: string): void {
-    const item = this.queue.find(entry => entry.id === key && entry.chatId === this.session?.id);
-    editPending(item, text, this.active);
+  editQueued(key: string, text: string, attachments?: Attachment[]): void {
+    const item = this.closed ? undefined : this.queue.find(entry => entry.id === key && entry.chatId === this.session?.id);
+    const dropped = editPending(item, text, this.active, attachments);
+    for (const file of dropped) void this.cleanup(file.path).catch(this.report);
+    this.saveQueue();
     this.publish();
   }
   async promoteQueued(key: string): Promise<void> {
@@ -211,12 +283,17 @@ export class VaultChat extends Observable {
     const item = this.queue.find(entry => entry.id === key)!;
     const active = this.active;
     if (action === "steer" && active) {
-      return promoteSteer(active, item, () => this.steer(item.text), () => {
+      const journal = this.journal;
+      return promoteSteer(active, item, () => journal
+        ? journal.attempt(item.id, () => this.saveQueue()).then(() => this.steer(item.text))
+        : this.steer(item.text), () => {
         this.queue = this.queue.filter(entry => entry !== item);
         if (!this.queue.some(entry => entry.chatId === item.chatId)) this.paused.delete(item.chatId);
+        this.saveQueue();
       }, () => this.publish());
     }
     this.queue = [item, ...this.queue.filter(entry => entry !== item)];
+    this.saveQueue();
     if (action === "send") return this.resumeQueue(item.chatId);
     item.correction = true;
     item.sendOnce = true;
@@ -231,6 +308,7 @@ export class VaultChat extends Observable {
     this.queue = this.queue.filter(entry => entry.id !== id);
     if (!this.queue.some(entry => entry.chatId === item.chatId)) this.paused.delete(item.chatId);
     void Promise.all(item.attachments.map(file => this.cleanup(file.path))).catch(this.report);
+    this.saveQueue();
     this.publish();
   }
   async undoFiles(messageId: string, chatId?: string): Promise<void> {
@@ -272,6 +350,7 @@ export class VaultChat extends Observable {
     if (active.item.runtime?.agent === "claude") {
       const item = active.item;
       this.queue = [{ ...item, id: uid(), text, attachments: [], correction: true, sendOnce: true }, ...this.queue];
+      this.saveQueue();
       active.abort.abort();
     } else {
       if (!active.steering.send) throw new Error(tr("当前暂无法补充说明，请稍后重试或加入队列。", "Can’t add instructions right now. Try again later or queue the message."));
@@ -300,9 +379,24 @@ export class VaultChat extends Observable {
     active.abort.abort();
     this.publish();
   }
-  dispose(): void { this.closed = true; this.queue.forEach(entry => this.cancelQueued(entry.id)); this.stop(); }
+  dispose(): void {
+    if (this.journal) {
+      this.saveQueue();
+      this.journal.seal();
+      this.closed = true;
+      this.queue = [];
+      this.stop();
+      return;
+    }
+    this.closed = true; this.queue.forEach(entry => this.cancelQueued(entry.id)); this.stop();
+  }
   renameNote(from: string, to: string): void {
     const moved = (path: string) => path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path;
+    for (const row of this.journal?.deferred ?? []) {
+      if (typeof row.sourcePath === "string") row.sourcePath = moved(row.sourcePath);
+      const note = savedNote(row.note);
+      if (note && moved(note.path) !== note.path) row.note = { ...note, path: moved(note.path), title: noteTitle(moved(note.path)) };
+    }
     for (const session of this.sessions.values()) for (const message of session.messages) {
       const target = message.retryNote;
       if (target && moved(target.path) !== target.path) {
@@ -321,6 +415,7 @@ export class VaultChat extends Observable {
       const reply = this.sessions.get(this.active.chatId)?.messages.at(-1);
       if (reply?.role === "assistant") reply.sourcePath = this.active.item.sourcePath;
     }
+    this.saveQueue();
     this.publish();
   }
   fileChanged(change: FileChange): void {
@@ -345,20 +440,22 @@ export class VaultChat extends Observable {
     if (this.active || this.undoing || this.closed) return;
     const item = this.queue.find(entry => entry.sendOnce || !this.paused.has(entry.chatId));
     if (!item) return;
+    const durable = this.journal?.holds(item.id) ? this.journal : undefined;
     this.queue = this.queue.filter(entry => entry !== item);
     if (!this.queue.some(entry => entry.chatId === item.chatId)) this.paused.delete(item.chatId);
+    this.saveQueue();
     const session = this.sessions.get(item.chatId);
     if (!session) { void Promise.all(item.attachments.map(file => this.cleanup(file.path))).catch(this.report); this.drain(); return; }
     const active: ActiveChat = { canSteer: false, steering: {}, item, chatId: item.chatId, at: Date.now(), abort: new AbortController(), changes: new Map<string, FileChange>() };
     this.active = active;
-    void this.run(session, item, active).catch(this.report).finally(() => {
+    void this.run(session, item, active, durable).catch(this.report).finally(() => {
       if (this.queue.some(entry => active.failedKeys?.has(entry.id))) this.paused.add(active.chatId);
       this.active = undefined;
       this.publish();
       this.drain();
     });
   }
-  private async run(session: ChatSession, item: QueueItem, active: ActiveChat): Promise<void> {
+  private async run(session: ChatSession, item: QueueItem, active: ActiveChat, durable?: QueueJournal): Promise<void> {
     if (!session.messages.length) {
       const seed = (item.text || (item.note ? item.note.title + tr(" · 图片", " · Image") : item.attachments[0]?.name) || tr("新对话", "New chat")).replace(/^\s*>\s*/, "");
       session.title = Array.from(seed).slice(0, 32).join("");
@@ -366,6 +463,7 @@ export class VaultChat extends Observable {
     const reply = message("assistant", "");
     reply.agent = item.runtime?.agent ?? "pi";
     const ask = message("user", item.text, item.attachments);
+    if (durable) ask.id = item.id;
     ask.retryNote = retryNote(item.note);
     session.messages.push(ask);
     session.updatedAt = Date.now();
@@ -383,6 +481,14 @@ export class VaultChat extends Observable {
     try {
       try {
         active.abort.signal.throwIfAborted();
+        if (durable) {
+          try { await durable.flush(); }
+          catch (error) {
+            for (const next of this.queue) if (next.chatId === session.id) { this.paused.add(session.id); delete next.sendOnce; }
+            throw error;
+          }
+          active.abort.signal.throwIfAborted();
+        }
         if (this.files || this.bindHistory) {
           [baseline, binding] = await Promise.all([
             Promise.resolve().then(() => this.files?.snapshot()).catch(error => { this.report(error); return undefined; }),

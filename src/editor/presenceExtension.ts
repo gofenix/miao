@@ -228,11 +228,8 @@ export function presenceEditorExtension(bridge: PresenceBridge): Extension {
           if (!path) return;
           const active = bridge.presence.list(path);
           if (!active.length) {
-            if (lastSig) {
-              lastSig = "";
-              update.view.dispatch({ effects: setPresence.of([]) });
-              syncOffscreenTip(update.view, []);
-            }
+            // Presence can end before its refresh runs; dispatching inside update() crashes this plugin.
+            if (lastSig) schedule();
             return;
           }
           if (update.docChanged) {

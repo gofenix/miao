@@ -1,7 +1,7 @@
 import { tr } from "../i18n";
 import { choiceEquals } from "../runtime/chatRuntimeBind";
 import { mentionedAnyAgent, type RuntimeChoice } from "../runtime/runtimeSelection";
-import { waitingForResponse, type Message } from "./types";
+import { waitingForResponse, type Attachment, type Message } from "./types";
 import type { Steering } from "../runtime/types";
 
 export type QueuedAction = "steer" | "restart" | "send" | "busy" | undefined;
@@ -40,13 +40,33 @@ export function liveBlockReason(active: QueueTurn, running: RuntimeChoice | unde
   return tr("当前无法插话，请按回车加入队列", "Can’t interrupt now. Press Enter to queue");
 }
 
-export function editPending(item: Pending | undefined, text: string, active?: QueueTurn): void {
+/** Apply an edit and return the attachments it dropped. */
+export function editPending(item: Pending | undefined, text: string, active?: QueueTurn, attachments?: Attachment[]): Attachment[] {
   if (!item || item.correction || active?.promoting?.key === item.id) throw new Error(tr("消息已发送或正在发送，无法编辑。", "This message was sent or is being sent and can no longer be edited."));
-  if (!text.trim() && !item.attachments?.length) throw new Error(tr("待发送消息不能为空。", "Queued messages cannot be empty."));
+  const files = attachments ?? item.attachments;
+  if (!text.trim() && !files?.length) throw new Error(tr("待发送消息不能为空。", "Queued messages cannot be empty."));
+  let dropped: Attachment[] = [];
+  if (attachments) {
+    const kept = new Set(attachments.map(file => file.path));
+    dropped = ((item.attachments ?? []) as Attachment[]).filter(file => !kept.has(file.path));
+    item.attachments = [...attachments];
+  }
   item.text = text;
   const mentioned = mentionedAnyAgent(text);
   if (mentioned && item.runtime && mentioned !== item.runtime.agent)
     item.runtime = { agent: mentioned, model: "", thinking: "" };
+  return dropped;
+}
+
+/** Move `key` onto `target`'s position. Corrections stay pinned at the head. */
+export function movePending<T extends Pending>(items: T[], key: string, target: string, active?: QueueTurn): T[] | undefined {
+  const from = items.findIndex(item => item.id === key), to = items.findIndex(item => item.id === target);
+  const item = items[from], other = items[to];
+  if (!item || !other || from === to) return;
+  if ([item, other].some(entry => entry.correction || active?.promoting?.key === entry.id)) return;
+  const next = items.filter(entry => entry !== item);
+  next.splice(to, 0, item);
+  return next;
 }
 
 // Keep the original item in place until the adapter confirms delivery. The turn

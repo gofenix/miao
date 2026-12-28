@@ -15,6 +15,7 @@ import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
 import { type OpenFile, CopyMessage, ReplyBody, followBottom, trackScroll, preserveReadingPosition, commentWhen, dayLabel, sameLocalDay } from "./reply";
 import { Draft, refill, Icon, IconButton, useObservable, type UIActions } from "./shared";
+import { rowEstimate } from "./streamMarkdown";
 
 export type ChatProps = {
   chat: VaultChat; shape: Shape; setShape: (shape: Shape) => void; currentNote: () => NoteContext | undefined;
@@ -45,7 +46,8 @@ const MessageRow = memo(function MessageRow({ item, chat, text, draft, actions, 
     item: Message; text: string; source: string; status: Message["status"]; streaming: boolean;
     undoDisabled: boolean; ask?: Message; onResend?: (ask: Message) => void; isLatest: boolean; pinned?: boolean;
   }) {
-  return <article class={"miao-message " + item.role} data-miao-message={item.id} data-miao-pinned={pinned ? "true" : undefined}>
+  return <article class={"miao-message " + item.role} data-miao-message={item.id} data-miao-pinned={pinned ? "true" : undefined}
+    data-miao-live={streaming ? "true" : undefined} style={{ "--miao-row-size": rowEstimate(text) + "px" }}>
     {item.role === "user" && (text || !!item.attachments?.length) && <div class="miao-question-tools">
       {text && <CopyMessage text={text} actions={actions} />}
       <button type="button" class="miao-icon-button" aria-label={tr("填回输入框", "Edit in composer")} onClick={() => recallMessage(chat, draft, item, actions)}><Icon name="pencil" size={14} /></button>
@@ -149,15 +151,18 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
     return -1;
   }, [messages, messages?.length, !!startIndex, chat.active?.chatId]);
   const previousChange = undoIndex >= 0 && undoIndex < startIndex ? messages?.[undoIndex] : undefined;
+  const paging = useRef<number>();
   const loadEarlier = () => {
     const el = log.current;
-    if (!el || !earlier) return;
+    if (!el || !earlier || paging.current === startIndex) return;
+    paging.current = startIndex;
     readingAnchorRef.current = captureAnchor(el);
     nearBottom.current = false;
     setWindowStart(startIndex - earlier);
   };
   useLayoutEffect(() => {
     previous.current = { id: session?.id, total };
+    paging.current = undefined;
     if (reset) clearAnchor();
     if (windowStart !== startIndex) setWindowStart(startIndex);
     if (log.current && readingAnchorRef.current) {
@@ -452,7 +457,7 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       if (hasCurrentUnread) companion?.checkVisible?.();
     }}>
       {quote.popup}
-      <div ref={transcript}>
+      <div ref={transcript} class={(visibleMessages?.length ?? 0) > INITIAL_WINDOW ? "miao-long-transcript" : undefined}>
         {previousChange && <>
           <div class="miao-day-sep" role="separator">{tr("最近的文件修改", "Latest file change")}</div>
           <MessageRow pinned item={chat.undoing === previousChange.id ? { ...previousChange } : previousChange}
@@ -492,14 +497,16 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       {waiting && <button class="miao-text-button miao-chat-wait" type="button" onClick={() => void chat.select(active.chatId).catch(actions.report)}>
         {tr(`等待「${waitingTitle}」结束 · 查看`, `Waiting for “${waitingTitle}” · View`)}
       </button>}
-      <Composer key={session?.id ?? ""} scope={session?.id} recall={() => {
-        const last = session?.messages.slice().reverse().find(m => m.role === "user");
-        if (last) recallMessage(chat, draft, last, actions);
-      }} draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={placeholder}
+      <Composer key={session?.id ?? ""} scope={session?.id} history={() => (session?.messages ?? []).filter(m => m.role === "user").map(ask => {
+        const reply = ask.retryNote === undefined && ask.replyId ? session!.messages.find(m => m.id === ask.replyId) : undefined;
+        const path = reply?.sourceAttached && reply.sourcePath;
+        return path ? { ...ask, retryNote: { path, title: noteTitle(path) } } : ask;
+      })} draft={draft} actions={actions} runtime={runtime} allowQueue placeholder={placeholder}
         queue={session && items.length ? {
           items, hidden: collapsed, action: key => chat.queuedAction(key), reason: key => chat.queuedReason(key),
           promote: key => chat.promoteQueued(key),
-          edit: (key, text) => chat.editQueued(key, text), remove: key => chat.cancelQueued(key),
+          edit: (key, text, files) => chat.editQueued(key, text, files), remove: key => chat.cancelQueued(key),
+          move: (key, target) => chat.moveQueued(key, target), editableMedia: true,
           resume: chat.paused.has(session.id) ? () => chat.resumeQueue(session.id) : undefined
         } : undefined}
         steer={activeReply?.agent && active?.canSteer && active.item.runtime ? { runtime: active.item.runtime, send: text => submit(text, [], true) } : undefined}

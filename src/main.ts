@@ -39,6 +39,7 @@ import { VaultChat } from "./core/vaultChatRunner";
 import { docAgentRunner } from "./core/docAgentRunner";
 import type { NoteHistory, HistorySource } from "./core/noteHistory";
 import { moveFolderHistory, PendingDrafts, vaultHistory } from "./core/noteRecovery";
+import { QueueJournal } from "./core/queueStore";
 import { AcpRouter } from "./runtime/acpAdapter";
 import { bindConversation, prepareHistoryBinding } from "./runtime/historyBinding";
 import type { AgentLocation } from "./core/agentLocation";
@@ -63,7 +64,8 @@ import {
 } from "./settings";
 import type { AgentAvailability } from "./ui/settingsAgents";
 import { COMMENT_VIEW, CHAT_VIEW, CommentSidebarView, VaultChatView, mountFloatingChat, unmount } from "./obsidianViews";
-import { Draft, type UIActions } from "./ui/shared";
+import { Draft, DraftStore, type UIActions } from "./ui/shared";
+import { vaultNoteSource } from "./ui/noteMention";
 import type { ChatProps } from "./ui/chat";
 import type { CommentUI } from "./ui/comments";
 import type { FloatingGeometry } from "./ui/floatingChat";
@@ -178,13 +180,14 @@ export default class MiaoPlugin extends Plugin {
   private readonly presence = new PresenceBoard();
   private readonly applied = new AppliedEditBoard();
   private inline!: InlineAgent;
+  private drafts?: DraftStore;
   private readonly chatDrafts = new Map<string, Draft>();
   private chatDraft = (id = "") => {
     let draft = this.chatDrafts.get(id);
-    if (!draft) this.chatDrafts.set(id, draft = new Draft());
+    if (!draft) this.chatDrafts.set(id, draft = this.drafts?.open("chat:" + id, new Draft()) ?? new Draft());
     return draft;
   };
-  private readonly commentDrafts = new Map<string, { draft: Draft; path?: string }>();
+  private readonly commentDrafts = new Map<string, { draft: Draft; path?: string; stored?: string }>();
   private readonly commentActionByView = new WeakMap<MarkdownView, HTMLElement>();
   private readonly commentActions = new Set<HTMLElement>();
   private readonly geometry: FloatingGeometry = {};
@@ -240,6 +243,7 @@ export default class MiaoPlugin extends Plugin {
       return () => { mounted = false; el.removeEventListener("click", open); component.unload(); };
     },
     openLink: (link, source) => void this.app.workspace.openLinkText(link, source).catch(this.report),
+    notes: () => vaultNoteSource(this.app)(),
     report: this.report
   };
   override async onload(): Promise<void> {
@@ -328,6 +332,17 @@ export default class MiaoPlugin extends Plugin {
     this.authorship = new Authorship(this.history, this.storage, this.report);
     // Obsidian local storage is device- and vault-specific. Never import automatic
     // execution permissions from files synced or copied into a vault.
+    const draftKey = "miao-obsidian:drafts:1";
+    const draftFallback = draftKey + ":" + this.adapter.getBasePath();
+    const vaultLocal = requireApiVersion("1.8.7") && typeof this.app.loadLocalStorage === "function" && typeof this.app.saveLocalStorage === "function";
+    this.drafts = new DraftStore({
+      load: () => vaultLocal ? this.app.loadLocalStorage(draftKey) : JSON.parse(localStorage.getItem(draftFallback) || "null"),
+      save: data => {
+        if (vaultLocal) this.app.saveLocalStorage(draftKey, data);
+        else if (data == null) localStorage.removeItem(draftFallback);
+        else localStorage.setItem(draftFallback, JSON.stringify(data));
+      }
+    }, this.actions, path => this.adapter.exists(this.storage.path(path)));
     const localKey = "miao-obsidian:companion:1";
     const fallbackKey = localKey + ":" + this.adapter.getBasePath();
     let saved;
@@ -382,6 +397,7 @@ export default class MiaoPlugin extends Plugin {
     const noteAccess = {
       gate: noteGate,
       read: (path: string) => this.readNote(path),
+      exists: (path: string) => this.app.vault.getAbstractFileByPath(path) instanceof TFile,
       // Callers hold the gate through both the update and the persistence check.
       update: (path: string, transform: (current: string) => string) => this.updateNote(path, transform),
       readTitle: async (path: string) => this.markdownFile(path).basename,
@@ -445,6 +461,11 @@ export default class MiaoPlugin extends Plugin {
       if (this.disposed) return;
       for (const [id, draft] of Object.entries(pending)) this.inline.restorePersisted(id, draft);
     }).catch(this.report);
+    await Promise.all([
+      this.chat.persistQueue(new QueueJournal(this.storage, "chat", this.report)),
+      this.comments.persistQueue(new QueueJournal(this.storage, "comments", this.report)),
+      this.inline.persistQueue(new QueueJournal(this.storage, "inline", this.report), this.actions.remove)
+    ].map(task => task.catch(this.report)));
     if (this.disposed) return;
     // Naturally clear unread comment alerts when threads are revisited or conflicts are resolved.
     this.register(this.comments.subscribe(() => {
@@ -477,7 +498,8 @@ export default class MiaoPlugin extends Plugin {
     this.chat.onDeleted = id => {
       this.companion.forget("chat", id);
       for (const entry of this.applied.list()) if (entry.id.startsWith("chat:" + id + ":")) this.applied.remove(entry.id);
-      this.chatDrafts.get(id)?.dispose(this.actions);
+      if (this.drafts) this.drafts.drop("chat:" + id);
+      else this.chatDrafts.get(id)?.dispose(this.actions);
       this.chatDrafts.delete(id);
     };
     this.register(this.chat.subscribe(this.syncPresence));
@@ -630,12 +652,25 @@ export default class MiaoPlugin extends Plugin {
       for (const [key, entry] of this.commentDrafts) {
         if (entry.path === file.path || entry.path?.startsWith(file.path + "/")) this.dropCommentDraft(key);
       }
+      for (const key of this.drafts?.keys() ?? []) {
+        const path = key.startsWith("comment:") ? this.drafts!.pathOf(key) : undefined;
+        if (path === file.path || path?.startsWith(file.path + "/")) this.drafts!.drop(key);
+      }
       this.inline?.forgetNote(file.path);
       void this.inlineDrafts?.removeNote(file.path);
       this.applied.clearNote(file.path);
       void this.comments.delete(file.path).catch(this.report);
     }));
-    const chatReady = this.chat.init().then(() => this.seedMissingPreferences()).catch(this.report);
+    const chatReady = this.chat.init().then(() => {
+      if (!this.disposed && this.drafts) {
+        const known = new Set(this.chat.entries.map(entry => "chat:" + entry.id));
+        for (const key of this.drafts.keys()) if (key.startsWith("chat:") && key !== "chat:" && !known.has(key)) {
+          this.drafts.drop(key);
+          this.chatDrafts.delete(key.slice(5));
+        }
+      }
+      return this.seedMissingPreferences();
+    }).catch(this.report);
     workspace.onLayoutReady(() => {
       if (this.disposed) return;
       this.float = workspace.containerEl.createDiv({ cls: "miao-float-host" });
@@ -696,8 +731,14 @@ export default class MiaoPlugin extends Plugin {
     this.codex.dispose();
     this.claude.dispose();
     if (this.float) { unmount(this.float); this.float.remove(); }
-    for (const draft of this.chatDrafts.values()) draft.dispose(this.actions);
-    for (const key of this.commentDrafts.keys()) this.dropCommentDraft(key);
+    if (this.drafts) {
+      this.drafts.close();
+      this.chatDrafts.clear();
+      this.commentDrafts.clear();
+    } else {
+      for (const draft of this.chatDrafts.values()) draft.dispose(this.actions);
+      for (const key of this.commentDrafts.keys()) this.dropCommentDraft(key);
+    }
   }
   private registerCoreCommands(): void {
     this.addCommand({ id: "toggle-vault-chat", name: tr("显示或隐藏对话", "Toggle chat"), callback: () => this.toggleChat() });
@@ -1380,6 +1421,7 @@ export default class MiaoPlugin extends Plugin {
     for (const draft of this.commentDrafts.values()) {
       if (draft.path === from || draft.path?.startsWith(from + "/")) draft.path = to + draft.path.slice(from.length);
     }
+    this.drafts?.movePath(from, to);
     return this.comments.rename(from, to).catch(this.report);
   }
   private markdownFile(path: string): TFile {
@@ -1828,7 +1870,7 @@ export default class MiaoPlugin extends Plugin {
       checkVisible: () => this.scheduleAck()
     },
     chat: this.chat, shape: this.shape, setShape: shape => void this.setShape(shape).catch(this.report),
-    draft: this.chatDraft(), draftFor: this.chatDraft, peekDraft: id => this.chatDrafts.get(id), currentNote: this.noteContext, currentNoteView: this.currentNoteView, actions: this.actions,
+    draft: this.chatDraft(), draftFor: this.chatDraft, peekDraft: id => this.chatDrafts.get(id) ?? (this.drafts?.has("chat:" + id) ? this.chatDraft(id) : undefined), currentNote: this.noteContext, currentNoteView: this.currentNoteView, actions: this.actions,
     openFile: this.openFile,
     runtime: this.chatRuntime,
     onNewChat: () => {
@@ -1839,8 +1881,17 @@ export default class MiaoPlugin extends Plugin {
     }
   });
   private dropCommentDraft(key: string): void {
-    this.commentDrafts.get(key)?.draft.dispose(this.actions);
+    const entry = this.commentDrafts.get(key);
+    if (this.drafts) this.drafts.drop(entry?.stored ?? "comment:" + key);
+    else entry?.draft.dispose(this.actions);
     this.commentDrafts.delete(key);
+  }
+  private commentDraftKey(key: string): string {
+    const fresh = this.comments.draft?.key === key ? this.comments.draft : this.comments.parkedDrafts?.find(item => item.key === key);
+    if (!fresh) return "comment:" + key;
+    // New comment drafts get a random key each run, so store them by their anchor.
+    const { target, offsetHint, quote } = fresh.anchor;
+    return "comment:new:" + JSON.stringify([this.comments.path, target ?? "body", offsetHint, quote]);
   }
   private cachedCommentUI?: CommentUI;
   private commentProps = (): CommentUI => {
@@ -1861,7 +1912,13 @@ export default class MiaoPlugin extends Plugin {
     },
     draftFor: (key, initial) => {
       let entry = this.commentDrafts.get(key);
-      if (!entry) { entry = { draft: new Draft(initial), path: this.comments.path }; this.commentDrafts.set(key, entry); }
+      if (!entry) {
+        const draft = new Draft(initial), path = this.comments.path;
+        const stored = this.drafts && this.commentDraftKey(key);
+        if (stored) this.drafts!.open(stored, draft, path);
+        entry = { draft, path, stored };
+        this.commentDrafts.set(key, entry);
+      }
       return entry.draft;
     },
   });

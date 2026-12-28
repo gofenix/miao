@@ -3,21 +3,25 @@ import { Attachments } from "./attachments";
 import type { ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { uid, type Attachment } from "../core/types";
-import { AGENT_DISPLAY, AGENT_LABELS, mentionText, mentionedAnyAgent, type AgentKind, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { uid, type Attachment, type Message } from "../core/types";
+import { AGENT_LABELS, mentionedAnyAgent, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
+import { CONTEXT_FILE_ACCEPT, isDocumentFile, readDocuments, splitFiles } from "./documentContext";
+import { detectMention, useContextMentions, mentionToken, NoteMentionOption, type ContextMention } from "./noteMention";
+import { useVoiceHelp, VoiceButton } from "./voiceInput";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { AgentIcon } from "./agentIcon";
 import { MenuItem, Popover } from "./popover";
-import { Queued, type ComposerQueue, type QueueRow } from "./queued";
+import { QueueAttachButton, Queued, QueueMedia, useQueueMedia, type ComposerQueue, type QueueRow } from "./queued";
 import { RuntimeSelector } from "./runtimeSelector";
-import { caretOffset, insertPlain, paintEditor, readEditor, selectionRange, setCaret } from "./quoteEditor";
-import { compact, partsLength, replaceRange, revealQuoteSource, serializeDraft, splitSent, type DraftPart, type QuoteChip } from "./quoteDraft";
+import { caretOffset, editorAtEdge, insertPlain, paintEditor, readClip, readEditor, refreshCode, selectionRange, setCaret, writeClip } from "./quoteEditor";
+import { compact, HistoryCursor, offsetText, partsLength, replaceRange, revealQuoteSource, serializeDraft, splitSent, type DraftPart, type QuoteChip } from "./quoteDraft";
 import { Draft, Icon, useObservable, type UIActions } from "./shared";
 
 type History = { parts: DraftPart[]; chips: QuoteChip[]; caret: number };
+export type HistoryEntry = Pick<Message, "text" | "retryNote">;
 
-export function Composer({ draft, queue, scope, recall, actions, runtime, submit, placeholder, steer: requestedSteer, comment, leading, disabled = false, autofocus = false, stop, allowQueue = false, preserveHeightOnSubmit = false }: {
-  draft: Draft; queue?: ComposerQueue; scope?: string; recall?: () => void; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
+export function Composer({ draft, queue, scope, recall, history, actions, runtime, submit, placeholder, steer: requestedSteer, comment, leading, disabled = false, autofocus = false, stop, allowQueue = false, preserveHeightOnSubmit = false }: {
+  draft: Draft; queue?: ComposerQueue; scope?: string; recall?: () => void; history?: () => readonly HistoryEntry[]; actions: UIActions; runtime: RuntimeSelection; submit: (text: string, files: Attachment[]) => void | Promise<void>;
   steer?: { runtime: RuntimeChoice; send: (text: string) => Promise<void> };
   placeholder: string; comment?: { toAgent: boolean; set: (value: boolean) => void; sendHint?: string }; leading?: ComponentChildren;
   disabled?: boolean; autofocus?: boolean; stop?: () => void; allowQueue?: boolean; preserveHeightOnSubmit?: boolean;
@@ -41,18 +45,50 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   const follow = useRef<HTMLButtonElement>(null);
   const mentionMenu = useRef<HTMLDivElement>(null);
   // Never borrow the live draft or mutate the queued attachments while editing.
-  const [editing, setEditing] = useState<{ id: string; text: string }>();
+  const [editing, setEditing] = useState<{ id: string; text: string; media?: QueueMedia }>();
   useLayoutEffect(() => { setEditing(undefined); }, [scope, draft, !!queue?.hidden]);
+  const staged = editing?.media;
+  useLayoutEffect(() => () => staged?.discard(), [staged]);
+  const queueMedia = useQueueMedia(staged);
+  const [cursor] = useState(() => new HistoryCursor<HistoryEntry, ReturnType<Draft["snapshot"]>>());
+  const restoredOnSend = useRef(false);
+  function leaveHistory() {
+    cursor.reset();
+    draft.parkBrowsing();
+  }
   useLayoutEffect(() => {
     undo.current = [];
     redo.current = [];
     painted.current = -1;
     draft.beforeQuote = remember;
-    return () => { draft.beforeQuote = undefined; };
-  }, [draft, !!editing]);
+    return () => {
+      draft.beforeQuote = undefined;
+      cursor.reset();
+      draft.restoreBrowsing();
+    };
+  }, [draft, scope, !!editing]);
+  function browse(el: HTMLElement, up: boolean): boolean {
+    if (!history || draft.pending || sending) return false;
+    if (cursor.active && !draft.browsing) cursor.reset();
+    if (!cursor.active && (!up || draft.chips.length || draft.attachments.length)) return false;
+    const range = selectionRange(el);
+    const caret = editorCaret(el, draft);
+    const repeat = cursor.active && caret === cursor.anchor && range.from === range.to;
+    if (!repeat && !editorAtEdge(el, draft.parts, up, caret)) { cursor.anchor = -1; return false; }
+    const step = cursor.step(up, () => history().filter(entry => entry.text.trim()), () => ({ ...draft.snapshot(), caret }));
+    if (!step) return false;
+    if (step === "stay") return true;
+    setMenu(undefined);
+    if ("restore" in step) draft.restoreBrowsing();
+    else draft.browse(draft.browsing ?? cursor.saved!, step.entry);
+    cursor.anchor = cursor.active ? draft.caret : -1;
+    painted.current = -1;
+    return true;
+  }
   const queued = editing && queue?.items.find(item => item.id === editing.id);
-  const files = editing ? queued?.attachments ?? [] : draft.attachments;
-  const editable = queued && queue?.action(queued.id) !== "busy" && (!!editing?.text.trim() || !!files.length);
+  useLayoutEffect(() => { if (!queued) staged?.discard(); }, [staged, !!queued]);
+  const files = editing ? queueMedia?.files ?? queued?.attachments ?? [] : draft.attachments;
+  const editable = queued && queue?.action(queued.id) !== "busy" && !queueMedia?.pending && (!!editing?.text.trim() || !!files.length);
   function currentParts(): { parts: DraftPart[]; chips: QuoteChip[] } {
     if (!editing) return { parts: draft.parts, chips: draft.chips };
     const loaded = loadSent(editing.text);
@@ -61,7 +97,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   function edit(item: QueueRow) {
     if (item.correction || sending || editing || queue?.action(item.id) === "busy") return;
     setMenu(undefined);
-    setEditing({ id: item.id, text: item.text });
+    setEditing({ id: item.id, text: item.text, media: queue?.editableMedia ? new QueueMedia(item.id, item.attachments, actions) : undefined });
     editPaint.current++;
     painted.current = -1;
     area.current?.focus({ preventScroll: true });
@@ -69,7 +105,10 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   function finish(save: boolean) {
     if (save) {
       if (!editable || !queue || !editing) return;
-      try { queue.edit(queued.id, editing.text); }
+      try {
+        if (queueMedia) { queue.edit(queued.id, editing.text, queueMedia.files); queueMedia.commit(); }
+        else queue.edit(queued.id, editing.text);
+      }
       catch (failure) { actions.report(failure); return; }
     }
     setEditing(undefined);
@@ -85,7 +124,11 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   const [id] = useState(uid);
   const menuId = id + "-mention";
   const inputLabelId = id + "-input-label";
-  const target = mentionedAnyAgent(draft.text);
+  const matches = useContextMentions(runtime.agents, menu, actions.notes);
+  // While a note search is open, its unfinished query must not pick an agent.
+  const searching = menu && actions.notes ? offsetText(draft.parts) : "";
+  const target = mentionedAnyAgent(searching && menu
+    ? searching.slice(0, menu.from) + searching.slice(menu.from + 1 + menu.query.length) : draft.text);
   const mentioned = target && runtime.agents.includes(target) ? target : undefined;
   const recipient = target && !comment && <span class="miao-recipient">
     <AgentIcon agent={target} size={14} />{runtime.agents.includes(target) ? tr("本条发送给 ", "To ") + AGENT_LABELS[target] : AGENT_LABELS[target] + tr(" 已停用", " is disabled")}
@@ -95,8 +138,6 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     if (!comment.toAgent) comment.set(true);
     if (runtime.value.agent !== mentioned) runtime.select({ agent: mentioned });
   }, [comment, mentioned, runtime]);
-  const matches = menu ? runtime.agents.filter(agent => agent.startsWith(menu.query) ||
-    AGENT_DISPLAY[agent].toLowerCase().startsWith(menu.query) || (agent === "claude" && menu.query === "cc")) : [];
   const empty = editing ? !editing.text && !files.length : !draft.text && !draft.chips.length;
   useLayoutEffect(() => {
     const el = area.current;
@@ -139,6 +180,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime);
   function remember() {
     if (editing) return;
+    leaveHistory();
     undo.current.push({ parts: draft.parts.map(part => ({ ...part })), chips: draft.chips.map(item => ({ ...item })), caret: draft.caret });
     if (undo.current.length > 80) undo.current.shift();
     redo.current = [];
@@ -152,11 +194,14 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
       setEditing({ ...editing, text: serializeDraft(next.parts, new Map(next.chips.map(item => [item.id, item]))) });
       return;
     }
+    leaveHistory();
     if (record) remember();
     draft.applyEditor(next.parts, next.chips, caret);
+    refreshCode(el, draft.parts, draft.chips);
     detect(el);
   }
   function restore(entry: History) {
+    leaveHistory();
     draft.restore({ ...entry, attachments: draft.attachments });
     painted.current = -1;
   }
@@ -168,11 +213,15 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     if (!canSend || composing.current) return;
     const el = area.current;
     keepFocus.current = !!el && (el.ownerDocument.activeElement === el || keepFocus.current);
+    cursor.reset();
+    const original = draft.takeBrowsing();
     const saved = draft.snapshot(), outgoing = draft.messageText();
     const immediate = now && canSteer ? steer : undefined;
     undo.current = []; redo.current = [];
     holdHeight.current = preserveHeightOnSubmit;
     draft.clear();
+    restoredOnSend.current = !!original;
+    if (original) draft.recover(original);
     setMenu(undefined);
     painted.current = -1;
     setSending(true);
@@ -200,15 +249,13 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
   function detect(el: HTMLElement) {
     const start = caretOffset(el);
     // Only user-authored text participates in mention detection.
-    const before = mentionText(userBefore(el, start));
-    const match = /(?:^|[^a-zA-Z0-9._%+-@])(@([a-z]*))$/i.exec(before);
-    setMenu(match?.[1] ? { from: start - match[1].length, query: (match[2] ?? "").toLowerCase() } : undefined);
+    setMenu(detectMention(userBefore(el, start), start, !!actions.notes));
     setHighlighted(0);
   }
-  function insert(agent: AgentKind) {
+  function insert(item: ContextMention) {
     const el = area.current;
     if (!el || !menu) return;
-    const token = "@" + AGENT_LABELS[agent] + " ";
+    const token = mentionToken(item);
     const range = selectionRange(el);
     remember();
     const next = replaceRange(draft.parts, menu.from, range.to, [{ type: "text", value: token }]);
@@ -220,8 +267,25 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     el.ownerDocument.defaultView?.requestAnimationFrame(() => setCaret(el, next.caret));
   }
   function add(next: File[]) {
-    if (!editing && next.length) void draft.attach(next, actions);
+    const { images, documents } = splitFiles(next);
+    if (editing) {
+      if (queued && images.length) void queueMedia?.attach(images);
+      if (documents.length) actions.report(new Error(tr("编辑待发送消息时只能添加图片。", "Only images can be added while editing a queued message.")));
+      return;
+    }
+    if (!next.length) return;
+    leaveHistory();
+    if (images.length) void draft.attach(images, actions);
+    if (documents.length) void draft.loadPastes(() => readDocuments(documents, draft.chips.filter(chip => chip.pasted).map(chip => chip.text), actions.report));
   }
+  const { agent, model, thinking } = runtime.value;
+  const voiceHelp = useVoiceHelp([scope, draft, draft.parts, draft.attachments, draft.pending, sending, disabled, editing?.id,
+    agent, model, thinking, comment?.toAgent]);
+  const voice = <VoiceButton key={scope} disabled={disabled || sending} help={voiceHelp.show} focus={() => {
+    const el = area.current;
+    if (!el) return;
+    try { el.focus({ preventScroll: true }); setCaret(el, draft.caret); } catch { /* happy-dom selection */ }
+  }} />;
   const personal = !!comment && !comment.toAgent && !target;
   const followLabel = steer?.runtime.agent === "claude" ? tr("先停下，改说这条", "Stop and send this instead") : tr("现在插话补充", "Send follow-up now");
   const steerReason = !canSend ? ""
@@ -240,6 +304,16 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     el.style.bottom = win.innerHeight - rect.top + 6 + "px";
     el.style.removeProperty("top");
   }, [matches.length, highlighted, menu?.query]);
+  // Lowercase names bind the native events even where the DOM lacks ondrop.
+  const dropHandlers = {
+    ondragover: (event: DragEvent) => {
+      if (!disabled && event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    },
+    ondrop: (event: DragEvent) => {
+      const dropped = Array.from(event.dataTransfer?.files ?? []);
+      if (dropped.length) { event.preventDefault(); event.stopPropagation(); if (!disabled) add(dropped); }
+    }
+  };
   return <>
     {!!draft.failed.length && <div class="miao-failed-draft">
       <button type="button" class="miao-text-button"
@@ -249,40 +323,61 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
         {tr("取回未发送的消息 · ", "Restore unsent messages · ")}{draft.failed.length}
       </button>
       <button type="button" class="miao-text-button" aria-label={tr("丢弃未发送的消息", "Discard unsent messages")}
-        onClick={() => draft.discardFailed()}>{tr("丢弃", "Discard")}</button>
+        onClick={() => draft.discardFailed(actions)}>{tr("丢弃", "Discard")}</button>
     </div>}
     {queue && !queue.hidden && <Queued preview={actions.preview} queue={queue} editing={!!editing} onEdit={edit} onPromote={promote} />}
-    <div class={"miao-composer" + (comment ? " is-comment" : "")} onDragOver={event => {
-    if (!disabled && event.dataTransfer?.types.includes("Files")) event.preventDefault();
-  }} onDrop={event => {
-    const images = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith("image/"));
-    if (images.length) { event.preventDefault(); event.stopPropagation(); if (!disabled) add(images); }
-  }}>
+    <div class={"miao-composer" + (comment ? " is-comment" : "")} {...dropHandlers}>
     {!!files.length && <Attachments size="draft" files={files} preview={actions.preview}
-      remove={editing ? undefined : file => draft.remove(file, actions)} />}
+      remove={editing ? (queued && queueMedia ? file => queueMedia.remove(file) : undefined) : file => draft.remove(file, actions)} />}
     <span id={inputLabelId} hidden>{placeholder}</span>
     <div aria-labelledby={inputLabelId} ref={area} className="miao-composer-input" role="textbox" aria-multiline="true"
       aria-placeholder={editing ? tr("编辑待发送消息", "Edit queued message") : placeholder} data-placeholder={editing ? tr("编辑待发送消息", "Edit queued message") : placeholder}
       data-empty={empty ? "true" : undefined} contentEditable={!disabled} aria-busy={sending || undefined} aria-controls={matches.length ? menuId : undefined}
       aria-expanded={comment ? !!matches.length : undefined}
-      onInput={() => { holdHeight.current = false; if (!composing.current) sync(); }}
-      onCompositionStart={() => { composing.current = true; }}
-      onCompositionEnd={() => { composing.current = false; sync(); }}
+      onInput={() => { holdHeight.current = false; voiceHelp.hide(); if (!composing.current) sync(); }}
+      onCompositionStart={event => {
+        composing.current = true;
+        voiceHelp.hide();
+        event.currentTarget.setAttribute("data-composing", "");
+        event.currentTarget.removeAttribute("data-empty");
+      }}
+      onCompositionEnd={event => {
+        composing.current = false;
+        const el = event.currentTarget;
+        el.removeAttribute("data-composing");
+        if (empty) el.setAttribute("data-empty", "true");
+        sync();
+      }}
       onKeyUp={() => { if (area.current && !editing) draft.caret = editorCaret(area.current, draft); }}
-      onMouseUp={() => { if (area.current && !editing) draft.caret = editorCaret(area.current, draft); }}
-      onBlur={() => { if (area.current && !editing) draft.caret = editorCaret(area.current, draft); setMenu(undefined); }}
+      onMouseUp={() => { cursor.anchor = -1; if (area.current && !editing) draft.caret = editorCaret(area.current, draft); }}
+      onBlur={event => {
+        if (area.current && !editing) draft.caret = editorCaret(area.current, draft);
+        setMenu(undefined);
+        const next = event.relatedTarget as Node | null;
+        if (next && !event.currentTarget.closest(".miao-composer")?.contains(next)) voiceHelp.hide();
+      }}
       onClick={event => {
         const removeQuote = (event.target as HTMLElement).closest<HTMLElement>("[data-miao-quote-remove]");
         if (removeQuote) {
           event.preventDefault();
           const id = removeQuote.dataset.miaoQuoteRemove;
           const index = draft.chips.findIndex(item => item.id === id);
-          if (index >= 0) draft.removeQuote(index);
+          if (index >= 0 && !editing) {
+            if (draft.chips[index]!.pasted) remember(); else leaveHistory();
+            draft.removeQuote(index);
+          }
           return;
         }
         const node = (event.target as HTMLElement).closest<HTMLElement>("[data-miao-quote-id]");
         if (!node) return;
         event.preventDefault();
+        if (node.dataset.miaoPasted) {
+          if (editing || disabled) return;
+          remember();
+          draft.focusQuote = true;
+          draft.expandPaste(node.dataset.miaoQuoteId!);
+          return;
+        }
         const source = node.dataset.quoteMessage ? {
           messageId: node.dataset.quoteMessage, threadId: node.dataset.quoteThread, excerpt: node.dataset.quoteExcerpt ?? ""
         } : undefined;
@@ -290,17 +385,16 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
         setQuoteHint(found ? "" : tr("原文还在，只是暂时对不上位置。", "The passage is still there, but its location couldn’t be matched."));
       }}
       onPaste={event => {
-        const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
-        if (images.length) { event.preventDefault(); event.stopPropagation(); add(images); return; }
+        const pasted = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/") || (!editing && isDocumentFile(file)));
+        if (pasted.length) { event.preventDefault(); event.stopPropagation(); add(pasted); return; }
         const text = event.clipboardData?.getData("text/plain");
         if (text == null) return;
         event.preventDefault();
         if (editing) { insertPlain(event.currentTarget, text); sync(false); return; }
         remember();
         const range = selectionRange(event.currentTarget);
-        const loaded = /^> /m.test(text) ? loadSent(text) : { parts: [], chips: [] };
-        const insert = loaded.parts.length ? loaded.parts : [{ type: "text" as const, value: text }];
-        const next = replaceRange(draft.parts, range.from, range.to, insert);
+        const loaded = readClip(event.clipboardData, text);
+        const next = replaceRange(draft.parts, range.from, range.to, loaded.parts);
         draft.chips = [...draft.chips.filter(item => next.parts.some(part => part.type === "quote" && part.id === item.id)), ...loaded.chips];
         draft.applyEditor(next.parts, draft.chips, next.caret);
         draft.epoch++;
@@ -309,18 +403,14 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
       onCopy={event => {
         const el = event.currentTarget, range = selectionRange(el);
         if (range.from === range.to) return;
-        const loaded = editing ? loadSent(editing.text) : { parts: draft.parts, chips: draft.chips };
-        const slice = sliceText(loaded, range.from, range.to);
-        if (!slice) return;
-        event.preventDefault();
-        event.clipboardData?.setData("text/plain", slice);
+        const loaded = editing ? readEditor(el) : { parts: draft.parts, chips: draft.chips };
+        if (writeClip(event.clipboardData, loaded.parts, loaded.chips, range.from, range.to)) event.preventDefault();
       }}
       onCut={event => {
         const el = event.currentTarget, range = selectionRange(el);
         if (range.from === range.to || editing) return;
-        const slice = sliceText({ parts: draft.parts, chips: draft.chips }, range.from, range.to);
         event.preventDefault();
-        event.clipboardData?.setData("text/plain", slice);
+        writeClip(event.clipboardData, draft.parts, draft.chips, range.from, range.to);
         remember();
         const next = replaceRange(draft.parts, range.from, range.to, []);
         draft.applyEditor(next.parts, draft.chips.filter(item => next.parts.some(part => part.type === "quote" && part.id === item.id)), next.caret);
@@ -342,7 +432,12 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
           } else if (event.key === "Enter") { event.preventDefault(); insertPlain(el, "\n"); sync(false); }
           return;
         }
-        if (recall && event.key === "ArrowUp" && !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey &&
+        if (history && !matches.length && (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+            !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey && browse(el, event.key === "ArrowUp")) {
+          event.preventDefault(); event.stopPropagation(); return;
+        }
+        if (cursor.active && /^(ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/.test(event.key)) cursor.anchor = -1;
+        if (!history && recall && event.key === "ArrowUp" && !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey &&
             !draft.text && !files.length && !draft.chips.length && !draft.pending) {
           event.preventDefault(); event.stopPropagation(); recall(); return;
         }
@@ -378,7 +473,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
             return;
           }
         }
-        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!canSend) return;
+        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!canSend || (event.repeat && restoredOnSend.current)) return;
           const immediate = event.metaKey || event.ctrlKey;
           if (stop && immediate && !canSteer) {
             actions.report(new Error(steerReason || tr("当前无法插话，请按回车加入队列", "Can’t interrupt now. Press Enter to queue your message."))); return;
@@ -386,7 +481,7 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
           void send(!!canSteer && immediate); }
       }} />
     {editing ? <div class="miao-composer-tools">
-      <div class="miao-composer-leading"><small>{queued ? tr("编辑 · ", "Editing · ") + AGENT_LABELS[queued.runtime?.agent ?? "pi"] : tr("消息已离开队列", "Message no longer queued")}</small></div>
+      <div class="miao-composer-leading">{queued && queueMedia && <QueueAttachButton media={queueMedia} disabled={disabled} />}<small>{queued ? tr("编辑 · ", "Editing · ") + AGENT_LABELS[queued.runtime?.agent ?? "pi"] : tr("消息已离开队列", "Message no longer queued")}</small></div>
       {!queued && editing && <button type="button" class="miao-text-button" aria-label={tr("转存为草稿", "Save as draft")} onClick={() => {
         if (!draft.text && !draft.chips.length && !draft.attachments.length) {
           draft.load(editing.text);
@@ -400,8 +495,9 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
     </div> : <>
     <div class="miao-composer-tools">
       <div class="miao-composer-leading">
-        {!comment && <button class="miao-icon-button miao-add-image" type="button" aria-label={tr("添加图片", "Add image")}
+        {!comment && <button class="miao-icon-button miao-add-image" type="button" aria-label={tr("添加图片或文档", "Add image or document")} title={tr("添加图片或文档", "Add image or document")}
           onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="image" /></button>}
+        {!comment && voice}
         {leading}
         {recipient}
         {comment && <div class="miao-comment-target">
@@ -414,11 +510,12 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
           <RuntimeSelector runtime={runtime} persist={false} brief />
         </div>}
       </div>
-      <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden ref={picker}
+      <input type="file" accept={CONTEXT_FILE_ACCEPT} multiple hidden ref={picker}
         onChange={event => { add(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ""; }} />
       {!comment && <RuntimeSelector runtime={runtime} personal={personal} />}
-      {comment && <button class="miao-icon-button miao-add-image" type="button" aria-label={tr("添加图片", "Add image")}
+      {comment && <button class="miao-icon-button miao-add-image" type="button" aria-label={tr("添加图片或文档", "Add image or document")} title={tr("添加图片或文档", "Add image or document")}
         onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="image" /></button>}
+      {comment && voice}
       {stop && canSend && <>
         <button class="miao-send" type="button" aria-label={tr("排队发送", "Queue message")}
           onMouseDown={event => event.preventDefault()}
@@ -444,14 +541,15 @@ export function Composer({ draft, queue, scope, recall, actions, runtime, submit
         onMouseDown={event => event.preventDefault()}
         onClick={() => { holdComposerFocus(); void send(); }}><Icon name="send" size={15} /></button>}
     </div>
-    {!!matches.length && area.current && createPortal(<div ref={mentionMenu} class="miao-mention is-portal" id={menuId} role="listbox" aria-labelledby={menuId + "-label"}>
-      <span id={menuId + "-label"} hidden>{tr("提及伙伴", "Mention an agent")}</span>
-      {matches.map((agent, index) => <button key={agent} type="button" role="option" aria-selected={index === highlighted}
-        onMouseDown={event => event.preventDefault()} onClick={() => insert(agent)}>
-        <AgentIcon agent={agent} size={16} /><span>@{AGENT_LABELS[agent]}</span>
-      </button>)}
+    {!!matches.length && area.current && createPortal(<div ref={mentionMenu} class={"miao-mention is-portal" + (actions.notes ? " miao-context-mention" : "")} id={menuId} role="listbox" aria-labelledby={menuId + "-label"}>
+      <span id={menuId + "-label"} hidden>{actions.notes ? tr("提及伙伴或笔记", "Mention an agent or note") : tr("提及伙伴", "Mention an agent")}</span>
+      {matches.map((item, index) => "agent" in item ? <button key={item.agent} type="button" role="option" aria-selected={index === highlighted}
+        onMouseDown={event => event.preventDefault()} onClick={() => insert(item)}>
+        <AgentIcon agent={item.agent} size={16} /><span>@{AGENT_LABELS[item.agent]}</span>
+      </button> : <NoteMentionOption key={"note:" + item.note.path} note={item.note} selected={index === highlighted} onSelect={() => insert(item)} />)}
     </div>, area.current.ownerDocument.body)}
     {quoteHint && <small class="miao-quote-hint">{quoteHint}</small>}
+    {voiceHelp.text && <small class="miao-quote-hint miao-voice-help" role="status" onClick={voiceHelp.hide}>{voiceHelp.text}</small>}
     </>}
   </div>
   </>;
@@ -473,22 +571,6 @@ function loadSent(text: string): { parts: DraftPart[]; chips: QuoteChip[] } {
     }
   }
   return { parts: compact(parts), chips };
-}
-
-function sliceText(loaded: { parts: DraftPart[]; chips: QuoteChip[] }, from: number, to: number): string {
-  const chips = new Map(loaded.chips.map(chip => [chip.id, chip]));
-  let seen = 0;
-  const parts: DraftPart[] = [];
-  for (const part of loaded.parts) {
-    const size = part.type === "text" ? part.value.length : 1;
-    const start = Math.max(from, seen), end = Math.min(to, seen + size);
-    if (start < end) {
-      if (part.type === "text") parts.push({ type: "text", value: part.value.slice(start - seen, end - seen) });
-      else parts.push(part);
-    }
-    seen += size;
-  }
-  return serializeDraft(parts, chips);
 }
 
 function chipBeside(parts: DraftPart[], caret: number, back: boolean): boolean {

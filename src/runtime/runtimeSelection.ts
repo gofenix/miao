@@ -1,5 +1,6 @@
 import { tr } from "../i18n";
 import { Observable } from "../core/observable";
+import { withoutDocuments } from "../ui/quoteDraft";
 
 export const AGENT_LABELS = { pi: "Pi", claude: "Claude", codex: "Codex", agy: "Agy", opencode: "OpenCode" } as const;
 export const AGENT_DISPLAY = { pi: "Pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", opencode: "OpenCode" } as const;
@@ -302,7 +303,7 @@ export class RuntimeSelection extends Observable {
 // select a recipient. Ordinary drafts without @ avoid scanning Markdown.
 export function mentionText(text: string): string {
   if (!text.includes("@")) return "";
-  const withoutBlocks = text.replace(/^ {0,3}>.*$/gm, " ")
+  const withoutBlocks = withoutDocuments(text).replace(/\[\[[^\[\]\n]*\]\]/g, " ").replace(/^ {0,3}>.*$/gm, " ")
     .replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/g, " ");
   return withoutBlocks
     .replace(/(`{1,2})[^`\n]*(?:\1|$)|\\@/gm, " ")

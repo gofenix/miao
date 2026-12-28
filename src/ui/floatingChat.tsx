@@ -112,7 +112,8 @@ export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps
     const size = () => ({ width: host.clientWidth, height: host.clientHeight });
     const initial = fitFloatingGeometry(size(), geometry);
     const initialX = event.clientX, initialY = event.clientY;
-    const handle = event.currentTarget;
+    // Capture on the capsule so the release still produces a click on that button.
+    const handle = (event.target as Element).closest<HTMLElement>(".miao-capsule") ?? el.querySelector<HTMLElement>(".miao-capsule") ?? event.currentTarget;
     const id = event.pointerId;
     let moving = false;
     dragged.current = false;
@@ -142,6 +143,7 @@ export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps
   }
 
   function onEscape(event: JSX.TargetedKeyboardEvent<HTMLDivElement>) {
+    dragged.current = false;
     if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
     const el = frame.current, doc = el?.ownerDocument;
     if (!el || !doc || menuOpen(doc) || !composerEmpty(el)) return;
