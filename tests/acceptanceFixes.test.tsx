@@ -189,7 +189,7 @@ it("opens the minimized capsule on click and keeps it closed after a drag", () =
       const target = captured!;
       target.dispatchEvent(pointer("pointermove", 500 + dx, 500));
       target.dispatchEvent(pointer("lostpointercapture", 500 + dx, 500));
-      target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: 500 + dx, clientY: 500 }));
     });
     try {
       gesture(30);

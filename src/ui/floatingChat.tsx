@@ -9,6 +9,7 @@ import {
 export type { FloatingGeometry } from "./floatingGeometry";
 
 const DRAG_THRESHOLD = 4;
+const CLICK_GUARD_MS = 600;
 
 function composerEmpty(root: HTMLElement) {
   const input = root.querySelector<HTMLElement>(".miao-composer-input");
@@ -23,7 +24,8 @@ function menuOpen(doc: Document) {
 export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps & { geometry: FloatingGeometry; onGeometryChange?: () => void }) {
   const frame = useRef<HTMLDivElement>(null);
   const expanded = props.shape === "expanded";
-  const dragged = useRef(false);
+  const endGesture = useRef<() => void>();
+  const endGuard = useRef<() => void>();
   const lastReserve = useRef<number>();
   const restored = useRef(false);
 
@@ -71,8 +73,41 @@ export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps
     observer.observe(el.parentElement);
     observer.observe(el);
     fit();
-    return () => { observer.disconnect(); if (raf) cancelAnimationFrame(raf); };
+    return () => { observer.disconnect(); if (raf) cancelAnimationFrame(raf); endGesture.current?.(); };
   }, [props.shape, geometry]);
+
+  useLayoutEffect(() => () => { endGesture.current?.(); endGuard.current?.(); }, []);
+
+  // The release already decided this gesture, so the browser's follow-up click must not act again.
+  function guardClick(win: Window, release: PointerEvent) {
+    endGuard.current?.();
+    const { pointerId, clientX, clientY, isTrusted } = release;
+    const fromGesture = (event: MouseEvent & { pointerId?: number }) => {
+      // Keyboard and element.click() report detail 0; scripted clicks are untrusted.
+      if (!event.detail || (isTrusted && !event.isTrusted)) return false;
+      if (typeof event.pointerId === "number" && event.pointerId !== pointerId) return false;
+      if (Math.hypot(event.clientX - clientX, event.clientY - clientY) <= DRAG_THRESHOLD) return true;
+      return !!frame.current?.contains(event.target as Node | null);
+    };
+    const swallow = (event: MouseEvent) => {
+      if (!fromGesture(event)) return;
+      disarm();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const timer = win.setTimeout(() => disarm(), CLICK_GUARD_MS);
+    function disarm() {
+      win.clearTimeout(timer);
+      win.removeEventListener("click", swallow, true);
+      win.removeEventListener("pointerdown", disarm, true);
+      win.removeEventListener("keydown", disarm, true);
+      if (endGuard.current === disarm) endGuard.current = undefined;
+    }
+    win.addEventListener("click", swallow, true);
+    win.addEventListener("pointerdown", disarm, true);
+    win.addEventListener("keydown", disarm, true);
+    endGuard.current = disarm;
+  }
 
   function gesture(event: JSX.TargetedPointerEvent<HTMLElement>, resize = false) {
     const el = frame.current, host = el?.parentElement;
@@ -108,42 +143,70 @@ export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps
 
   function capsuleGesture(event: JSX.TargetedPointerEvent<HTMLElement>) {
     const el = frame.current, host = el?.parentElement;
-    if (!el || !host || event.button !== 0) return;
+    if (!el || !host || event.button !== 0 || event.isPrimary === false) return;
+    const capsule = el.querySelector<HTMLElement>(".miao-capsule");
+    if (!capsule) return;
+    endGesture.current?.();
+    endGuard.current?.();
+    const win = el.ownerDocument.defaultView ?? window;
     const size = () => ({ width: host.clientWidth, height: host.clientHeight });
     const initial = fitFloatingGeometry(size(), geometry);
     const initialX = event.clientX, initialY = event.clientY;
-    // Capture on the capsule so the release still produces a click on that button.
-    const handle = (event.target as Element).closest<HTMLElement>(".miao-capsule") ?? el.querySelector<HTMLElement>(".miao-capsule") ?? event.currentTarget;
     const id = event.pointerId;
     let moving = false;
-    dragged.current = false;
-    handle.setPointerCapture(id);
+    try { capsule.setPointerCapture(id); } catch { /* Window listeners still track the pointer. */ }
     function move(next: PointerEvent) {
       if (next.pointerId !== id) return;
       const dx = next.clientX - initialX, dy = next.clientY - initialY;
       if (!moving && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
       moving = true;
-      dragged.current = true;
       el!.classList.add("is-dragging");
       const { right, bottom } = fitFloatingGeometry(size(), { ...geometry, right: initial.right - dx, bottom: initial.bottom - dy });
       Object.assign(geometry, { right, bottom });
       fit();
     }
     function done() {
+      if (endGesture.current !== done) return;
+      endGesture.current = undefined;
       el?.classList.remove("is-dragging");
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("lostpointercapture", done);
+      win.removeEventListener("pointermove", move, true);
+      win.removeEventListener("pointerup", release, true);
+      win.removeEventListener("pointercancel", cancel, true);
+      capsule!.removeEventListener("lostpointercapture", lost);
+      try { if (capsule!.hasPointerCapture?.(id)) capsule!.releasePointerCapture(id); } catch { /* Already released. */ }
       if (moving) {
         persist();
         onGeometryChange?.();
       }
     }
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("lostpointercapture", done);
+    function release(next: PointerEvent) {
+      if (next.pointerId !== id) return;
+      move(next);
+      done();
+      if (!moving) {
+        // Activate on release: the synthesized click may be retargeted or swallowed by the host.
+        const target = frame.current?.querySelector<HTMLElement>(".miao-capsule");
+        target?.click();
+      }
+      guardClick(win, next);
+    }
+    function cancel(next: PointerEvent) {
+      if (next.pointerId !== id) return;
+      done();
+      if (moving) guardClick(win, next);
+    }
+    function lost(next: PointerEvent) {
+      if (next.pointerId !== id || next.buttons & 1) return;
+      cancel(next);
+    }
+    endGesture.current = done;
+    win.addEventListener("pointermove", move, true);
+    win.addEventListener("pointerup", release, true);
+    win.addEventListener("pointercancel", cancel, true);
+    capsule.addEventListener("lostpointercapture", lost);
   }
 
   function onEscape(event: JSX.TargetedKeyboardEvent<HTMLDivElement>) {
-    dragged.current = false;
     if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
     const el = frame.current, doc = el?.ownerDocument;
     if (!el || !doc || menuOpen(doc) || !composerEmpty(el)) return;
@@ -155,13 +218,7 @@ export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps
   if (props.shape === "docked") return null;
   return <div ref={frame} class={"miao-float miao-float-" + props.shape} tabIndex={-1}
     onKeyDown={onEscape}
-    onPointerDown={props.shape === "minimized" ? capsuleGesture : undefined}
-    onClickCapture={event => {
-      if (!dragged.current) return;
-      dragged.current = false;
-      event.preventDefault();
-      event.stopPropagation();
-    }}>
+    onPointerDown={props.shape === "minimized" ? capsuleGesture : undefined}>
     <ChatView {...props} drag={event => gesture(event)} />
     {expanded && <div class="miao-resize" aria-label={tr("拖动调整窗口大小", "Drag to resize")} onPointerDown={event => gesture(event, true)} />}
   </div>;
