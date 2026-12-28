@@ -75,6 +75,8 @@ export class RuntimeSelection extends Observable {
   /** When false (forks), agent switches do not write shared settings defaults. */
   private readonly persistDefaults: boolean;
   private readonly persistUser?: (choice: RuntimeChoice) => void;
+  private readonly onCatalogLoaded?: (agent: AgentKind, catalog: RuntimeCatalogSnapshot) => void;
+  private readonly onCatalogInvalidated?: (agent?: AgentKind) => void;
   constructor(
     private readonly loaders: Partial<Record<AgentKind, CatalogLoader>>,
     choice: RuntimeChoice,
@@ -85,6 +87,9 @@ export class RuntimeSelection extends Observable {
       persistDefaults?: boolean;
       persistUser?: (choice: RuntimeChoice) => void;
       parent?: RuntimeSelection;
+      initialCatalogs?: Partial<Record<AgentKind, RuntimeCatalogSnapshot>>;
+      onCatalogLoaded?: (agent: AgentKind, catalog: RuntimeCatalogSnapshot) => void;
+      onCatalogInvalidated?: (agent?: AgentKind) => void;
       catalogs?: Map<AgentKind, RuntimeCatalogSnapshot>;
       loading?: Set<AgentKind>;
       requests?: Map<AgentKind, symbol>;
@@ -96,6 +101,14 @@ export class RuntimeSelection extends Observable {
     this.parent = options?.parent;
     this.loading = options?.loading ?? new Set();
     this.catalogs = options?.catalogs ?? new Map();
+    this.onCatalogLoaded = options?.onCatalogLoaded;
+    this.onCatalogInvalidated = options?.onCatalogInvalidated;
+    if (!options?.catalogs && options?.initialCatalogs) {
+      for (const agent of AGENT_ORDER) {
+        const catalog = options.initialCatalogs[agent];
+        if (catalog?.models.length) this.catalogs.set(agent, { ...catalog, status: "ready" });
+      }
+    }
     this.requests = options?.requests ?? new Map();
     const available = (Object.keys(loaders) as AgentKind[]).filter(agent => !!loaders[agent]);
     this.enabledList = (options?.enabled ?? available).filter(agent => available.includes(agent));
@@ -137,6 +150,15 @@ export class RuntimeSelection extends Observable {
   private root(): RuntimeSelection {
     return this.parent?.root() ?? this;
   }
+  // A warm-up on the root can finish while a fork's picker is open.
+  // Keep these notifications separate from session choice persistence.
+  readonly pickerChanges = {
+    subscribe: (refresh: () => void) => {
+      const local = this.subscribe(refresh);
+      const shared = this.parent?.subscribe(refresh);
+      return () => { local(); shared?.(); };
+    }
+  };
   get value(): RuntimeChoice { return { ...this.choice }; }
   choiceFor(agent: AgentKind): RuntimeChoice {
     if (agent === this.choice.agent) return this.value;
@@ -169,6 +191,7 @@ export class RuntimeSelection extends Observable {
       root.requests.clear();
       root.loading.clear();
     }
+    root.onCatalogInvalidated?.(agent);
     root.publish();
   }
   efforts(model = this.choice.model): string[] {
@@ -233,10 +256,12 @@ export class RuntimeSelection extends Observable {
   async load(refresh = false, agent = this.choice.agent): Promise<void> {
     const loader = this.loaders[agent];
     if (!loader || (!refresh && this.loading.has(agent))) return;
+    const previous = this.catalogs.get(agent);
     const token = Symbol();
     this.requests.set(agent, token);
     this.loading.add(agent);
     this.publish();
+    this.parent?.publish();
     try {
       let catalog: RuntimeCatalogSnapshot;
       try {
@@ -246,9 +271,19 @@ export class RuntimeSelection extends Observable {
         catalog = { ...(agent === "pi" ? EMPTY_PI_CATALOG : EMPTY), status: missingCli(error) ? "missing" : "error" };
       }
       if (this.requests.get(agent) !== token) return;
-      this.catalogs.set(agent, catalog);
-      const model = catalog.models.find(item => item.id === this.choice.model);
-      const supported = this.choice.model ? model?.efforts : catalog.defaultEfforts;
+      if (catalog.models.length) {
+        const ready = { ...catalog, status: "ready" as const };
+        this.catalogs.set(agent, ready);
+        this.root().onCatalogLoaded?.(agent, ready);
+      } else if (catalog.status === "missing") {
+        this.catalogs.set(agent, catalog);
+        this.root().onCatalogInvalidated?.(agent);
+      } else if (!previous?.models.length) {
+        this.catalogs.set(agent, catalog);
+      }
+      const active = this.catalog(agent);
+      const model = active.models.find(item => item.id === this.choice.model);
+      const supported = this.choice.model ? model?.efforts : active.defaultEfforts;
       if (agent === this.choice.agent && supported && this.choice.thinking && !supported.includes(this.choice.thinking)) {
         this.restore({ ...this.choice, thinking: "" });
       }
@@ -257,6 +292,7 @@ export class RuntimeSelection extends Observable {
         this.requests.delete(agent);
         this.loading.delete(agent);
         this.publish();
+        this.parent?.publish();
       }
     }
   }

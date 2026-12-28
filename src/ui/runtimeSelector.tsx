@@ -14,7 +14,7 @@ export function RuntimeSelector({ runtime, compact = false, settings = false, pe
   runtime: RuntimeSelection; compact?: boolean; settings?: boolean;
   personal?: boolean; onPersonal?: (personal: boolean) => void; persist?: boolean; brief?: boolean;
 }) {
-  useObservable(runtime);
+  useObservable(runtime.pickerChanges);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
@@ -121,7 +121,7 @@ export function RuntimeSelector({ runtime, compact = false, settings = false, pe
             </button>;
           })}
         </div>
-        <button type="button" class="miao-runtime-refresh" disabled={loading}
+        <button type="button" class={"miao-runtime-refresh" + (loading ? " is-loading" : "")} disabled={loading}
           aria-label={refreshLabel} onClick={() => void runtime.load(true)}>
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

@@ -731,6 +731,13 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
   position: relative; display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0;
 }
 .miao-menu-host.miao-runtime-panel button.miao-runtime-refresh { margin-top: auto; color: var(--text-muted); }
+@keyframes miao-spin { to { transform: rotate(360deg); } }
+.miao-menu-host.miao-runtime-panel button.miao-runtime-refresh.is-loading svg {
+  animation: miao-spin 900ms linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .miao-menu-host.miao-runtime-panel button.miao-runtime-refresh.is-loading svg { animation: none; }
+}
 .miao-menu-host.miao-runtime-panel button:is(.miao-runtime-agent, .miao-runtime-refresh):hover:not(:disabled) {
   background: var(--picker-icon-hover);
 }

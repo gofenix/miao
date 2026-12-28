@@ -312,3 +312,49 @@ it("highlights the first real match while searching and distinguishes missing CL
   act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
   expect(chat.value.model).toBe("super-relay/ark/kuka-t[1m]");
 });
+
+it("opens and switches agents with cached models without showing a loading message", () => {
+  const loader = vi.fn(async () => bigCatalog);
+  const choice = { agent: "pi" as const, model: "", thinking: "" };
+  const root = new RuntimeSelection({ pi: loader, codex: loader }, choice, vi.fn(), {}, {
+    initialCatalogs: {
+      pi: bigCatalog,
+      codex: { models: [{ id: "cached-codex", name: "Cached Codex", efforts: [] }], defaultEfforts: [] }
+    }
+  });
+  const panel = open(mount(root.fork(choice)));
+  expect(panel.querySelector(".miao-model-list button[aria-label*='kuka-t']")).toBeTruthy();
+  expect(panel.textContent).not.toMatch(/Loading models|正在获取模型/);
+  act(() => { panel.querySelector<HTMLButtonElement>('.miao-runtime-agent[aria-label="Codex"]')!.click(); });
+  expect(panel.querySelector(".miao-model-list button[aria-label*='cached-codex']")).toBeTruthy();
+  expect(panel.textContent).not.toMatch(/Loading models|正在获取模型/);
+  expect(loader).not.toHaveBeenCalled();
+});
+
+it("spins during manual refresh while cached models remain selectable", async () => {
+  let finish!: (value: RuntimeCatalogSnapshot) => void;
+  const loader = vi.fn(() => new Promise<RuntimeCatalogSnapshot>(resolve => { finish = resolve; }));
+  const choice = { agent: "pi" as const, model: "", thinking: "" };
+  const runtime = new RuntimeSelection({ pi: loader }, choice, vi.fn(), {}, {
+    initialCatalogs: { pi: bigCatalog }
+  }).fork(choice);
+  const panel = open(mount(runtime));
+  const refresh = panel.querySelector<HTMLButtonElement>(".miao-runtime-refresh")!;
+  act(() => { refresh.click(); });
+  expect(loader).toHaveBeenCalledWith(true);
+  expect(refresh.classList.contains("is-loading")).toBe(true);
+  act(() => { panel.querySelector<HTMLButtonElement>(".miao-model-list button[aria-label*='kuka-t']")!.click(); });
+  expect(runtime.value.model).toBe("super-relay/ark/kuka-t[1m]");
+  await act(async () => { finish(bigCatalog); });
+  expect(refresh.classList.contains("is-loading")).toBe(false);
+});
+
+it("updates an open fork when the root finishes a background warm-up", async () => {
+  const choice = { agent: "pi" as const, model: "", thinking: "" };
+  const root = new RuntimeSelection({ pi: async () => bigCatalog }, choice, vi.fn());
+  const pending = root.load();
+  const panel = open(mount(root.fork(choice)));
+  await act(async () => { await pending; });
+  expect(panel.querySelector(".miao-model-list button[aria-label*='kuka-t']")).toBeTruthy();
+  expect(panel.querySelector(".miao-runtime-refresh.is-loading")).toBeNull();
+});

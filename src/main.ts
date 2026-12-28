@@ -51,7 +51,8 @@ import { ClaudeAdapter, claudeCatalog } from "./runtime/claudeAdapter";
 import { CodexAdapter } from "./runtime/codexAdapter";
 import { PiAdapter } from "./runtime/piAdapter";
 import { CliRuntimeCatalog } from "./runtime/runtimeCatalog";
-import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, RuntimeSelection, sessionHasRememberedChoice, type AgentKind, type RuntimeChoice } from "./runtime/runtimeSelection";
+import { CATALOG_CACHE_TTL_MS, localCatalogCache, type CachedCatalogEntry } from "./runtime/catalogCache";
+import { AGENT_DISPLAY, AGENT_LABELS, AGENT_ORDER, RuntimeSelection, sessionHasRememberedChoice, type AgentKind, type RuntimeCatalogSnapshot, type RuntimeChoice } from "./runtime/runtimeSelection";
 import { ChatRuntimeBinder, choiceEquals, resolveSessionRuntimeChoice } from "./runtime/chatRuntimeBind";
 import { RuntimeDiscovery, type FoundRuntime } from "./runtime/runtimeDiscovery";
 import type { TurnRequest } from "./runtime/runTurn";
@@ -128,7 +129,7 @@ export default class MiaoPlugin extends Plugin {
       adapter: new PiAdapter(),
       find: () => this.discovery.detect(this.preferences.piPath),
       catalog: async refresh => {
-        const found = await this.discovery.detect(this.preferences.piPath);
+        const found = await this.discovery.detect(this.preferences.piPath, refresh);
         return this.piCatalog.load(found.binary, { env: found.env, refresh });
       }
     },
@@ -152,6 +153,9 @@ export default class MiaoPlugin extends Plugin {
       }
     }
   };
+  private catalogCache = localCatalogCache();
+  private cachedCatalogs: Partial<Record<AgentKind, CachedCatalogEntry>> = {};
+  private catalogWarmTimer?: ReturnType<typeof setTimeout>;
   private runtimeSelection!: RuntimeSelection;
   private chatRuntime!: RuntimeSelection;
   private chatRuntimeBinder!: ChatRuntimeBinder;
@@ -255,10 +259,20 @@ export default class MiaoPlugin extends Plugin {
     this.adapter = adapter;
     const access = localAccess(adapter.getBasePath());
     this.storage = new PluginStorage(adapter, plugins + "/" + this.manifest.id);
-    const [permissions, stored] = await Promise.all([access.read(), this.loadData(), this.storage.init()]);
+    const [permissions, stored, , cached] = await Promise.all([
+      access.read(), this.loadData(), this.storage.init(), this.catalogCache.read()
+    ]);
     this.fullAccess = permissions.fullAccess;
     this.hadSettingsFile = stored != null;
     this.preferences = normalizeSettings(stored);
+    const initialCatalogs: Partial<Record<AgentKind, RuntimeCatalogSnapshot>> = {};
+    for (const agent of AGENT_ORDER) {
+      const entry = cached[agent];
+      if (entry && (entry.pathOverride ?? "") === this.preferences[`${agent}Path`].trim()) {
+        this.cachedCatalogs[agent] = entry;
+        initialCatalogs[agent] = entry.catalog;
+      }
+    }
     this.pathSnapshot = {
       piPath: this.preferences.piPath,
       claudePath: this.preferences.claudePath,
@@ -283,6 +297,18 @@ export default class MiaoPlugin extends Plugin {
       this.settingsChanged();
     }, this.preferences.defaults, {
       enabled: enabledAgents(this.preferences.enabled),
+      initialCatalogs,
+      onCatalogLoaded: (agent, catalog) => {
+        const updatedAt = Date.now();
+        const pathOverride = this.preferences[`${agent}Path`].trim();
+        this.cachedCatalogs[agent] = { catalog, updatedAt, pathOverride };
+        void this.catalogCache.write(agent, catalog, pathOverride, updatedAt).catch(() => {});
+      },
+      onCatalogInvalidated: agent => {
+        if (agent) delete this.cachedCatalogs[agent];
+        else this.cachedCatalogs = {};
+        void this.catalogCache.remove(agent).catch(() => {});
+      },
       persistUser: choice => this.persistUserChoice(choice)
     });
     this.chatRuntime = this.runtimeSelection.fork(this.entryChoice("chat"));
@@ -616,6 +642,7 @@ export default class MiaoPlugin extends Plugin {
       void chatReady.then(() => {
         if (this.disposed) return;
         this.companion.start();
+        this.warmCatalogs();
         void this.pickInstalledDefault();
       });
       this.syncFile(workspace.getActiveFile());
@@ -626,7 +653,21 @@ export default class MiaoPlugin extends Plugin {
     });
 
   }
+  private warmCatalogs(): void {
+    clearTimeout(this.catalogWarmTimer);
+    this.catalogWarmTimer = setTimeout(() => {
+      if (this.disposed) return;
+      for (const agent of enabledAgents(this.preferences.enabled)) {
+        const entry = this.cachedCatalogs[agent];
+        const override = this.preferences[`${agent}Path`].trim();
+        if (!entry || (entry.pathOverride ?? "") !== override || Date.now() - entry.updatedAt >= CATALOG_CACHE_TTL_MS) {
+          void this.runtimeSelection.load(false, agent);
+        }
+      }
+    }, 300);
+  }
   override onunload(): void {
+    clearTimeout(this.catalogWarmTimer);
     this.disposed = true;
     this.syncAckListeners();
     this.companion?.dispose();
@@ -756,7 +797,11 @@ export default class MiaoPlugin extends Plugin {
         this.invalidateAgent(agent);
       }
     }
-    this.runtimeSelection.setEnabledAgents(enabledAgents(this.preferences.enabled));
+    const enabled = enabledAgents(this.preferences.enabled);
+    this.runtimeSelection.setEnabledAgents(enabled);
+    for (const agent of enabled) {
+      if (!this.runtimeSelection.hasCatalog(agent)) void this.runtimeSelection.load(false, agent);
+    }
     if (!this.chat.session || !this.preferences.enabled[this.chatRuntime.value.agent]) {
       this.chatRuntime.restore(this.entryChoice("chat"), false);
     }

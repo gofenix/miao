@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { CliRuntimeCatalog, parseOpenCodeModels, parseAgyModelList, parsePiModelList } from "../src/runtime/runtimeCatalog";
-import { EMPTY_PI_CATALOG, PI_EFFORTS, RuntimeSelection } from "../src/runtime/runtimeSelection";
+import { EMPTY_PI_CATALOG, MissingCliError, PI_EFFORTS, RuntimeSelection } from "../src/runtime/runtimeSelection";
 
 function row(provider: string, model: string, context: string, max: string, thinking: string, images: string) {
   return "  " + provider.padEnd(17) + model.padEnd(25) + context.padEnd(9) + max.padEnd(6) + thinking.padEnd(12) + images;
@@ -212,4 +212,59 @@ it.skipIf(process.platform === "win32")("cancels pending OpenCode warmup retry w
     catalog.dispose();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+describe("cached runtime selection", () => {
+  const choice = { agent: "pi" as const, model: "", thinking: "high" };
+  const catalog = { models: [{ id: "a", name: "A", efforts: ["high"] }], defaultEfforts: ["high"] };
+
+  it("switches immediately to hydrated models and ignores empty initial catalogs", () => {
+    const loader = vi.fn(async () => catalog);
+    const runtime = new RuntimeSelection({ pi: loader, codex: loader }, choice, vi.fn(), {}, {
+      initialCatalogs: { pi: EMPTY_PI_CATALOG, codex: catalog }
+    });
+    expect(runtime.hasCatalog("pi")).toBe(false);
+    expect(runtime.hasCatalog("codex")).toBe(true);
+    runtime.select({ agent: "codex" });
+    expect(runtime.catalog()).toEqual({ ...catalog, status: "ready" });
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it("retains models and thinking through transient failures but evicts a missing CLI", async () => {
+    const loader = vi.fn().mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValueOnce({ models: [], defaultEfforts: [] }).mockRejectedValueOnce(new MissingCliError());
+    const onCatalogInvalidated = vi.fn();
+    const onCatalogLoaded = vi.fn();
+    const runtime = new RuntimeSelection({ pi: loader }, choice, vi.fn(), {}, {
+      initialCatalogs: { pi: catalog }, onCatalogInvalidated, onCatalogLoaded
+    });
+    const previous = runtime.catalog();
+    for (let i = 0; i < 2; i++) {
+      await runtime.load(true);
+      expect(runtime.catalog()).toBe(previous);
+      expect(runtime.value.thinking).toBe("high");
+    }
+    expect(onCatalogInvalidated).not.toHaveBeenCalled();
+    await runtime.load(true);
+    expect(runtime.catalogStatus()).toBe("missing");
+    expect(runtime.catalog().models).toEqual([]);
+    expect(onCatalogInvalidated).toHaveBeenCalledWith("pi");
+    expect(onCatalogLoaded).not.toHaveBeenCalled();
+  });
+
+  it("routes root and fork loads and invalidations to the same callbacks", async () => {
+    const onCatalogLoaded = vi.fn();
+    const onCatalogInvalidated = vi.fn();
+    const root = new RuntimeSelection({ pi: async () => catalog }, choice, vi.fn(), {}, {
+      onCatalogLoaded, onCatalogInvalidated
+    });
+    const fork = root.fork(choice);
+    await root.load();
+    await fork.load(true);
+    expect(onCatalogLoaded).toHaveBeenCalledTimes(2);
+    expect(onCatalogLoaded).toHaveBeenLastCalledWith("pi", { ...catalog, status: "ready" });
+    fork.invalidate("pi");
+    root.invalidate();
+    expect(onCatalogInvalidated.mock.calls).toEqual([["pi"], [undefined]]);
+  });
 });
