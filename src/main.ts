@@ -521,7 +521,10 @@ export default class MiaoPlugin extends Plugin {
     addIcon(MIAO_ICON, ribbonCat);
     this.register(() => removeIcon(MIAO_ICON));
     this.registerView(CHAT_VIEW, leaf => new VaultChatView(leaf, this.chatProps, () => {
-      if (!this.disposed && this.shape === "docked") { this.shape = "minimized"; this.refresh(); }
+      if (this.disposed || this.shape !== "docked") return;
+      this.shape = "minimized";
+      this.refresh();
+      this.persistShape();
     }));
     this.registerView(COMMENT_VIEW, leaf => new CommentSidebarView(leaf, this.commentProps));
     const editorPath = (view: import("@codemirror/view").EditorView) =>
@@ -1865,7 +1868,14 @@ export default class MiaoPlugin extends Plugin {
     companion: {
       board: this.companion,
       jump: item => {
-        void this.jumpToFinding(item).then(found => { if (found) this.companion.seen(item); }).catch(this.report);
+        const startedMinimized = this.shape === "minimized";
+        const expandIfMinimized = () => {
+          if (startedMinimized && !this.disposed && this.shape === "minimized") void this.setShape("expanded").catch(this.report);
+        };
+        void this.jumpToFinding(item).then(found => {
+          if (found) this.companion.seen(item);
+          else expandIfMinimized();
+        }).catch(error => { this.report(error); expandIfMinimized(); });
       },
       checkVisible: () => this.scheduleAck()
     },
@@ -1958,6 +1968,9 @@ export default class MiaoPlugin extends Plugin {
       this.refresh();
       if (shape === "expanded" && this.hasReadableUnread()) this.scheduleAck(true);
     }
+    this.persistShape();
+  }
+  private persistShape(): void {
     this.preferences.lastShape = this.shape;
     if (this.preferences.defaultShape === "remember") this.savePreferences();
   }

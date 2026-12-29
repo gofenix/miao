@@ -158,7 +158,7 @@ export function FloatingChat({ geometry, onGeometryChange, ...props }: ChatProps
     function move(next: PointerEvent) {
       if (next.pointerId !== id) return;
       const dx = next.clientX - initialX, dy = next.clientY - initialY;
-      if (!moving && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      if (!moving && Math.hypot(dx, dy) <= DRAG_THRESHOLD) return;
       moving = true;
       el!.classList.add("is-dragging");
       const { right, bottom } = fitFloatingGeometry(size(), { ...geometry, right: initial.right - dx, bottom: initial.bottom - dy });

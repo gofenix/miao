@@ -94,7 +94,7 @@ function emitter() {
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
-async function mountPlugin({ docked = true } = {}) {
+async function mountPlugin({ docked = true, data = {} }: { docked?: boolean; data?: Record<string, unknown> } = {}) {
   const containerEl = document.body.appendChild(document.createElement("div"));
   Object.defineProperties(containerEl, { clientWidth: { value: 1440 }, clientHeight: { value: 900 } });
   (containerEl as Any).createDiv = ({ cls }: { cls: string }) => {
@@ -113,7 +113,7 @@ async function mountPlugin({ docked = true } = {}) {
   const ready: (() => void)[] = [];
   const local = new Map<string, unknown>();
   const app: Any = {
-    data: { agent: "opencode", enabled: { pi: false, claude: false, codex: false, agy: false, opencode: true }, defaultShape: "expanded", lastShape: "docked" },
+    data: { agent: "opencode", enabled: { pi: false, claude: false, codex: false, agy: false, opencode: true }, defaultShape: "expanded", lastShape: "docked", ...data },
     loadLocalStorage: (key: string) => local.get(key) ?? null,
     saveLocalStorage: (key: string, value: unknown) => { local.set(key, value); },
     vault: {
@@ -248,7 +248,7 @@ it("keeps the capsule closed after a drag and opens it on the next press", async
 });
 
 it("still opens from the keyboard and routes unread findings on release", async () => {
-  const { plugin, shapes, float } = await mountPlugin({ docked: false });
+  const { plugin, float } = await mountPlugin({ docked: false });
   await plugin.setShape("minimized");
   const button = capsule(float);
   pointer(button, "pointerdown");
@@ -259,16 +259,148 @@ it("still opens from the keyboard and routes unread findings on release", async 
   expect(plugin.shape).toBe("expanded");
 
   await plugin.setShape("minimized");
-  shapes.length = 0;
-  const jump = vi.spyOn(plugin, "jumpToFinding").mockResolvedValue(false);
+  const jump = vi.spyOn(plugin, "jumpToFinding").mockResolvedValue(true);
   plugin.companion.add({ kind: "comment", path: "Note.md", target: "t1", message: "m1", title: "评论" });
   plugin.refresh();
   const unread = capsule(float);
   pointer(unread, "pointerdown");
   pointer(unread, "pointerup");
   click(unread);
+  await tick();
   expect(jump).toHaveBeenCalledOnce();
+  expect(plugin.shape).toBe("minimized");
+  expect(plugin.companion.hasUnread).toBe(false);
+});
+
+it("expands the current chat when an unread jump misses a missing note", async () => {
+  const { plugin, shapes, float } = await mountPlugin({ docked: false });
+  await plugin.setShape("minimized");
+  shapes.length = 0;
+  plugin.companion.add({ kind: "comment", path: "Gone.md", target: "t-missing", message: "m1", title: "评论" });
+  plugin.refresh();
+  const unread = capsule(float);
+  pointer(unread, "pointerdown");
+  pointer(unread, "pointerup");
+  click(unread);
+  await tick();
+  await tick();
+  expect(plugin.shape).toBe("expanded");
+  expect(shapes).toEqual(["expanded"]);
+  expect(plugin.companion.hasUnread).toBe(true);
+  expect(plugin.companion.unread[0]).toMatchObject({ path: "Gone.md", target: "t-missing" });
+});
+
+it("expands after a successful chat jump and after an unread jump throws", async () => {
+  const { plugin, shapes, float } = await mountPlugin({ docked: false });
+  await plugin.setShape("minimized");
+  if (!plugin.chat.session) plugin.chat.newChat();
+  const chatId = plugin.chat.session!.id;
+  plugin.companion.add({ kind: "chat", target: chatId, title: "对话" });
+  plugin.refresh();
+  shapes.length = 0;
+  pointer(capsule(float), "pointerdown");
+  pointer(capsule(float), "pointerup");
+  click(capsule(float));
+  await tick();
+  await tick();
+  expect(plugin.shape).toBe("expanded");
+  expect(plugin.companion.hasUnread).toBe(false);
+
+  await plugin.setShape("minimized");
+  shapes.length = 0;
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(plugin, "jumpToFinding").mockRejectedValue(new Error("jump failed"));
+  plugin.companion.add({ kind: "comment", path: "Note.md", target: "t-err", message: "m1", title: "评论" });
+  plugin.refresh();
+  pointer(capsule(float), "pointerdown");
+  pointer(capsule(float), "pointerup");
+  click(capsule(float));
+  await tick();
+  expect(plugin.shape).toBe("expanded");
+  expect(plugin.companion.hasUnread).toBe(true);
+  expect(errors).toHaveBeenCalled();
+});
+
+it("does not override a layout the user already switched while the unread jump was pending", async () => {
+  const { plugin, float } = await mountPlugin({ docked: false });
+  await plugin.setShape("minimized");
+  let finish: (found: boolean) => void = () => {};
+  vi.spyOn(plugin, "jumpToFinding").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  plugin.companion.add({ kind: "comment", path: "Gone.md", target: "t-late", message: "m1", title: "评论" });
+  plugin.refresh();
+  pointer(capsule(float), "pointerdown");
+  pointer(capsule(float), "pointerup");
+  click(capsule(float));
+  await plugin.setShape("collapsed");
+  finish(false);
+  await tick();
+  expect(plugin.shape).toBe("collapsed");
+  expect(plugin.companion.hasUnread).toBe(true);
+});
+
+it("does not re-expand if a header unread jump started expanded and the user minimized", async () => {
+  const { plugin, shapes, float } = await mountPlugin({ docked: false });
+  await plugin.setShape("expanded");
+  let finish: (found: boolean) => void = () => {};
+  vi.spyOn(plugin, "jumpToFinding").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  plugin.companion.add({ kind: "comment", path: "Gone.md", target: "t-header", message: "m1", title: "评论" });
+  plugin.refresh();
+  shapes.length = 0;
+  float.querySelector<HTMLButtonElement>(".miao-companion-button")!.click();
+  await plugin.setShape("minimized");
+  finish(false);
+  await tick();
+  expect(plugin.shape).toBe("minimized");
+  expect(shapes).toEqual(["minimized"]);
+  expect(plugin.companion.hasUnread).toBe(true);
+});
+
+it("still expands after a 4px jitter at the default corner and ignores a clamped edge drag", async () => {
+  const { plugin, shapes, float } = await mountPlugin({ docked: false });
+  await plugin.setShape("minimized");
+  shapes.length = 0;
+  const button = capsule(float);
+  pointer(button, "pointerdown");
+  pointer(button, "pointermove", 1304, 850);
+  pointer(button, "pointerup", 1304, 850);
+  expect(plugin.shape).toBe("expanded");
+  expect(shapes).toEqual(["expanded"]);
+  expect(plugin.geometry.right).toBeUndefined();
+
+  await plugin.setShape("minimized");
+  shapes.length = 0;
+  const edge = capsule(float);
+  pointer(edge, "pointerdown");
+  pointer(edge, "pointermove", 1360, 850);
+  pointer(edge, "pointerup", 1360, 850);
+  click(edge, 1360, 850);
+  expect(plugin.shape).toBe("minimized");
   expect(shapes).toEqual([]);
+  expect(plugin.geometry.right).toBe(20);
+
+  pointer(edge, "pointerdown", 1360, 850);
+  pointer(edge, "pointerup", 1360, 850);
+  expect(plugin.shape).toBe("expanded");
+});
+
+it("remembers minimized after the docked chat is closed and still unloads cleanly", async () => {
+  const { app, plugin, leaves } = await mountPlugin({ data: { defaultShape: "remember", lastShape: "docked" } });
+  expect(plugin.shape).toBe("docked");
+  let detaches = 0;
+  const leaf = leaves[0];
+  const detach = leaf.detach.bind(leaf);
+  leaf.detach = () => { detaches++; detach(); };
+  leaf.detach();
+  await tick();
+  expect(detaches).toBe(1);
+  expect(plugin.shape).toBe("minimized");
+  expect(plugin.preferences.lastShape).toBe("minimized");
+  expect(app.data.lastShape).toBe("minimized");
+  expect(app.data.defaultShape).toBe("remember");
+  plugin.onunload();
+  plugins.splice(plugins.indexOf(plugin), 1);
+  expect(() => leaf.view.onClose()).not.toThrow();
+  expect(plugin.preferences.lastShape).toBe("minimized");
 });
 
 it("only swallows the click produced by the capsule gesture", async () => {
