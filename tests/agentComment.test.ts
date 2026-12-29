@@ -252,3 +252,21 @@ it("resolving a thread aborts an in-flight check without reopening it",async()=>
   board.dispose();
   comments.dispose();
 });
+
+it("keeps the user's prompt and image when another agent comments during the initial save", async () => {
+  const { comments, run } = mockComments();
+  await comments.open("note.md");
+  comments.startDraft(makeAnchor(initial, { from: 5, to: 18 })!);
+  const sending = comments.send("review my image", [{ path: "a.png", name: "a" }], undefined, { agent: "pi", model: "", thinking: "" });
+  const thread = comments.threads[0]!;
+  await comments.leaveAgentComment("note.md", "codex", { text: "background update" }, thread.id, undefined, true);
+  await sending;
+  expect(run.mock.calls[0]?.[0].request).toMatchObject({ prompt: "review my image", images: ["a.png"] });
+  const request = run.mock.calls[0]![0].request;
+  expect(request.history?.map(item => item.text)).toEqual(["background update"]);
+  expect(request.handoff).toContain("background update");
+  expect(request.handoff).not.toContain("review my image");
+  expect(thread.messages[0]!.replyId).toBe(thread.messages.at(-1)!.id);
+  expect(thread.messages[1]!.replyId).toBeUndefined();
+  comments.dispose();
+});

@@ -14,7 +14,7 @@ import { ChatView } from "../src/ui/chat";
 import { Composer, type HistoryEntry } from "../src/ui/composer";
 import { atLineEdge, codeTokens, isLongPaste, refoldText, unfoldText } from "../src/ui/quoteDraft";
 import { setCaret } from "../src/ui/quoteEditor";
-import { Draft, DraftStore, type UIActions } from "../src/ui/shared";
+import { Draft, DraftStore, refill, type UIActions } from "../src/ui/shared";
 
 const host = document.createElement("div");
 afterEach(() => { act(() => render(null, host)); host.remove(); document.body.replaceChildren(); });
@@ -92,6 +92,80 @@ it("persists quotes, attachments and failed sends per key and keeps images on un
   again.open("comment:t1", new Draft()).clear();
   again.close();
   expect(storage.peek()).toBeNull();
+});
+
+it("retargets chat drafts after a note or folder move", () => {
+  const storage = memory(), ui = actions();
+  const note = (path: string) => ({ path, title: path.replace(/\.md$/i, "").split("/").at(-1)! });
+  const store = new DraftStore(storage, ui);
+  const live = store.open("chat:live", new Draft());
+  live.target = note("folder/n.md");
+  live.set("正在写");
+  live.recover({ target: note("folder/n.md"), parts: [{ type: "text", value: "失败" }], chips: [], attachments: [], caret: 2 });
+
+  const browsing = store.open("chat:browse", new Draft());
+  browsing.target = note("folder/n.md");
+  browsing.set("原草稿");
+  browsing.browse(browsing.snapshot(), { text: "历史", retryNote: note("other.md") });
+
+  const closed = store.open("chat:closed", new Draft());
+  closed.target = note("folder/n.md");
+  closed.set("未打开");
+  store.close();
+
+  const again = new DraftStore(storage, ui);
+  const opened = again.open("chat:live", new Draft());
+  const parked = again.open("chat:browse", new Draft());
+  expect(opened.target).toEqual(note("folder/n.md"));
+  expect(opened.failed[0]?.target).toEqual(note("folder/n.md"));
+  parked.browse(parked.snapshot(), { text: "历史", retryNote: note("other.md") });
+  again.movePath("folder", "next");
+  expect(opened.target).toEqual(note("next/n.md"));
+  expect(opened.failed[0]?.target).toEqual(note("next/n.md"));
+  expect(parked.browsing?.target).toEqual(note("next/n.md"));
+  expect(parked.target).toEqual(note("other.md"));
+  parked.restoreBrowsing();
+  expect(parked.target).toEqual(note("next/n.md"));
+  again.flush();
+
+  const restarted = new DraftStore(storage, ui);
+  expect(restarted.open("chat:live", new Draft()).target).toEqual(note("next/n.md"));
+  expect(restarted.open("chat:browse", new Draft()).target).toEqual(note("next/n.md"));
+  const unopened = restarted.open("chat:closed", new Draft());
+  expect(unopened.target).toEqual(note("next/n.md"));
+  restarted.movePath("next/n.md", "renamed.md");
+  expect(unopened.target).toEqual(note("renamed.md"));
+  restarted.flush();
+  const after = new DraftStore(storage, ui);
+  expect(after.open("chat:live", new Draft()).failed[0]?.target).toEqual(note("renamed.md"));
+  expect(after.open("chat:closed", new Draft()).target).toEqual(note("renamed.md"));
+});
+
+it("persists a live comment draft path after rename without closing", () => {
+  const storage = memory(), ui = actions();
+  const store = new DraftStore(storage, ui);
+  store.open("comment:t1", new Draft(), "n.md").set("评论草稿");
+  store.movePath("n.md", "m.md");
+  expect(store.pathOf("comment:t1")).toBe("m.md");
+  store.flush();
+  expect(new DraftStore(storage, ui).pathOf("comment:t1")).toBe("m.md");
+});
+
+it("keeps a refilled draft target independent of in-place history rename", () => {
+  const storage = memory(), ui = actions();
+  const store = new DraftStore(storage, ui);
+  const draft = store.open("chat:a", new Draft());
+  const retryNote = { path: "old/a.md", title: "a" };
+  refill(draft, { id: "m1", role: "user", text: "重发", at: 1, retryNote }, ui);
+  expect(draft.target).toEqual(retryNote);
+  expect(draft.target).not.toBe(retryNote);
+  retryNote.path = "new/a.md";
+  retryNote.title = "a";
+  expect(draft.target).toEqual({ path: "old/a.md", title: "a" });
+  store.movePath("old/a.md", "new/a.md");
+  expect(draft.target).toEqual({ path: "new/a.md", title: "a" });
+  store.flush();
+  expect(new DraftStore(storage, ui).open("chat:a", new Draft()).target).toEqual({ path: "new/a.md", title: "a" });
 });
 
 it("drops missing images, ignores corrupt storage and cleans discarded sends", async () => {

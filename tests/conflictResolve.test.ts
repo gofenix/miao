@@ -651,3 +651,39 @@ it("does not hide a write with a follow-up, or drop a conflict on reopen or retr
     expect(session.inputDraft).toBe("unsent");
   } finally { inline.dispose(); board.dispose(); }
 });
+
+it("does not resurrect a deleted note on late completion", async () => {
+  const notes = memoryNotes("hello");
+  const board = new PresenceBoard();
+  const saved = vi.fn(async () => {});
+  const inline = new InlineAgent(notes, async () => {
+    inline.forgetNote("folder");
+    return { status: "done", text: "finished", segments: [], proposed: "HELLO" };
+  }, board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }), undefined, undefined, undefined,
+    { save: saved, remove: async () => {} });
+  try {
+    const session = inline.beginCompose("folder/n.md", { from: 0, to: 5 }, "rewrite");
+    await inline.send(session.id, "rewrite");
+    expect(inline.sessions.has(session.id)).toBe(false);
+    expect(saved).not.toHaveBeenCalled();
+    expect(notes.doc).toBe("hello");
+  } finally { inline.dispose(); board.dispose(); }
+});
+
+it("does not undo an inline edit in a new note reusing a deleted path", async () => {
+  const notes = memoryNotes("hello");
+  const board = new PresenceBoard();
+  const inline = new InlineAgent(notes, async () => ({ status: "done", text: "ok", segments: [], proposed: "HELLO" }),
+    board, vi.fn(), () => ({ agent: "pi", model: "", thinking: "" }));
+  try {
+    const session = inline.beginCompose("n.md", { from: 0, to: 5 }, "rewrite");
+    await inline.send(session.id, "rewrite");
+    expect(notes.doc).toBe("HELLO");
+    const undo = inline.undo(session.id);
+    inline.forgetNote("n.md");
+    notes.doc = "HELLO";
+    await expect(undo).rejects.toThrow("未撤销");
+    expect(notes.doc).toBe("HELLO");
+    expect(session.editRecord?.reverted).toBe(false);
+  } finally { inline.dispose(); board.dispose(); }
+});

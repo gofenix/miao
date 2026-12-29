@@ -1,4 +1,5 @@
 import { tr } from "../i18n";
+import { moveChatReferences } from "./chatStore";
 import { retryNote } from "./chatNote";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { readFile } from "node:fs/promises";
@@ -18,6 +19,7 @@ export interface ChatRepository {
   list(): Promise<ChatEntry[]>;
   get(id: string): Promise<ChatSession | undefined>;
   save(session: ChatSession): Promise<void>;
+  renameNote?(moved: (path: string) => string): Promise<void>;
   delete(id: string): Promise<string[]>;
 }
 type QueueItem = QueuedFollowUp & { chatId: string; correction?: boolean; sendOnce?: boolean };
@@ -69,6 +71,7 @@ export class VaultChat extends Observable {
   }
   private closed = false;
   private generation = 0;
+  private renameVersion = 0;
   private readonly deleting = new Set<string>();
   private readonly sessions = new Map<string, ChatSession>();
   constructor(private readonly store: ChatRepository, private readonly execute: TurnExecutor,
@@ -85,9 +88,15 @@ export class VaultChat extends Observable {
     this.publish();
   }
   private journal?: QueueJournal;
+  private restoringMoves?: Array<(path: string) => string>;
   /** Restore pending turns from a previous run, paused, and keep later changes durable. */
   async persistQueue(journal: QueueJournal): Promise<void> {
-    if (this.journal || this.closed) return;
+    if (this.journal || this.restoringMoves || this.closed) return;
+    this.restoringMoves = [];
+    try { await this.restoreQueue(journal, this.restoringMoves); }
+    finally { this.restoringMoves = undefined; }
+  }
+  private async restoreQueue(journal: QueueJournal, moves: Array<(path: string) => string>): Promise<void> {
     const rows = await journal.load();
     const saved = rows.flatMap(row => {
       const item = savedQueued(row);
@@ -102,7 +111,7 @@ export class VaultChat extends Observable {
       const items = saved.filter(item => item.chatId === chatId);
       let session: ChatSession | undefined;
       try {
-        session = this.sessions.get(chatId) ?? await this.store.get(chatId);
+        session = this.sessions.get(chatId) ?? await this.peek(chatId);
         if (session && (session.id !== chatId || !Array.isArray(session.messages))) throw new Error("Invalid chat: " + chatId);
       } catch (error) {
         if (this.closed) return;
@@ -122,6 +131,7 @@ export class VaultChat extends Observable {
     if (this.closed) return;
     const known = new Set(this.queue.map(item => item.id));
     const items: QueueItem[] = saved.filter(item => restored.has(item) && !known.has(item.id)).map(item => ({ ...item }));
+    for (const moved of moves) this.moveQueuedPaths(items, journal.deferred, moved);
     for (const item of items) this.paused.add(item.chatId);
     this.queue = [...items, ...this.queue];
     this.journal = journal;
@@ -151,7 +161,7 @@ export class VaultChat extends Observable {
   async select(id: string): Promise<void> {
     if (this.deleting.has(id)) return;
     const generation = ++this.generation;
-    const session = this.sessions.get(id) ?? await this.store.get(id);
+    const session = this.sessions.get(id) ?? await this.peek(id);
     if (generation !== this.generation || !session || this.closed) return;
     this.session = this.sessions.get(id) ?? session;
     this.sessions.set(id, this.session);
@@ -159,7 +169,13 @@ export class VaultChat extends Observable {
   }
   /** Read a stored session without opening it or changing the current UI selection. */
   async peek(id: string): Promise<ChatSession | undefined> {
-    return this.sessions.get(id) ?? this.store.get(id);
+    // A read queued before a rename may still resolve with the old paths.
+    let version: number, session: ChatSession | undefined;
+    do {
+      version = this.renameVersion;
+      session = this.sessions.get(id) ?? await this.store.get(id);
+    } while (version !== this.renameVersion);
+    return session;
   }
   async followReply(id: string, agent: RuntimeChoice["agent"], path: string, text: string, valid: () => boolean) {
     const loaded = await this.peek(id);
@@ -392,31 +408,27 @@ export class VaultChat extends Observable {
   }
   renameNote(from: string, to: string): void {
     const moved = (path: string) => path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path;
-    for (const row of this.journal?.deferred ?? []) {
+    this.restoringMoves?.push(moved);
+    this.moveQueuedPaths(this.active ? [...this.queue, this.active.item] : this.queue, this.journal?.deferred ?? [], moved);
+    this.renameVersion++;
+    for (const session of this.sessions.values()) moveChatReferences(session, moved);
+    void this.store.renameNote?.(moved).catch(this.report);
+    this.saveQueue();
+    this.publish();
+  }
+  private moveQueuedPaths(items: QueueItem[], deferred: Record<string, unknown>[], moved: (path: string) => string): void {
+    for (const row of deferred) {
       if (typeof row.sourcePath === "string") row.sourcePath = moved(row.sourcePath);
       const note = savedNote(row.note);
       if (note && moved(note.path) !== note.path) row.note = { ...note, path: moved(note.path), title: noteTitle(moved(note.path)) };
     }
-    for (const session of this.sessions.values()) for (const message of session.messages) {
-      const target = message.retryNote;
-      if (target && moved(target.path) !== target.path) {
-        target.path = moved(target.path);
-        target.title = noteTitle(target.path);
-      }
-    }
-    for (const item of this.active ? [...this.queue, this.active.item] : this.queue) {
+    for (const item of items) {
       if (item.sourcePath) item.sourcePath = moved(item.sourcePath);
       if (item.note && moved(item.note.path) !== item.note.path) {
         item.note.path = moved(item.note.path);
         item.note.title = noteTitle(item.note.path);
       }
     }
-    if (this.active) {
-      const reply = this.sessions.get(this.active.chatId)?.messages.at(-1);
-      if (reply?.role === "assistant") reply.sourcePath = this.active.item.sourcePath;
-    }
-    this.saveQueue();
-    this.publish();
   }
   fileChanged(change: FileChange): void {
     const active = this.active;

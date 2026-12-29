@@ -97,6 +97,7 @@ export class PiAdapter implements RuntimeConnection {
       if (request.signal?.aborted) { reject(new DOMException(tr("已停止", "Stopped"), "AbortError")); return; }
       const owned = new OwnedProcess(request.binary, piArguments(request), request.cwd, request.env);
       let settled = false;
+      let closed = false;
       let complete = false;
       let nativeId: string | undefined;
       let announced = false;
@@ -112,7 +113,10 @@ export class PiAdapter implements RuntimeConnection {
         request.signal?.removeEventListener("abort", cancel);
         this.active.delete(cancel);
         if (stop) owned.stop();
-        if (failure) reject(failure); else resolve();
+        // Match RPC turns: the next turn must not resume a session still being written.
+        if (!failure) resolve();
+        else if (closed) reject(failure);
+        else owned.child.once("close", () => reject(failure));
       };
       const cancel = () => finish(new DOMException(tr("已停止", "Stopped"), "AbortError"));
       const watch = responseWatch(request, this.idleMs, () =>
@@ -139,6 +143,7 @@ export class PiAdapter implements RuntimeConnection {
       // Reap process-group descendants that still hold the stdio pipes open.
       if (process.platform !== "win32") owned.child.on("exit", () => owned.stop());
       owned.child.on("close", (code, signal) => {
+        closed = true;
         if (settled) return;
         try { buffer.flush(); } catch (error) { finish(error); }
         if (settled) return;

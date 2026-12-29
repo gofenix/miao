@@ -38,6 +38,10 @@ if (process.env.MIAO_TEST_STDERR) {
     if (prompt === "slow-exit") process.exitCode = 4;
     else show({ type: "turn_end", message: { stopReason: "stop" } });
   }, 150);
+} else if (prompt === "slow-stop") {
+  process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100));
+  show({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: String(process.pid) } });
+  setInterval(() => {}, 10000);
 } else if (prompt === "idle") {
   setInterval(() => {}, 10000);
 } else if (prompt === "exit") {

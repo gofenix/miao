@@ -309,12 +309,15 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
     setFocusWatch(undefined);
     companion.jump(nextUnread);
   };
-  const catAction = nextUnread
+  const panelFirst = shape === "expanded" || shape === "docked";
+  const catAction = panelFirst && nextUnread?.kind !== "watch"
+    ? (companionOpen ? tr("收起陪伴动态", "Hide activity") : tr("陪伴动态", "Activity"))
+    : nextUnread
     ? (nextUnread.kind === "watch"
       ? tr("查看跟进动态 · ", "View follow-up · ") + nextUnread.title
       : (nextUnread.attention ? tr("处理动态 · ", "Review · ") : tr("查看未读 · ", "View unread · ")) + nextUnread.title)
     : collapsed ? tr("展开当前对话", "Expand current chat") : tr("回到输入框", "Back to composer");
-  const queueBadge = collapsed && (items.length > 0 || !!(session && chat.paused.has(session.id)));
+  const queueBadge = (collapsed || shape === "minimized") && (items.length > 0 || !!(session && chat.paused?.has(session.id)));
   if (shape === "minimized") return <button class="miao-capsule" type="button" data-state={state}
     aria-label={nextUnread ? agent + " · " + signal + " · " + nextUnread.title : agent + (signal ? " · " + signal : "") + tr(" · 展开对话", " · Open chat")}
     onClick={() => openUnread(() => setShape("expanded"))}>
@@ -387,6 +390,12 @@ export function ChatView({ chat, companion, shape, setShape, currentNote, curren
       {companion && <button type="button" class="miao-icon-button miao-companion-button" ref={cat} aria-label={catAction}
         aria-expanded={companionOpen} aria-haspopup="dialog"
         onClick={() => {
+          if (panelFirst && nextUnread?.kind !== "watch") {
+            setMenu(false);
+            setFocusWatch(undefined);
+            setCompanionOpen(open => !open);
+            return;
+          }
           openUnread(() => {
             setMenu(false);
             setFocusWatch(undefined);

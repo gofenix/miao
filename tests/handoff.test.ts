@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { buildHandoff, promptWithHandoff } from "../src/core/handoff";
+import { buildHandoff, commentEditPrompt, promptWithHandoff } from "../src/core/handoff";
 import { message, type Message } from "../src/core/types";
 
 const pair = (ask: string, answer: string): Message[] => [
@@ -117,4 +117,44 @@ it("retains actual changed paths without a legacy local link base", () => {
   const handoff = buildHandoff(history, "pi");
   expect(handoff).not.toContain("hidden.md");
   expect(handoff).toContain("changed.md");
+});
+
+it.each(["x".repeat(8100), '"\n\\'.repeat(6000)])("keeps both recent messages even when JSON escaping or one long request fills the budget %#", text => {
+  const handoff = buildHandoff(pair("ask" + text + "end", "answer" + text + "end"), "pi")!;
+  const rows = JSON.parse(handoff).messages;
+  expect(rows.map((row: Message) => row.role)).toEqual(["user", "assistant"]);
+  expect(rows[0].text).toMatch(/^ask[\s\S]*end$/);
+  expect(rows[1].text).toMatch(/^answer[\s\S]*end$/);
+  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(8192);
+});
+
+it("keeps a longer recent request intact when its short answer fits alongside it", () => {
+  const text = "a".repeat(6000);
+  const rows = JSON.parse(buildHandoff(pair(text, "ok"), "pi")!).messages;
+  expect(rows.map((row: Message) => row.text)).toEqual([text, "ok"]);
+});
+
+it("retains recent dialogue when change paths and attachment names exceed the handoff budget", () => {
+  const messages = pair("Please check these files", "Done.");
+  const paths = Array.from({ length: 500 }, (_, i) => `notes/${i}-long-name.md`);
+  messages[0]!.attachments = paths.map(path => ({ path, name: path }));
+  messages[1]!.changes = paths.map(path => ({ kind: "modify", path }));
+  const result = buildHandoff(messages, "pi")!;
+  expect(JSON.parse(result).messages).toEqual([
+    expect.objectContaining({ text: messages[0]!.text, truncated: true }),
+    expect.objectContaining({ text: messages[1]!.text, truncated: true })
+  ]);
+  expect(Buffer.byteLength(result)).toBeLessThanOrEqual(8192);
+});
+
+it("records the original comment prompt across interleaved background replies and steering", () => {
+  const reply = message("assistant", "Done");
+  const ask = { ...message("user", "Original"), replyId: reply.id };
+  const check = { ...message("assistant", "Check"), background: true as const };
+  const steer = { ...message("user", "More"), replyId: reply.id };
+  expect(commentEditPrompt([ask, check, reply], reply)).toBe("Original");
+  expect(commentEditPrompt([ask, check, steer, reply], reply)).toBe("Original");
+  expect(commentEditPrompt([{ ...ask, personal: true }, check, reply], reply)).toBe("");
+  expect(commentEditPrompt([{ ...ask, replyId: "deleted" }, reply], reply)).toBe("");
+  expect(commentEditPrompt([message("user", "Legacy"), reply], reply)).toBe("Legacy");
 });

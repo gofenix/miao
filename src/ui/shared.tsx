@@ -2,6 +2,7 @@ import { tr } from "../i18n";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Observable } from "../core/observable";
+import { noteTitle } from "../core/noteTitle";
 import { uid, type Message, type Attachment } from "../core/types";
 import type { NoteSource } from "./noteMention";
 import { compact, insertAt, partsLength, serializeDraft, splitSent, userText, type DraftPart, type QuoteChip, type QuoteSource } from "./quoteDraft";
@@ -29,7 +30,7 @@ export class Draft extends Observable {
   browsing?: ReturnType<Draft["snapshot"]>;
   browse(saved: ReturnType<Draft["snapshot"]>, entry: Pick<Message, "text" | "retryNote">): void {
     this.browsing = saved;
-    this.target = entry.retryNote;
+    this.target = copyTarget(entry.retryNote);
     this.load(entry.text, true, true);
   }
   /** End browsing and hand back the set-aside draft when it had content. */
@@ -48,13 +49,13 @@ export class Draft extends Observable {
     if (!saved) return;
     this.browsing = undefined;
     if (this.closed) return;
-    this.target = saved.target;
+    this.target = copyTarget(saved.target);
     this.restore(saved);
   }
   recover(saved: ReturnType<Draft["snapshot"]>) {
     if (this.closed) return;
     if (!this.browsing && !this.text && !this.pending && !this.chips.length && !this.attachments.length) {
-      this.target = saved.target;
+      this.target = copyTarget(saved.target);
       this.restore(saved);
     } else {
       this.failed.push(saved);
@@ -143,7 +144,7 @@ export class Draft extends Observable {
     this.publish();
   }
   snapshot(): { target?: Message["retryNote"]; parts: DraftPart[]; chips: QuoteChip[]; attachments: Attachment[]; caret: number } {
-    return { target: this.target, parts: this.parts.map(part => ({ ...part })), chips: this.chips.map(chip => ({ ...chip, source: chip.source && { ...chip.source } })), attachments: this.attachments, caret: this.caret };
+    return { target: copyTarget(this.target), parts: this.parts.map(part => ({ ...part })), chips: this.chips.map(chip => ({ ...chip, source: chip.source && { ...chip.source } })), attachments: this.attachments, caret: this.caret };
   }
   restore(saved: ReturnType<Draft["snapshot"]>): void {
     this.parkBrowsing();
@@ -253,6 +254,21 @@ export class Draft extends Observable {
     this.chips = []; this.parts = []; this.caret = 0; this.focusQuote = false;
     this.text = ""; this.attachments = []; this.bump(); this.publish();
   }
+  remapPath(from: string, to: string): boolean {
+    const target = remapTarget(this.target, from, to);
+    let changed = target !== this.target;
+    if (changed) this.target = target;
+    if (this.browsing) {
+      const browsing = remapSnapshot(this.browsing, from, to);
+      if (browsing !== this.browsing) { this.browsing = browsing; changed = true; }
+    }
+    const failed = this.failed.map(entry => remapSnapshot(entry, from, to));
+    if (failed.some((entry, index) => entry !== this.failed[index])) { this.failed = failed; changed = true; }
+    if (!changed) return false;
+    this.bump();
+    this.publish();
+    return true;
+  }
   dropMissing(paths: ReadonlySet<string>): void {
     if (this.closed || !paths.size) return;
     const keep = (files: Attachment[]) => files.filter(file => !paths.has(file.path));
@@ -279,6 +295,26 @@ const ATTACHMENT = /^attachments\/[0-9a-f-]+\.(png|jpg|webp|gif)$/i;
 
 function filledDraft(entry: DraftSnapshot): boolean {
   return entry.parts.length > 0 || entry.attachments.length > 0;
+}
+
+function copyTarget(target: DraftSnapshot["target"]): DraftSnapshot["target"] {
+  return target ? { ...target } : target;
+}
+
+function remapPath(path: string | undefined, from: string, to: string): string | undefined {
+  return path === from || path?.startsWith(from + "/") ? to + path.slice(from.length) : path;
+}
+
+function remapTarget(target: DraftSnapshot["target"], from: string, to: string): DraftSnapshot["target"] {
+  if (!target) return target;
+  const path = remapPath(target.path, from, to);
+  if (!path || path === target.path) return target;
+  return { ...target, path, title: target.title === noteTitle(target.path) ? noteTitle(path) : target.title };
+}
+
+function remapSnapshot<T extends DraftSnapshot>(entry: T, from: string, to: string): T {
+  const target = remapTarget(entry.target, from, to);
+  return target === entry.target ? entry : { ...entry, target };
 }
 
 function readSnapshot(raw: unknown): DraftSnapshot | undefined {
@@ -329,7 +365,7 @@ export class DraftStore {
   open(key: string, draft: Draft, path?: string): Draft {
     const saved = this.stored.get(key);
     if (saved) {
-      draft.target = saved.target;
+      draft.target = copyTarget(saved.target);
       draft.failed = saved.failed ?? [];
       draft.restore({ target: saved.target, parts: saved.parts, chips: saved.chips, attachments: saved.attachments, caret: saved.caret });
       this.verify(draft);
@@ -384,14 +420,27 @@ export class DraftStore {
     if (this.stored.delete(key)) this.schedule();
   }
   movePath(from: string, to: string): void {
-    const next = (path?: string) => path === from || path?.startsWith(from + "/") ? to + path.slice(from.length) : path;
-    for (const entry of this.live.values()) entry.path = next(entry.path);
-    for (const [key, saved] of this.stored) {
-      const path = next(saved.path);
-      if (path === saved.path) continue;
-      this.stored.set(key, { ...saved, path });
-      this.schedule();
+    let changed = false;
+    for (const [key, entry] of this.live) {
+      const path = remapPath(entry.path, from, to);
+      if (path !== entry.path) {
+        entry.path = path;
+        const saved = this.stored.get(key);
+        if (saved && saved.path !== path) this.stored.set(key, { ...saved, path });
+        changed = true;
+      }
+      if (entry.draft.remapPath(from, to)) changed = true;
     }
+    for (const [key, saved] of this.stored) {
+      if (this.live.has(key)) continue;
+      const path = remapPath(saved.path, from, to);
+      const next = remapSnapshot(saved, from, to);
+      const failed = (saved.failed ?? []).map(entry => remapSnapshot(entry, from, to));
+      if (path === saved.path && next === saved && failed.every((entry, index) => entry === saved.failed?.[index])) continue;
+      this.stored.set(key, { ...next, path, failed });
+      changed = true;
+    }
+    if (changed) this.schedule();
   }
   close(): void {
     for (const key of this.live.keys()) this.capture(key);
@@ -419,7 +468,7 @@ export function refill(draft: Draft, item: Message | undefined, actions: UIActio
   if (draft.text || draft.pending || draft.attachments.length || draft.quotes.length)
     return actions.report(new Error(tr("请先处理输入框中的草稿。", "Send or clear your current draft first.")));
   draft.focusQuote = true;
-  draft.target = item.retryNote;
+  draft.target = copyTarget(item.retryNote);
   draft.load(item.text);
   if (item.attachments?.length) void draft.copyImages(item.attachments, actions);
 }

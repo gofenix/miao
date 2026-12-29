@@ -112,6 +112,7 @@ export type InlineDraftStore = {
 type ActiveRun = QueueTurn & {
   session: InlineSession;
   writing: boolean;
+  forgotten?: boolean;
   directInput?: { text: string; edited: boolean };
 };
 
@@ -321,9 +322,12 @@ export class InlineAgent extends Observable {
   holdsDraft(id: string): boolean {
     const session = this.sessions.get(id);
     if (!session) return false;
-    const composeText = session.phase === "compose" && !!session.prompt.trim();
-    return !!(composeText || session.inputDraft || session.media?.hasInput() || session.draft ||
-      session.editingDraft || this.queues.has(id));
+    return !!session.draft || this.hasUnsent(session);
+  }
+
+  private hasUnsent(session: InlineSession): boolean {
+    return !!((session.phase === "compose" && session.prompt.trim()) || session.inputDraft ||
+      session.media?.hasInput() || session.editingDraft || this.queues.has(session.id));
   }
 
   /** Quiet compose / conflict / follow-up that should stay reopenable at the original spot. */
@@ -732,6 +736,7 @@ export class InlineAgent extends Observable {
     const applied = edit.appliedText;
     if (applied == null || before === applied) return;
     await this.writes.run(session.notePath, () => this.notes.update(session.notePath, current => {
+      if (this.sessions.get(id) !== session) throw new Error(tr("原写作会话已关闭，未撤销。", "The writing session is closed. Nothing was undone."));
       const inverse = threeWayMerge(applied, current, before);
       if (inverse.kind === "conflict") throw new Error(tr("这段正文此后已被修改，未撤销。", "This passage has changed since the edit. Nothing was undone."));
       return inverse.text;
@@ -753,10 +758,10 @@ export class InlineAgent extends Observable {
       this.publish();
       return;
     }
-    // Closing a conflict discards its draft. Unsent follow-ups can still be reopened.
-    if (session.draft) {
+    // The resume chip's discard action is explicit. Closing a visible panel must
+    // never throw away an unsent follow-up, even if the last turn conflicted.
+    if (this.resumeHint(session) || (session.draft && !this.hasUnsent(session))) {
       delete session.draft;
-      void this.clearDraft(id);
       this.drop(id);
       return;
     }
@@ -886,6 +891,8 @@ export class InlineAgent extends Observable {
     const match = (path: string) => path === notePath || path.startsWith(notePath + "/");
     for (const session of [...this.sessions.values()]) {
       if (!match(session.notePath)) continue;
+      const active = this.active.get(session.id);
+      if (active) active.forgotten = true;
       this.stop(session.id);
       this.drop(session.id);
       void this.clearDraft(session.id);
@@ -1063,6 +1070,7 @@ export class InlineAgent extends Observable {
           this.publish();
         }
       }).finally(() => { waiting.close(); return finishSteering(active); });
+      if (active.forgotten) return;
       // Never drop staged edits just because the teal chrome was dismissed mid-run.
       if (this.sessions.get(session.id) !== session) this.sessions.set(session.id, session);
       const proposed = result.proposed ?? base;
@@ -1088,6 +1096,7 @@ export class InlineAgent extends Observable {
         this.publish();
         try {
           const { edit, changed } = await this.writes.run(session.notePath, () => this.apply(session, base, proposed, block, text, active.abort.signal));
+          if (active.forgotten) return;
           reply.editRecord = session.editRecord = edit;
           if (reply.editRecord.status === "conflict") {
             session.phase = "conflict";
@@ -1114,6 +1123,7 @@ export class InlineAgent extends Observable {
             await this.persistDraft(session);
           }
         } catch (error) {
+          if (active.forgotten) return;
           // Abort or apply failure with a staged delta: never silently drop the draft.
           session.phase = "conflict";
           session.draft = { block, base, current: base, proposed };

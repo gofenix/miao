@@ -192,3 +192,19 @@ describe.skipIf(process.platform === "win32")("Pi RPC missing session diagnostic
       [], {}, () => {})).rejects.toThrow("未完成回复");
   });
 });
+
+it.skipIf(process.platform === "win32")("waits for the stopped JSON session writer to exit before allowing resume", async () => {
+  const controller = new AbortController();
+  let pid = 0;
+  await expect(new PiAdapter(2000).run({ ...request, prompt: "slow-stop", signal: controller.signal }, {
+    session: vi.fn(),
+    event(event) {
+      if (event.type === "text") {
+        pid = Number(event.delta);
+        controller.abort();
+      }
+    }
+  })).rejects.toHaveProperty("name", "AbortError");
+  expect(pid).toBeGreaterThan(0);
+  expect(() => process.kill(pid, 0)).toThrow();
+});

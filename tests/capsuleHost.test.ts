@@ -94,7 +94,10 @@ function emitter() {
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
-async function mountPlugin({ docked = true, data = {} }: { docked?: boolean; data?: Record<string, unknown> } = {}) {
+async function mountPlugin({ docked = true, data = {}, beforeLoad, beforeLayout }: {
+  docked?: boolean; data?: Record<string, unknown>;
+  beforeLoad?: (app: Any) => void; beforeLayout?: (plugin: Any, app: Any) => void;
+} = {}) {
   const containerEl = document.body.appendChild(document.createElement("div"));
   Object.defineProperties(containerEl, { clientWidth: { value: 1440 }, clientHeight: { value: 900 } });
   (containerEl as Any).createDiv = ({ cls }: { cls: string }) => {
@@ -158,9 +161,11 @@ async function mountPlugin({ docked = true, data = {} }: { docked?: boolean; dat
     runtime.find = async () => { throw new Error("offline"); };
     runtime.catalog = async () => ({ models: [], defaultEfforts: [] });
   }
+  beforeLoad?.(app);
   await plugin.onload();
   plugins.push(plugin);
   if (docked) await createLeaf().setViewState({ type: CHAT_VIEW });
+  beforeLayout?.(plugin, app);
   for (const fn of ready) fn();
   await tick();
   await tick();
@@ -455,4 +460,48 @@ it("only swallows the click produced by the capsule gesture", async () => {
   expect(plugin.shape).toBe("expanded");
   click(outside, 1300, 850, 1);
   expect(outsideClick).toHaveBeenCalledTimes(6);
+});
+
+it.each(["ready", "deleted", "unloaded", "index-lag"])("preserves pending /AI messages across a cold vault startup (%s)", async mode => {
+  const path = ".obsidian/plugins/miao/inline-drafts/queue-inline.json";
+  const runtime = { agent: "opencode", model: "", thinking: "" };
+  const image = "attachments/aa.png";
+  const saved = JSON.stringify([{
+    id: "session", notePath: "Queued.md", range: { from: 0, to: 4 }, runtime,
+    items: [{ id: "pending", text: "continue", runtime, attachments: [{ path: image, name: "photo" }] }]
+  }]);
+  const { app, plugin } = await mountPlugin({
+    docked: false,
+    beforeLoad(app) {
+      app.vault.adapter.files.set(path, saved);
+      app.vault.adapter.files.set(".obsidian/plugins/miao/" + image, "photo");
+      app.vault.getAbstractFileByPath = () => null;
+      app.vault.getMarkdownFiles = () => [];
+    },
+    beforeLayout(plugin, app) {
+      expect(app.vault.adapter.files.get(path)).toBe(saved);
+      if (mode === "unloaded") {
+        plugin.onunload();
+        plugins.splice(plugins.indexOf(plugin), 1);
+      } else if (mode === "index-lag") {
+        app.vault.adapter.files.set("Queued.md", "note");
+      } else if (mode === "ready") {
+        const note = Object.assign(new obsidian.TFile(), { path: "Queued.md", basename: "Queued", extension: "md" });
+        app.vault.getAbstractFileByPath = (p: string) => p === note.path ? note : null;
+        app.vault.getMarkdownFiles = () => [note];
+        app.vault.read = async () => "note";
+      }
+    }
+  });
+  const files = app.vault.adapter.files;
+  if (mode === "ready") {
+    expect(plugin.inline.queueOf("session")).toMatchObject([{ id: "pending", text: "continue" }]);
+    expect(plugin.inline.canResumeQueue("session")).toBe(true);
+    expect(plugin.inline.busy).toBe(false);
+  } else {
+    expect(plugin.inline.sessions.has("session")).toBe(false);
+    if (mode !== "deleted") expect(files.get(path)).toBe(saved);
+    else expect(files.has(path)).toBe(false);
+  }
+  expect(files.has(".obsidian/plugins/miao/" + image)).toBe(mode !== "deleted");
 });

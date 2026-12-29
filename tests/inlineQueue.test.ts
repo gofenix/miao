@@ -401,3 +401,30 @@ it("reports a failed write instead of displaying the model's success claim", asy
     expect(app.note()).toBe("text");
   } finally { app.dispose(); }
 });
+
+it("collapsing a conflict preserves queued messages and unsent instructions until explicit discard", async () => {
+  const app = mountInline();
+  const { inline, session, find, input } = app;
+  try {
+    await vi.waitFor(() => expect(input()).toBeTruthy());
+    type(input(), "rewrite");
+    key(input(), "Enter");
+    await vi.waitFor(() => expect(app.execute).toHaveBeenCalledOnce());
+    await inline.send(session.id, "queued", undefined, true);
+    type(input(), "my unsent draft");
+    app.finish({ status: "stopped", text: "partial", proposed: "new text", segments: [] });
+    await vi.waitFor(() => expect(session.phase).toBe("conflict"));
+    await vi.waitFor(() => expect(find(".miao-inline-cancel")?.title).toBe("收起写作"));
+    find(".miao-inline-cancel").click();
+    expect(inline.queueOf(session.id)[0]?.text).toBe("queued");
+    await vi.waitFor(() => expect(find(".miao-inline-resume")).toBeTruthy());
+    find(".miao-inline-resume").click();
+    await vi.waitFor(() => expect(input()?.value).toBe("my unsent draft"));
+    expect(session.draft?.proposed).toBe("new text");
+    find(".miao-inline-cancel").click();
+    await vi.waitFor(() => expect(find(".miao-inline-resume-discard")).toBeTruthy());
+    find(".miao-inline-resume-discard").click();
+    expect(inline.sessions.has(session.id)).toBe(false);
+    expect(inline.queueOf(session.id)).toEqual([]);
+  } finally { app.dispose(); }
+});

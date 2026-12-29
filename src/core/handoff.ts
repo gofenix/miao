@@ -17,6 +17,13 @@ export function firstAsk(history: Message[], replyIndex: number, start = 0, incl
   return first;
 }
 
+// A background comment can separate the original ask from its reply or steering.
+export function commentEditPrompt(history: Message[], reply: Message): string {
+  const linked = history.find(item => item.role === "user" && item.replyId === reply.id);
+  const ask = linked ?? history[firstAsk(history, history.indexOf(reply))];
+  return ask?.role === "user" && !ask.personal && (!ask.replyId || ask.replyId === reply.id) ? ask.text : "";
+}
+
 // Index the original history snapshot, so the tool and the handoff always agree.
 // A missing cursor means the destination has no usable session of its own.
 export function buildHandoff(history: Message[], agent: AgentKind, cursor?: number, rebuild = false, includePersonal = false): string | undefined {
@@ -65,52 +72,56 @@ export function buildHandoff(history: Message[], agent: AgentKind, cursor?: numb
 
   const selected = new Map<number, string>();
   let remaining = LIMIT - utf8.encode(JSON.stringify({ omitted: indices.length, messages: [] })).length;
+  // The envelope contains escaped JSON, not the raw message bytes.
+  const bytes = (value: string) => utf8.encode(JSON.stringify(value)).length - 2;
   function excerpt(text: string, budget: number): string {
-    if (utf8.encode(text).length <= budget) return text;
-    const chars = [...text];
-    let head = "", tail = "";
-    let used = utf8.encode("\n…\n").length;
-    let i = 0, j = chars.length - 1;
-    while (i <= j) {
-      const next = i <= j ? chars[i]! : "";
-      const size = utf8.encode(next).length;
-      if (used + size > budget) break;
-      head += next; used += size; i++;
-      if (i > j) break;
-      const last = chars[j]!;
-      const tailSize = utf8.encode(last).length;
-      if (used + tailSize > budget) break;
-      tail = last + tail; used += tailSize; j--;
+    // Only inspect the two ends, in code points, even for a multi-megabyte turn.
+    const start = [...text.slice(0, budget)], end = [...text.slice(-budget)];
+    const take = (count: number) => start.slice(0, Math.ceil(count / 2)).join("") +
+      "\n…\n" + end.slice(end.length - Math.floor(count / 2)).join("");
+    let lo = 0, hi = Math.min(text.length, budget);
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (bytes(take(mid)) <= budget) lo = mid;
+      else hi = mid - 1;
     }
-    return head + "\n…\n" + tail;
+    return take(lo);
   }
-  function add(index: number | undefined, clip = false) {
+  function add(index: number | undefined, clip = false, limit = remaining) {
     if (index === undefined || selected.has(index) || remaining < 1) return;
     const { role, text, agent, status, sourcePath, sourceAttached, changes, editRecord, attachments } = history[index]!;
     const names = attachments?.map(file => file.name).filter(Boolean);
-    const pack = (body: string, truncated?: true) => JSON.stringify({
-      index, role, text: body, agent, status, sourcePath: sourceAttached ? sourcePath : undefined,
+    const metadata = {
+      sourcePath: sourceAttached ? sourcePath : undefined,
       changes: changes?.map(({ kind, path, oldPath }) => ({ kind, path, oldPath })),
       edit: editRecord && { status: editRecord.status, reverted: editRecord.reverted },
-      attachments: names?.length ? names : undefined,
-      truncated
+      attachments: names?.length ? names : undefined
+    };
+    const pack = (body: string, truncated?: true, compact = false) => JSON.stringify({
+      index, role, text: body, agent, status, ...(!compact && metadata), truncated
     });
-    let row = pack(text);
-    let size = utf8.encode(row).length + (selected.size ? 1 : 0);
-    if (size > remaining) {
+    // UTF-16 length is a lower bound on the serialized UTF-8 size.
+    let row = text.length > limit ? "" : pack(text);
+    let size = row ? utf8.encode(row).length + (selected.size ? 1 : 0) : limit + 1;
+    if (size > limit) {
       if (!clip) return;
-      const overhead = utf8.encode(pack("", true)).length + (selected.size ? 1 : 0);
-      const budget = Math.min(remaining, 3600) - overhead;
+      // Oversized lists of changes or attachments must not displace the actual dialogue.
+      const compact = utf8.encode(pack("", true)).length > limit / 2;
+      const overhead = utf8.encode(pack("", true, compact)).length + (selected.size ? 1 : 0);
+      const budget = limit - overhead;
       if (budget < 8) return;
-      row = pack(excerpt(text, budget), true);
+      row = pack(text.length <= budget && bytes(text) <= budget ? text : excerpt(text, Math.min(budget, 3600)), true, compact);
       size = utf8.encode(row).length + (selected.size ? 1 : 0);
-      if (size > remaining) return;
+      if (size > limit) return;
     }
     remaining -= size;
     selected.set(index, row);
   }
-  add(indices.at(-2), true);
-  add(indices.at(-1), true);
+  // Pack the smaller recent turn first, reserving space if both are large.
+  const textSize = (i: number) => bytes(history[i]!.text.slice(0, LIMIT));
+  const recent = indices.slice(-2).sort((a, b) => textSize(a) - textSize(b));
+  if (recent.length === 2) add(recent[0], true, Math.floor(remaining / 2));
+  add(recent.at(-1), true);
   add(indices[0]);
   add(latestEdit);
   for (let i = indices.length - 1; i >= 0; i--) add(indices[i]);

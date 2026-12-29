@@ -24,8 +24,14 @@ function makeChatStub(session: ChatSession) {
     session,
     entries: [{ id: session.id, title: session.title, updatedAt: session.updatedAt }],
     active: undefined,
-    queue: [],
+    queue: [] as { id: string; chatId: string; text: string; runtime: { agent: "pi"; model: string; thinking: string } }[],
     paused: new Set<string>(),
+    queuedAction: () => "steer" as const,
+    queuedReason: () => undefined,
+    promoteQueued: async () => {},
+    editQueued: () => {},
+    cancelQueued: () => {},
+    moveQueued: () => {},
     attachNote: true,
     subscribe(fn: () => void) { listener = fn; return () => { listener = undefined; }; },
     publish() { listener?.(); }
@@ -90,19 +96,21 @@ it("routes active cat clicks directly to highest-priority unread without stealin
     expect(jump).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "comment", target: "t1", attention: true }));
     expect(setShape).not.toHaveBeenCalled();
 
-    // Header cat in expanded chat jumps directly without stealing focus to composer.
+    // Expanded header cat opens the activity panel so stale unread can be handled.
     draw("expanded");
     outside.focus();
     const composer = host.querySelector<HTMLElement>(".miao-chat-footer [contenteditable=true]")!;
     const composerFocus = vi.spyOn(composer, "focus");
     act(() => host.querySelector<HTMLButtonElement>(".miao-companion-button")!.click());
-    expect(jump).toHaveBeenCalledTimes(2);
-    expect(jump).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "comment", target: "t1", attention: true }));
+    expect(jump).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".miao-menu-host")?.textContent).toContain("评论冲突");
     expect(composerFocus).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(outside);
+    act(() => [...document.querySelectorAll("button")].find(button => button.textContent === "都看过了")!.click());
+    expect(board.hasUnread).toBe(false);
+    if (document.querySelector(".miao-menu-host"))
+      act(() => host.querySelector<HTMLButtonElement>(".miao-companion-button")!.click());
 
     // Companion panel unread items jump without focusing the session trigger.
-    act(() => { board.seenWhere(() => true); });
     draw("expanded");
     act(() => host.querySelector<HTMLButtonElement>(".miao-companion-button")!.click());
     act(() => { board.add({ kind: "comment", path: "a.md", target: "t1", message: "m1", title: "评论冲突", attention: true }); });
@@ -111,7 +119,7 @@ it("routes active cat clicks directly to highest-priority unread without stealin
     const menuItem = [...document.querySelectorAll<HTMLButtonElement>(".miao-menu-item")]
       .find(b => b.textContent?.includes("评论冲突"))!;
     act(() => menuItem.click());
-    expect(jump).toHaveBeenCalledTimes(3);
+    expect(jump).toHaveBeenCalledTimes(2);
     expect(triggerFocus).not.toHaveBeenCalled();
   } finally {
     act(() => render(null, host));
@@ -163,6 +171,56 @@ it("opens the follow-up watch report directly from both minimized and header cat
     expect(openDetails.length).toBeGreaterThanOrEqual(3);
     expect(board.unread).toHaveLength(0);
     expect(board.state).toBe("idle");
+  } finally {
+    act(() => render(null, host));
+    board.dispose();
+  }
+});
+
+it("keeps collapsed unread jumps and watch focus, and shows the minimized queue badge", () => {
+  const board = makeBoard();
+  const jump = vi.fn();
+  const chat = makeChatStub({ id: "c1", title: "对话", updatedAt: 1, messages: [] });
+  chat.queue = [{ id: "q1", chatId: "c1", text: "排队", runtime: { agent: "pi", model: "", thinking: "" } }];
+  const runtime = new RuntimeSelection({}, { agent: "pi", model: "", thinking: "" }, vi.fn());
+  const host = document.createElement("div");
+  document.body.append(host);
+  const draw = (shape: Shape) => {
+    act(() => render(<ChatView
+      chat={chat as unknown as ChatProps["chat"]}
+      companion={{ board, jump }}
+      shape={shape}
+      setShape={vi.fn()}
+      currentNote={() => undefined}
+      openFile={vi.fn()}
+      draft={new Draft()}
+      runtime={runtime}
+      actions={{ markdown: vi.fn(() => () => {}), attach: vi.fn(), remove: vi.fn(), report: vi.fn() }}
+    />, host));
+  };
+  try {
+    board.add({ kind: "comment", path: "Gone.md", target: "missing", message: "m1", title: "失效评论" });
+    draw("collapsed");
+    act(() => host.querySelector<HTMLButtonElement>(".miao-companion-button")!.click());
+    expect(jump).toHaveBeenCalledWith(expect.objectContaining({ kind: "comment", target: "missing" }));
+    expect(document.querySelector(".miao-menu-host")).toBeNull();
+
+    const watch = board.create({
+      paths: ["船期.md"], question: "检查末班船",
+      runtime: { agent: "pi", model: "", thinking: "" },
+      trigger: "change", days: 3, limit: 3
+    });
+    board.markRepliesRead();
+    board.add({ kind: "watch", target: watch.id, path: "船期.md", title: watch.question }, "改为 19:15 开船");
+    draw("expanded");
+    act(() => host.querySelector<HTMLButtonElement>(".miao-companion-button")!.click());
+    expect(jump).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".miao-menu-host")?.textContent).toContain("改为 19:15 开船");
+
+    draw("minimized");
+    expect(host.querySelector(".miao-capsule .miao-queue-badge")).toBeTruthy();
+    draw("collapsed");
+    expect(host.querySelector(".miao-chat-header .miao-queue-badge")).toBeTruthy();
   } finally {
     act(() => render(null, host));
     board.dispose();

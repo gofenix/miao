@@ -9,7 +9,7 @@ import { restorable, savedQueued, savedRows, snapshotQueued, type QueueJournal, 
 import { Observable } from "./observable";
 import { NoteGate } from "./noteGate";
 import { draftAddressed, resolvePrefer, threeWayMerge } from "./threeWayMerge";
-import { agentStatus, errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type NoteComments, type NoteContext, type Range, type Reaction, type TitleChange, type TextAnchor } from "./types";
+import { agentStatus, errorText, incompleteAgentResult, message, uid, type Attachment, type CommentEditRecord, type CommentThread, type Message, type NoteComments, type NoteContext, type Range, type Reaction, type TitleChange, type TextAnchor } from "./types";
 import type { TurnRequest, TurnResult } from "../runtime/runTurn";
 import { supportsSteer } from "../runtime/chatRuntimeBind";
 import { mentionedAgent, syncScopeChoice, type AgentKind, type RuntimeChoice, type RuntimeDefaults } from "../runtime/runtimeSelection";
@@ -548,18 +548,20 @@ export class Comments extends Observable {
     durable?: QueueJournal
   ): Promise<void> {
     const canSteer = supportsSteer(runtime.agent, resumableNativeSession(thread, runtime.agent));
+    // Another agent can append a comment while the initial save is pending.
+    const user = thread.messages.at(-1)!;
+    let last: Message | undefined;
     const active: ActiveComment = { note, runtime, canSteer, abort: new AbortController(), steering: {}, writing: false };
     this.active.set(thread.id, active);
     this.publish();
     try {
       await this.saveThread(note).catch(this.report);
       if (durable) await durable.flush();
-      if (this.live(note, thread)) await this.run(note, thread, active, runtime, correction);
+      if (this.live(note, thread)) last = await this.run(note, thread, active, runtime, correction, user);
     } finally {
       this.active.delete(thread.id);
       this.publish();
     }
-    const last = thread.messages.at(-1);
     const head = this.queues.get(thread.id)?.[0];
     const failed = this.queues.get(thread.id)?.some(item => active.failedKeys?.has(item.id));
     // A successful one-off reply must not implicitly resume a queue paused by an older conflict.
@@ -895,9 +897,8 @@ export class Comments extends Observable {
     await this.saveThread(note);
     return { note: path, threadId: thread.id, messageId: reply.id };
   }
-  private async run(note: NoteState, thread: CommentThread, active: ActiveComment, runtime: RuntimeChoice, correction: boolean): Promise<void> {
+  private async run(note: NoteState, thread: CommentThread, active: ActiveComment, runtime: RuntimeChoice, correction: boolean, user: Message): Promise<Message> {
     const { abort, steering } = active;
-    const user = thread.messages.at(-1)!;
     const reply = message("assistant", "");
     reply.agent = runtime.agent;
     user.replyId = reply.id;
@@ -914,6 +915,10 @@ export class Comments extends Observable {
         const edit = thread.messages[i]?.editRecord;
         if (edit?.status === "conflict") { draft = edit; break; }
       }
+      // History excludes the current ask/reply pair, not an intervening agent comment.
+      const context = thread.messages.at(-2) === user ? thread : {
+        ...thread, messages: [...thread.messages.filter(item => item !== user && item !== reply && item.backgroundDuring !== reply.id), user, reply]
+      };
       const waiting = liveWaiting(reply, () => this.publish());
       const result = await this.execute({
         note: { path, title: beforeTitle }, base,
@@ -927,7 +932,7 @@ export class Comments extends Observable {
           steering,
           prompt: user.text,
           followSource: () => active.steering.latestMessageId ?? user.id,
-          ...conversationContext(thread, runtime.agent, true),
+          ...conversationContext(context, runtime.agent, true),
           sessionId: resumableNativeSession(thread, runtime.agent),
           signal: abort.signal, runtime,
           images: user.attachments?.map(item => item.path) ?? []
@@ -969,6 +974,7 @@ export class Comments extends Observable {
       await this.saveThread(note);
       if (this.live(note, thread) && (reply.status !== "stopped" || reply.editRecord)) this.onReply?.(note.path, thread.id, reply);
     }
+    return reply;
   }
   private saveThread(note: NoteState): Promise<void> {
     if (note.deleted) return Promise.resolve();

@@ -25,7 +25,7 @@ import { Authorship } from "./core/authorship";
 import { AppliedEditBoard, changedRanges } from "./core/appliedEdits";
 import { locateEdit } from "./core/editLocations";
 import { Comments } from "./core/comments";
-import { firstAsk } from "./core/handoff";
+import { commentEditPrompt } from "./core/handoff";
 import { InlineAgent } from "./core/inlineAgent";
 import { PresenceBoard } from "./core/presence";
 import { syncWorkPresence } from "./core/presenceSync";
@@ -397,7 +397,7 @@ export default class MiaoPlugin extends Plugin {
     const noteAccess = {
       gate: noteGate,
       read: (path: string) => this.readNote(path),
-      exists: (path: string) => this.app.vault.getAbstractFileByPath(path) instanceof TFile,
+      exists: (path: string) => this.app.vault.getAbstractFileByPath(path) instanceof TFile || adapter.exists(path),
       // Callers hold the gate through both the update and the persistence check.
       update: (path: string, transform: (current: string) => string) => this.updateNote(path, transform),
       readTitle: async (path: string) => this.markdownFile(path).basename,
@@ -430,9 +430,8 @@ export default class MiaoPlugin extends Plugin {
       catch (error) { console.warn("Miao: cannot display comment edit", error); }
       if (!reply.agent) return;
       const before = edit.beforeApply ?? edit.base;
-      const ask = thread.messages[firstAsk(thread.messages, thread.messages.indexOf(reply))];
       void this.recordHistory(path, "comment", {
-        engine: reply.agent, prompt: ask?.role === "user" && !ask.personal ? ask.text : "",
+        engine: reply.agent, prompt: commentEditPrompt(thread.messages, reply),
         before, after: edit.appliedText ?? before, title: edit.title, location: { target: thread.anchor.target }
       });
     });
@@ -463,8 +462,7 @@ export default class MiaoPlugin extends Plugin {
     }).catch(this.report);
     await Promise.all([
       this.chat.persistQueue(new QueueJournal(this.storage, "chat", this.report)),
-      this.comments.persistQueue(new QueueJournal(this.storage, "comments", this.report)),
-      this.inline.persistQueue(new QueueJournal(this.storage, "inline", this.report), this.actions.remove)
+      this.comments.persistQueue(new QueueJournal(this.storage, "comments", this.report))
     ].map(task => task.catch(this.report)));
     if (this.disposed) return;
     // Naturally clear unread comment alerts when threads are revisited or conflicts are resolved.
@@ -618,9 +616,9 @@ export default class MiaoPlugin extends Plugin {
       this.invalidateSnapshotCache(file.path);
       this.companion.invalidate(oldPath, file.path);
       this.track(file, "rename", oldPath);
-      this.chat.renameNote(oldPath, file.path);
       this.inline?.renameNote(oldPath, file.path);
       if (!(file instanceof TFile) || /\.md$/i.test(oldPath)) {
+        this.chat.renameNote(oldPath, file.path);
         void inlineDrafts.rename(oldPath, file.path).catch(this.report);
         const next = file.path;
         this.authorEditors.flush();
@@ -676,6 +674,8 @@ export default class MiaoPlugin extends Plugin {
     }).catch(this.report);
     workspace.onLayoutReady(() => {
       if (this.disposed) return;
+      // Only inline recovery resolves ranges against the vault index, empty during cold startup.
+      void this.inline.persistQueue(new QueueJournal(this.storage, "inline", this.report), this.actions.remove).catch(this.report);
       this.float = workspace.containerEl.createDiv({ cls: "miao-float-host" });
       void chatReady.then(() => {
         if (this.disposed) return;
