@@ -1,10 +1,11 @@
 /** @vitest-environment happy-dom */
+import { Storage } from "happy-dom";
 import { build } from "esbuild";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 // The plugin's private state is driven directly through this fake Obsidian host.
 type Any = any;
@@ -71,11 +72,14 @@ beforeAll(async () => {
 afterAll(async () => { await rm(root, { recursive: true, force: true }); });
 
 const plugins: Any[] = [];
+// Each test gets a clean device, while remounts in the same test share its geometry.
+beforeEach(() => { vi.stubGlobal("localStorage", new Storage()); });
 afterEach(() => {
   for (const plugin of plugins.splice(0)) {
     plugin.onunload();
     for (const cleanup of plugin.cleanups.splice(0)) cleanup?.();
   }
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -329,13 +333,14 @@ it("expands after a successful chat jump and after an unread jump throws", async
 it("does not override a layout the user already switched while the unread jump was pending", async () => {
   const { plugin, float } = await mountPlugin({ docked: false });
   await plugin.setShape("minimized");
-  let finish: (found: boolean) => void = () => {};
-  vi.spyOn(plugin, "jumpToFinding").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  let finish!: (found: boolean) => void;
+  const jump = vi.spyOn(plugin, "jumpToFinding").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   plugin.companion.add({ kind: "comment", path: "Gone.md", target: "t-late", message: "m1", title: "评论" });
   plugin.refresh();
   pointer(capsule(float), "pointerdown");
   pointer(capsule(float), "pointerup");
   click(capsule(float));
+  expect(jump).toHaveBeenCalledOnce();
   await plugin.setShape("collapsed");
   finish(false);
   await tick();
@@ -346,12 +351,16 @@ it("does not override a layout the user already switched while the unread jump w
 it("does not re-expand if a header unread jump started expanded and the user minimized", async () => {
   const { plugin, shapes, float } = await mountPlugin({ docked: false });
   await plugin.setShape("expanded");
-  let finish: (found: boolean) => void = () => {};
-  vi.spyOn(plugin, "jumpToFinding").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  let finish!: (found: boolean) => void;
+  const jump = vi.spyOn(plugin, "jumpToFinding").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   plugin.companion.add({ kind: "comment", path: "Gone.md", target: "t-header", message: "m1", title: "评论" });
   plugin.refresh();
   shapes.length = 0;
   float.querySelector<HTMLButtonElement>(".miao-companion-button")!.click();
+  await tick();
+  expect(jump).not.toHaveBeenCalled();
+  document.querySelector<HTMLButtonElement>(".miao-companion-panel .miao-menu-item")!.click();
+  expect(jump).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: "t-header" }));
   await plugin.setShape("minimized");
   finish(false);
   await tick();
