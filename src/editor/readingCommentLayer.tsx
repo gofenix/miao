@@ -67,6 +67,24 @@ function selectionOffsets(dom: ReturnType<typeof collectText>, range: globalThis
   if (from < to) return { from, to };
 }
 
+type Box = { top: number; bottom: number };
+export const commentRevealMargin = 24;
+/** Smallest scroll distance that shows `box` inside `viewport`, or undefined when it is already visible. */
+export function commentRevealDelta(box: Box, viewport: Box): number | undefined {
+  const height = viewport.bottom - viewport.top;
+  if (height <= 0) return;
+  const size = Math.min(box.bottom - box.top, height), bottom = box.top + size;
+  // Subpixel layout must not count as clipping.
+  if (box.top >= viewport.top - 1 && bottom <= viewport.bottom + 1) return;
+  const margin = Math.min(commentRevealMargin, (height - size) / 2);
+  return box.top < viewport.top - 1 ? box.top - viewport.top - margin : bottom - viewport.bottom + margin;
+}
+/** Selected cards sit on their anchor, so a reflow reveal must also keep that card in view. */
+export function commentRevealBox(anchor: Box, card?: Box): Box {
+  if (!card || card.bottom - card.top < 1) return anchor;
+  return { top: Math.min(anchor.top, card.top), bottom: Math.max(anchor.bottom, card.bottom) };
+}
+
 export class ReadingCommentLayer {
   private readonly layer: HTMLDivElement;
   private readonly doc: Document;
@@ -80,7 +98,7 @@ export class ReadingCommentLayer {
   private destroyed = false;
   private selecting = false;
   private wide?: boolean;
-  private pendingJump?: { id: string; requestedLine?: number };
+  private pendingJump?: { id: string; requestedLine?: number; belowFrom?: number };
   private dirty = true;
   private source?: string;
   private sourceDirty = true;
@@ -94,6 +112,9 @@ export class ReadingCommentLayer {
   private dismissed?: string;
   private hovered?: string;
   private overlap?: { ids: string[]; top: number; left: number };
+  private reflowReveal?: string;
+  private reflowScroll = 0;
+  private reflowFrame?: number;
 
   constructor(readonly view: MarkdownView, readonly preview: HTMLElement, private readonly bridge: CommentBridge) {
     this.doc = preview.ownerDocument;
@@ -138,6 +159,7 @@ export class ReadingCommentLayer {
     this.destroyed = true;
     this.win.clearTimeout(this.shiftTimer);
     if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
+    if (this.reflowFrame != null) this.win.cancelAnimationFrame(this.reflowFrame);
     this.mutation.disconnect();
     this.resize.disconnect();
     this.preview.removeEventListener("scroll", this.schedule);
@@ -196,17 +218,86 @@ export class ReadingCommentLayer {
     }
   };
 
-  private select = (id: string) => {
-    this.bridge.ui().comments.selectInRail(id);
+  // Activation only expands the comment. The note keeps its focus and scroll
+  // position; a clicked card focuses its own composer.
+  private select = (id: string, fromMark = false) => {
+    const { comments } = this.bridge.ui();
+    const expanding = fromMark && !comments.railExpanded(this.preview.clientWidth >= this.bridge.wideThreshold());
+    this.pendingJump = undefined;
+    this.clearReflowReveal();
+    comments.selectInRail(id);
     this.bridge.avoidChat();
-    this.focusComment();
-  };
-  private focusComment(): void {
     if (this.destroyed) return;
     if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
     this.frame = undefined;
     this.draw();
-    commentComposerInput(this.layer)?.focus({ preventScroll: true });
+    if (expanding && comments.selected === id) this.scheduleReflowReveal(id);
+  };
+  private scheduleReflowReveal(id: string): void {
+    this.reflowReveal = id;
+    this.reflowScroll = this.preview.scrollTop;
+    if (this.reflowFrame != null) this.win.cancelAnimationFrame(this.reflowFrame);
+    this.reflowFrame = this.win.requestAnimationFrame(() => {
+      this.reflowFrame = undefined;
+      this.revealReflow(2);
+    });
+  }
+  private clearReflowReveal(): void {
+    this.reflowReveal = undefined;
+    if (this.reflowFrame != null) this.win.cancelAnimationFrame(this.reflowFrame);
+    this.reflowFrame = undefined;
+  }
+  private revealReflow(remaining: number): void {
+    const id = this.reflowReveal, { comments } = this.bridge.ui();
+    if (!id || this.destroyed || this.pendingJump || comments.selected !== id) {
+      this.reflowReveal = undefined;
+      return;
+    }
+    if (Math.abs(this.preview.scrollTop - this.reflowScroll) >= 1) {
+      this.reflowReveal = undefined;
+      return;
+    }
+    const thread = comments.threads.find(item => item.id === id);
+    if (!thread || thread.anchor.target === "document") {
+      this.reflowReveal = undefined;
+      return;
+    }
+    const elements = thread.anchor.target === "title" ? (this.title ? [this.title] : []) : this.marks.get(id) ?? [];
+    let rect: DOMRect | undefined;
+    for (const element of elements) {
+      rect = Array.from(element.getClientRects()).find(item => item.height > 0);
+      if (rect) break;
+    }
+    if (!rect) {
+      if (remaining > 1) this.reflowFrame = this.win.requestAnimationFrame(() => {
+        this.reflowFrame = undefined;
+        this.revealReflow(remaining - 1);
+      });
+      else this.reflowReveal = undefined;
+      return;
+    }
+    const card = this.layer.querySelector(`[data-miao-placement="${CSS.escape(id)}"]`)?.getBoundingClientRect();
+    // The selected card mounts with the expanded rail; measure it once it has height.
+    if ((!card || card.height < 1) && remaining > 1) {
+      this.reflowFrame = this.win.requestAnimationFrame(() => {
+        this.reflowFrame = undefined;
+        this.revealReflow(remaining - 1);
+      });
+      return;
+    }
+    const bounds = this.layer.getBoundingClientRect();
+    const delta = commentRevealDelta(commentRevealBox(rect, card && card.height > 0 ? card : undefined), bounds);
+    if (delta == null && remaining > 1) {
+      this.reflowFrame = this.win.requestAnimationFrame(() => {
+        this.reflowFrame = undefined;
+        this.revealReflow(remaining - 1);
+      });
+      return;
+    }
+    this.reflowReveal = undefined;
+    if (delta == null) return;
+    this.preview.scrollTo({ top: Math.max(0, this.preview.scrollTop + delta), behavior: "instant" });
+    this.schedule();
   }
 
   focusDraft(): void {
@@ -217,15 +308,17 @@ export class ReadingCommentLayer {
     commentComposerInput(this.layer)?.focus({ preventScroll: true });
   }
   jump = (id: string) => {
+    this.clearReflowReveal();
     const { comments } = this.bridge.ui();
     const thread = id === "draft" ? comments.draft : comments.threads.find(item => item.id === id);
     if (id === "draft") {
       comments.select(undefined);
       comments.nudgeRailReveal();
     } else if (comments.threads.find(item => item.id === id)?.resolvedAt == null) this.select(id);
+    // Whole-note comments stay pinned in the rail at any scroll position.
     if (thread?.anchor.target === "document") {
-      this.preview.scrollTo({ top: 0, behavior: commentScrollBehavior(this.win) });
       this.pendingJump = undefined;
+      this.schedule();
       return;
     }
     this.pendingJump = { id };
@@ -312,7 +405,7 @@ export class ReadingCommentLayer {
     if (id === "draft") return;
     if (id) {
       if (mark) { event.preventDefault(); event.stopPropagation(); }
-      this.select(id);
+      this.select(id, true);
     } else {
       if (comments.rebindArmed) return;
       if (comments.selected) comments.select(undefined);
@@ -552,12 +645,13 @@ export class ReadingCommentLayer {
       const picking = this.overlap;
       const left = Math.max(8, Math.min(picking.left, (layer.clientWidth || 240) - 228));
       const top = Math.max(8, Math.min(picking.top, (layer.clientHeight || 240) - 160));
-      nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top, left }} role="menu" aria-label={tr("此处有多条评论", "Multiple comments here")}>
+      nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top, left }} role="menu" aria-label={tr("此处有多条评论", "Multiple comments here")}
+        onMouseDown={event => event.preventDefault()}>
         <strong>{tr("此处有多条评论", "Multiple comments here")}</strong>
         {picking.ids.map(id => {
           const item = comments.threads.find(thread => thread.id === id);
           const label = item ? commentLabel(item) : tr("评论", "Comment");
-          return <button type="button" key={id} title={label} onClick={() => { this.overlap = undefined; this.select(id); }}>{label}</button>;
+          return <button type="button" key={id} title={label} onClick={() => { this.overlap = undefined; this.select(id, true); }}>{label}</button>;
         })}
       </div>);
     }
@@ -566,21 +660,38 @@ export class ReadingCommentLayer {
     this.hovered = undefined;
     this.paintHover(hovered);
     if (this.pendingJump) {
-      const { id, requestedLine } = this.pendingJump;
+      const { id, requestedLine, belowFrom } = this.pendingJump;
       const thread = id === "draft" ? draft : byId.get(id);
       if (!thread || (id !== "draft" && comments.selected !== id)) this.pendingJump = undefined;
       else {
-        const element = thread.anchor.target === "title" ? title : this.marks.get(id)?.find(mark => mark.getClientRects().length);
-        if (element?.getClientRects().length) {
+        const elements = thread.anchor.target === "title" ? (title ? [title] : []) : this.marks.get(id) ?? [];
+        let rect: DOMRect | undefined;
+        for (const element of elements) {
+          rect = Array.from(element.getClientRects()).find(item => item.height > 0);
+          if (rect) break;
+        }
+        if (rect) {
           this.pendingJump = undefined;
-          // A source-line jump has already moved the viewport. Center the now-mounted mark in place.
-          element.scrollIntoView({ block: "center", behavior: requestedLine == null ? commentScrollBehavior(this.win) : "instant" });
+          // applyScroll puts the line at the top. An anchor that was below the
+          // viewport belongs at the bottom edge, as in the editor.
+          const shift = belowFrom == null ? 0 : Math.max(0, bounds.bottom - rect.top);
+          const delta = (commentRevealDelta({ top: rect.top + shift, bottom: rect.bottom + shift }, bounds) ?? 0) - shift;
+          const top = Math.max(belowFrom ?? 0, preview.scrollTop + delta);
+          if (Math.abs(top - preview.scrollTop) >= 1) {
+            preview.scrollTo({ top, behavior: requestedLine == null ? commentScrollBehavior(this.win) : "instant" });
+            this.schedule();
+          }
         } else if (thread.anchor.target !== "title") {
           const line = this.sourceLine(thread.anchor);
           const { previewMode } = this.view;
           if (line != null && requestedLine !== line && typeof previewMode.applyScroll === "function") {
+            const firstLine = readTopLine();
+            if (requestedLine == null && firstLine != null &&
+                bounds.top + (line - firstLine) * (preview.scrollHeight / this.lineStarts.length) >= bounds.bottom) {
+              this.pendingJump.belowFrom = preview.scrollTop;
+            }
             this.pendingJump.requestedLine = line;
-            // Use Obsidian's source position to mount the section, then center
+            // Use Obsidian's source position to mount the section, then reveal
             // the precise anchor when the preview's mutation observer fires.
             previewMode.applyScroll(line);
             this.schedule();

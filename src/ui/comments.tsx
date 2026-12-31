@@ -1,6 +1,6 @@
 import { tr } from "../i18n";
 import { memo } from "preact/compat";
-import { Fragment } from "preact";
+import { Fragment, type JSX } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { resolveAnchor } from "../core/anchorEngine";
 import { anchorHeading, canUndoEdit, commentPermalink, type Comments } from "../core/comments";
@@ -12,7 +12,9 @@ import { AgentIcon } from "./agentIcon";
 import { useQuote } from "./quote";
 import { Composer } from "./composer";
 import { MenuItem, Popover } from "./popover";
-import { answerText, commentWhen, ReplyBody, trackScroll, preserveReadingPosition } from "./reply";
+import { partsLength, splitSent, withoutDocuments } from "./quoteDraft";
+import { readEditor, setCaret } from "./quoteEditor";
+import { answerText, commentWhen, ReplyBody, preserveReadingPosition } from "./reply";
 import { Draft, refill, EmptyState, Icon, IconButton, useObservable, type UIActions } from "./shared";
 import { rowEstimate } from "./streamMarkdown";
 
@@ -22,6 +24,8 @@ export type CommentUI = { comments: Comments; actions: UIActions; runtime: Runti
   reveal: (id: string) => void;
   openFile?: (path: string, edit?: FileUndo, index?: number) => void;
   onReverted?: (threadId: string, messageId: string) => void;
+  /** An existing draft, if any. Resting cards use it so that listing them creates none. */
+  peekDraft?: (key: string) => Draft | undefined;
   draftFor: (key: string, initial?: string) => Draft };
 const labels = {
   anchored: () => "",
@@ -45,6 +49,142 @@ export function compactCommentSummary(thread: CommentThread, now = Date.now()) {
     text: raw || tr("评论", "Comment"),
     replies
   };
+}
+
+function clip(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const chars = Array.from(flat.slice(0, max * 2 + 2));
+  return chars.length <= max ? flat : chars.slice(0, max).join("").trimEnd() + "…";
+}
+
+/** One-line plain text for compact cards. Only the leading slice is inspected. */
+export function plainPreview(markdown: string, max = 160): string {
+  const lines: string[] = [];
+  let fenced = false;
+  for (const raw of markdown.slice(0, 2400).split(/\r?\n/)) {
+    if (/^\s*(`{3,}|~{3,})/.test(raw)) { fenced = !fenced; continue; }
+    if (fenced) { lines.push(raw); continue; }
+    let line = raw.replace(/^\s*(?:>\s?)+/, "").replace(/^\[![^\]]+\][+-]?\s*/, "");
+    if (/^\s*(?:[-*_]\s*){3,}$/.test(line) || /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line)) continue;
+    line = line.replace(/^\s*#{1,6}\s+/, "").replace(/^\s*(?:[-*+]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?/, "");
+    if (/^\s*\|.*\|\s*$/.test(line)) line = line.trim().slice(1, -1).split("|").map(cell => cell.trim()).filter(Boolean).join(" · ");
+    lines.push(line
+      .replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+      .replace(/!?\[\[([^\]]+)\]\]/g, "$1")
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/<\/?(?:br|p|div|span|b|i|u|em|strong|kbd|sub|sup|details|summary)\b[^>]*>/gi, " ")
+      .replace(/`+([^`]+)`+/g, "$1")
+      .replace(/(\*\*|__|~~|==)(\S|\S.*?\S)\1/g, "$2")
+      .replace(/(^|[^\w*])\*([^\s*]|[^\s*][^*]*[^\s*])\*(?![\w*])/g, "$1$2")
+      .replace(/(^|[^\w])_([^\s_]|[^\s_][^_]*[^\s_])_(?!\w)/g, "$1$2"));
+  }
+  return clip(lines.join(" "), max);
+}
+
+const previews = new WeakMap<Message, { source: string; max: number; text: string }>();
+function messagePreview(item: Message, max: number): string {
+  const source = answerText(item);
+  const cached = previews.get(item);
+  if (cached && cached.source === source && cached.max === max) return cached.text;
+  let text: string;
+  if (item.role === "assistant") text = plainPreview(source, max);
+  else {
+    const body = withoutDocuments(source).slice(0, 8000);
+    const blocks = splitSent(body);
+    // Lead with what was written; quoted passages only fill in when nothing else was.
+    const own = blocks.filter(block => block.type === "text").map(block => block.text).join(" ").trim();
+    text = clip(own || blocks.map(block => block.text).join(" ") || source.slice(0, 400), max);
+  }
+  previews.set(item, { source, max, text });
+  return text;
+}
+function previewBody(item: Message, max: number): string {
+  const text = messagePreview(item, max);
+  if (text) return text;
+  const files = item.attachments?.length ?? 0;
+  if (files) return tr(`[${files} 张图片]`, files === 1 ? "[1 image]" : `[${files} images]`);
+  return clip((item.error || item.notice || "").slice(0, 600), max);
+}
+const authorOf = (item: Message) => item.role === "user" ? tr("你", "You") : AGENT_LABELS[item.agent ?? "pi"];
+
+type PreviewStatus = { kind: "running" | "error" | "conflict" | "stopped" | "applied" | "reverted" | "kept" | "notice"; label: string; detail?: string };
+function previewStatus(messages: readonly Message[], busy: boolean, runner?: Message["agent"]): PreviewStatus[] {
+  let turn: Message | undefined, edited: Message | undefined;
+  for (let i = messages.length - 1; i >= 0 && !(turn && edited); i--) {
+    const item = messages[i]!;
+    if (item.role !== "assistant") continue;
+    turn ??= item;
+    if (item.editRecord || item.changes?.length) edited ??= item;
+  }
+  const found: PreviewStatus[] = [];
+  if (busy) {
+    const agent = runner ?? (turn && !turn.status ? turn.agent : undefined);
+    found.push({ kind: "running", label: (agent ? AGENT_LABELS[agent] + " " : "") + tr("正在处理", "Working") });
+  } else if (turn?.status === "error" || turn?.error) {
+    found.push({ kind: "error", label: tr("未能完成", "Couldn’t finish"), detail: turn.error });
+  } else if (turn?.status === "stopped") found.push({ kind: "stopped", label: tr("已停下", "Stopped") });
+  else if (turn?.notice) found.push({ kind: "notice", label: tr("需留意", "Needs attention"), detail: turn.notice });
+  const edit = edited?.editRecord;
+  // An unresolved conflict outlives later chatter; routine edit results describe the latest turn only.
+  if (edit?.status === "conflict" && !edit.reverted) {
+    found.push({ kind: "conflict", label: tr("修改冲突", "Edit conflict"),
+      detail: tr("你刚也改了这里，正文先保留了你的修改，可直接接着聊", "You edited this passage too. Your version was kept. Continue in this thread.") });
+  } else if (!busy && edited && edited === turn) {
+    if (edit?.reverted) found.push({ kind: "reverted", label: tr("已撤销", "Undone") });
+    else if (edit?.status === "kept") found.push({ kind: "kept", label: tr("未写入", "Not applied") });
+    else found.push({ kind: "applied", label: tr("已修改", "Edited") });
+  }
+  return found;
+}
+
+function CompactPreview({ thread, busy, runner, queued, draft }: {
+  thread: CommentThread; busy: boolean; runner?: Message["agent"]; queued: number; draft?: Draft;
+}) {
+  const messages = thread.messages;
+  const root = messages[0];
+  if (!root) return null;
+  const last = messages.at(-1)!;
+  const live = busy && last.role === "assistant" && !last.status;
+  // Streaming stays out of the resting card so its height holds still.
+  const index = messages.length - (live ? 2 : 1);
+  const latest = index > 0 ? messages[index] : undefined;
+  const summary = latest ? previewBody(latest, 120) : "";
+  const body = live && root === last ? "" : previewBody(root, 200);
+  const replies = messages.length - 1;
+  const statuses = previewStatus(messages, busy, runner);
+  const unsent = !busy && !!draft && !!(draft.text.trim() || draft.chips.length || draft.attachments.length);
+  const date = new Date(root.at);
+  // Unread tracking looks for the newest reply's row; lend its id to the status line when it has no text.
+  const unshown = replies && !(latest === last && summary) ? last.id : undefined;
+  const meta: JSX.Element[] = statuses.map(status =>
+    <span class="miao-comment-preview-status" data-status={status.kind} title={status.detail}>
+      {status.kind === "running" && <><i class="miao-pulse" aria-hidden="true" />{" "}</>}{status.label}
+    </span>);
+  if (queued) meta.push(<span class="miao-comment-preview-status" data-status="queued">{tr(`${queued} 条待发送`, `${queued} queued`)}</span>);
+  if (unsent) meta.push(<span class="miao-comment-preview-status" data-status="draft">{tr("有未发出的草稿", "Unsent draft")}</span>);
+  if (replies) meta.push(<span>{tr(`${replies} 条回复`, replies === 1 ? "1 reply" : `${replies} replies`)}</span>);
+  return <>
+    <div class="miao-comment-message" data-miao-message={root.id}>
+      {root.personal && <small class="miao-personal-note">{tr("仅自己可见", "Only you")}</small>}
+      <div class="miao-message-label">
+        <strong>{root.role === "user" ? authorOf(root) : <><AgentIcon agent={root.agent ?? "pi"} size={16} />{authorOf(root)}</>}</strong>
+        {Number.isFinite(root.at) && <time class="miao-comment-when" aria-label={date.toLocaleString(tr("zh-CN", "en-US"))}>
+          {String(date.getHours()).padStart(2, "0")}:{String(date.getMinutes()).padStart(2, "0")}
+        </time>}
+        {root.background && <span class="miao-follow-badge">{tr("主动跟进", "Follow-up")}</span>}
+        {root.editedAt != null && <time class="miao-comment-edited">{tr("已编辑", "Edited")}</time>}
+      </div>
+      {body && <div class="miao-prose miao-comment-preview">{body}</div>}
+    </div>
+    {latest && summary && <div class="miao-comment-message" data-miao-message={latest.id}>
+      <div class="miao-prose miao-comment-preview">{authorOf(latest) + tr("：", ": ") + summary}</div>
+    </div>}
+    {meta.length > 0 && <div class={(unshown ? "miao-comment-message " : "") + "miao-comment-preview-meta"}
+      data-miao-message={unshown} data-status={statuses[0]?.kind}>
+      {meta.map((part, index) => <Fragment key={index}>{index > 0 && " · "}{part}</Fragment>)}
+    </div>}
+  </>;
 }
 
 export function commentDelivery(ui: Pick<CommentUI, "runtime" | "sendToAgent">, text: string) {
@@ -103,7 +243,9 @@ function EditCard({ edit, resolve, busy, path, openFile }: {
     <div class="miao-edit-title"><span>{status}</span>{controls}</div>
   </div>;
 }
-const targets = new WeakMap<Draft, { runtime: RuntimeSelection; enabled: boolean; thread?: CommentThread }>();
+// The explicit save/send choice lives with the draft so it survives switching cards.
+type Target = { runtime: RuntimeSelection; thread?: CommentThread; personal: boolean; override?: boolean; recalled?: boolean };
+const targets = new WeakMap<Draft, Target>();
 function QuoteThread({ ui, draft }: { ui: CommentUI; draft: Draft }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -135,12 +277,11 @@ function defaultSendToAgent(ui: CommentUI, thread?: CommentThread): boolean {
   if (!thread) return ui.sendToAgent;
   return !thread.personal && !!(thread.runtimeChoice || thread.runtimeAgent);
 }
-function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id?: string; draft: Draft; autofocus?: boolean; busy?: boolean }) {
+function CommentComposer({ ui, id, draft, autofocus, busy, onSend }: { ui: CommentUI; id?: string; draft: Draft; autofocus?: boolean; busy?: boolean; onSend?: () => void }) {
   const { comments } = ui;
   const thread = id ? comments.threads.find(t => t.id === id) : undefined;
   const [, refresh] = useState(0);
-  const [override, setOverride] = useState<boolean>();
-  useEffect(() => { setOverride(undefined); }, [thread?.id, thread?.personal, id]);
+  const personal = !!thread?.personal;
   let target = targets.get(draft);
   const preferred = thread?.runtimeChoice
     ?? (!thread?.personal && thread?.runtimeAgent && ui.runtime.agents.includes(thread.runtimeAgent)
@@ -154,13 +295,19 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
       if (thread) comments.rememberRuntime(thread, next);
     });
     picker.useScope(thread);
-    target = { thread, runtime: picker, enabled: defaultSendToAgent(ui, thread) };
+    const kept = target && target.thread?.id === thread?.id && target.personal === personal ? target.override : undefined;
+    target = { thread, runtime: picker, personal, override: kept };
     targets.set(draft, target);
   } else if (target.runtime.value.agent && !ui.runtime.agents.includes(target.runtime.value.agent)) {
     target.runtime.select(ui.runtime.value);
   }
+  if (target.personal !== personal) {
+    target.personal = personal;
+    target.override = target.recalled = undefined;
+  }
+  if (!draft.browsing) target.recalled = undefined;
   const { runtime } = target;
-  const enabled = override ?? defaultSendToAgent(ui, thread);
+  const enabled = target.recalled ?? target.override ?? defaultSendToAgent(ui, thread);
   useObservable(draft);
   useObservable(runtime);
   useObservable(comments);
@@ -171,8 +318,9 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
   const toAgent = enabled || !!mentionedAgent(draft.text, runtime.agents);
   return <div class="miao-comment-footer">
     <Composer history={thread ? () => thread.messages.filter(m => m.role === "user") : undefined} draft={draft} actions={ui.actions} runtime={runtime} comment={{ toAgent: enabled, set: value => {
-      setOverride(value);
-      target.enabled = value;
+      // A mention recalled from history must not overwrite the choice made for the set-aside draft.
+      if (draft.browsing) target.recalled = value;
+      else target.override = value;
       refresh(n => n + 1);
     }, sendHint: toAgent ? tr("发送给 ", "Send to ") + agentName : tr("保存评论", "Save comment") }} leading={!id && <QuoteThread ui={ui} draft={draft} />}
       placeholder={busy ? tr("继续回复…", "Reply…") : toAgent ? tr(`和 ${agentName} 聊聊…`, `Chat with ${agentName}…`) : tr("写下评论，或 @ 搭档…", "Leave a comment or @mention an agent…")} autofocus={autofocus}
@@ -182,13 +330,14 @@ function CommentComposer({ ui, id, draft, autofocus, busy }: { ui: CommentUI; id
         move: (key, target) => comments.moveQueued(id, key, target), editableMedia: true,
         resume: comments.canResumeQueue(id) ? () => comments.resumeQueue(id) : undefined
       } : undefined}
-      allowQueue steer={busy && id && active && active.canSteer && delivery(draft.text) ? { runtime: active.runtime, send: text => comments.steer(id, text) } : undefined}
+      allowQueue steer={busy && id && active && active.canSteer && delivery(draft.text) ? { runtime: active.runtime, send: text => { onSend?.(); return comments.steer(id, text); } } : undefined}
       stop={busy && id ? () => comments.stop(id) : undefined} submit={async (text, files) => {
         const any = mentionedAnyAgent(text, AGENT_ORDER);
         if (any && !runtime.agents.includes(any)) {
           throw new Error(AGENT_DISPLAY[any] + tr(" 已停用，请改选其他 Agent 或在设置中启用。", " is disabled. Choose another agent or enable it in settings."));
         }
         const choice = delivery(text);
+        onSend?.();
         await comments.send(text, files, id, choice, true, {
           selector: runtime.value, choices: id ? undefined : runtime.choices
         });
@@ -319,6 +468,50 @@ const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy,
   </div>;
 });
 
+const NEAR_END = 48;
+type Reading = { follow: { current: boolean }; toEnd: boolean; top: number; last?: string };
+const scrollEnd = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight);
+const scrollGap = (el: HTMLElement) => scrollEnd(el) - el.scrollTop;
+// Only the transcript moves; scrollIntoView would also drag the rail and the note.
+function placeTranscript(el: HTMLElement, reading: Reading) {
+  let top = scrollEnd(el);
+  if (!reading.toEnd) {
+    const rows = el.querySelectorAll<HTMLElement>(".miao-comment-message");
+    const row = rows[rows.length - 1];
+    if (row) top = Math.min(top, Math.max(0, row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop));
+  }
+  if (Math.abs(top - el.scrollTop) >= 1) el.scrollTop = top;
+  reading.top = el.scrollTop;
+}
+function trackReading(el: HTMLElement, reading: Reading) {
+  const moved = el.scrollTop - reading.top;
+  if (Math.abs(moved) < 1) return;
+  reading.top = el.scrollTop;
+  const gap = scrollGap(el);
+  // Shrinking content clamps scrollTop upward onto the end; that is not the reader leaving.
+  if (gap <= (moved < 0 ? 4 : NEAR_END)) reading.follow.current = reading.toEnd = true;
+  else reading.follow.current = false;
+}
+
+// In an open card the author row and empty space lead to the reply box. Message bodies are
+// left out so that double-clicking and dragging still select text.
+const REPLY_TARGETS = ".miao-comment-card, .miao-comment-head, .miao-comment-tools, .miao-comment-messages, " +
+  ".miao-comment-message, .miao-message-label, .miao-message-label > time, .miao-message-label > .miao-follow-badge, " +
+  ".miao-personal-note, .miao-turn-fold, .miao-turn-fold-head, .miao-turn-fold-head > time, " +
+  ".miao-answer-tools, .miao-reactions, .miao-unsent-draft, .miao-comment-footer";
+function focusReplyFrom(event: MouseEvent, target: Element) {
+  const card = event.currentTarget as HTMLElement;
+  if (event.detail > 1 || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+  if (!target.matches(REPLY_TARGETS) && !target.closest(".miao-message-label > strong")) return;
+  const box = target as HTMLElement;
+  if (box.offsetWidth > box.clientWidth && box.scrollHeight > box.clientHeight &&
+    event.clientX - box.getBoundingClientRect().left >= box.clientWidth) return; // scrollbar
+  const input = card.querySelector<HTMLElement>(".miao-comment-footer .miao-composer-input");
+  if (!input || input.ownerDocument.activeElement === input) return;
+  input.focus({ preventScroll: true });
+  try { setCaret(input, partsLength(readEditor(input).parts)); } catch { /* happy-dom selection */ }
+}
+
 type CardProps = {
   ui: CommentUI; thread: CommentThread; source: string | undefined; compact?: boolean; onActivate?: () => void;
   navigation?: { previous?: string; next?: string; jump: (id: string) => void };
@@ -357,33 +550,68 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
   const [large, setLarge] = useState(false);
   const [folded, setFolded] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const nearBottom = useRef(false);
+  const resting = compact && !selected && !resolved;
+  // Hosts without peekDraft still get the hint for a draft this card has already opened.
+  const opened = useRef<{ id: string; draft: Draft }>();
+  const replyDraft = !resolved && selected ? ui.draftFor(thread.id) : undefined;
+  if (replyDraft) opened.current = { id: thread.id, draft: replyDraft };
+  const restingDraft = () => ui.peekDraft ? ui.peekDraft(thread.id) : opened.current?.id === thread.id ? opened.current.draft : undefined;
+  const [reading] = useState<Reading>(() => ({ follow: { current: true }, toEnd: false, top: 0 }));
   const [away, setAway] = useState(false);
   const toggleSize = () => { focusReply.current = true; setLarge(value => !value); };
   const focusReply = useRef(false);
   useLayoutEffect(() => { focusReply.current = false; });
+  const lastId = visible.at(-1)?.id;
+  const syncReading = () => {
+    const el = messages.current;
+    if (!el) return;
+    // A manual scroll may land before its scroll event; honor it before following.
+    trackReading(el, reading);
+    if (reading.follow.current) placeTranscript(el, reading);
+    setAway(scrollGap(el) > NEAR_END);
+  };
+  const followEnd = () => {
+    const el = messages.current;
+    if (!el) return;
+    reading.follow.current = reading.toEnd = true;
+    placeTranscript(el, reading);
+    setAway(false);
+  };
   useLayoutEffect(() => {
     const el = messages.current;
     if (!selected || !el) return;
-    const rows = el.querySelectorAll<HTMLElement>(".miao-comment-message");
-    rows[rows.length - 1]?.scrollIntoView({ block: "start", inline: "nearest" });
-    setAway(false);
-  }, [selected, large, thread.messages.at(-1)?.id]);
+    reading.follow.current = true;
+    reading.toEnd = busy;
+    reading.last = lastId;
+    placeTranscript(el, reading);
+    setAway(scrollGap(el) > NEAR_END);
+  }, [selected, large]);
   useLayoutEffect(() => {
     const el = messages.current;
-    if (!compact || !el) return;
-    const scrollEnd = () => {
-      trackScroll(el, nearBottom, 48);
-      setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 48);
-    };
-    const observer = new ResizeObserver(scrollEnd);
+    if (!selected || !el) return;
+    if (reading.last !== lastId) {
+      reading.last = lastId;
+      trackReading(el, reading);
+      if (reading.follow.current) reading.toEnd = true;
+    }
+    syncReading();
+  });
+  useLayoutEffect(() => {
+    const el = messages.current;
+    if (!compact || !selected || !el) return;
+    const observer = new ResizeObserver(syncReading);
     observer.observe(el);
     for (const message of el.children) observer.observe(message);
     return () => observer.disconnect();
-  }, [compact, selected, large, visible.length, visible.at(-1)?.id]);
-  const open = () => { focusReply.current = true; onActivate?.(); comments.select(thread.id); };
-  const shown = folded && visible.length > 2 ? [visible[0]!, visible.at(-1)!] : visible;
-  const hiddenCount = folded && visible.length > 2 ? visible.length - 2 : 0;
+  }, [compact, selected, large, visible.length, lastId]);
+  const open = () => {
+    focusReply.current = true;
+    onActivate?.();
+    if (comments.selected !== thread.id) comments.select(thread.id);
+  };
+  const fold = folded && !selected && visible.length > 2;
+  const shown = fold ? [visible[0]!, visible.at(-1)!] : visible;
+  const hiddenCount = fold ? visible.length - 2 : 0;
   const anchor = useRef<{ row: HTMLElement; scroller: HTMLElement; top: number; scroll: number }>();
   const unfold = () => {
     const el = messages.current;
@@ -451,13 +679,16 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
   const heading = <><strong>{quote}</strong>{(comments.isOrphaned(thread) || (status && labels[status]())) && <span class={"miao-anchor-status " + (status ?? "orphaned")}>{labels[status ?? "orphaned"]()}</span>}</>;
   const card = <article data-comment-id={thread.id} class={"miao-comment-card" + (selected ? " is-selected" : "") + (compact && !selected ? " is-compact" : "") + (large && selected ? " is-enlarged" : "")}
     onKeyDown={blurComposer} onClick={event => {
-      const target = event.target as Element;
-      if (event.defaultPrevented || target.closest("button, summary, a, input, textarea, select, [role=button], .miao-edit-card")) return;
+      const node = event.target as Node;
+      const target = node.nodeType === 1 ? node as Element : node.parentElement;
+      if (!target || event.defaultPrevented || target.closest("button, summary, a, input, textarea, select, label, [role=button], .miao-edit-card")) return;
       const selection = event.currentTarget.ownerDocument.getSelection();
-      if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
+      if (selection && !selection.isCollapsed &&
+        (event.currentTarget.contains(selection.anchorNode) || event.currentTarget.contains(selection.focusNode))) return;
       const id = target.closest<HTMLElement>(".miao-reply-clamp")?.dataset.miaoMessage;
       if (id) setExpandedIds(ids => ({ ...ids, [id]: true }));
-      if (compact && !selected && !resolved) open();
+      if (resting) open();
+      else if (selected) focusReplyFrom(event, target);
     }}>
     <div class="miao-comment-head">
       {resolved ? <>
@@ -471,11 +702,7 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
         </> : <button type="button" class="miao-text-button" onClick={remove}>{tr("永久删除", "Delete permanently")}</button>}
       </> : <>
         <button type="button" class="miao-comment-title" onClick={() => ui.reveal(thread.id)} title={quote} aria-pressed={selected}>{heading}</button>
-        {compact && away && selected && <button type="button" class="miao-text-button miao-comment-jump" onClick={() => {
-          const rows = messages.current?.querySelectorAll<HTMLElement>(".miao-comment-message");
-          rows?.[rows.length - 1]?.scrollIntoView({ block: "start" });
-          setAway(false);
-        }}>{tr("↓ 最新", "↓ Latest")}</button>}
+        {compact && away && selected && <button type="button" class="miao-text-button miao-comment-jump" onClick={followEnd}>{tr("↓ 最新", "↓ Latest")}</button>}
         {selected && <IconButton icon={large ? "close" : "expand"} label={large ? tr("退出放大视图", "Exit expanded view") : tr("放大查看", "Expand")} onClick={toggleSize} />}
         {selected && !large && navigation && compact && <>
           <IconButton icon="up" label={tr("上一条评论", "Previous comment")} disabled={!navigation.previous} onClick={() => navigation.previous && navigation.jump(navigation.previous)} />
@@ -485,18 +712,20 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
       </>}
     </div>
     {rebound}
-    <div class={"miao-comment-messages" + (shown.length > 12 ? " miao-long-transcript" : "")} ref={messages}
-      onClickCapture={event => preserveReadingPosition(event, nearBottom, 48)}
-      onMouseUp={selectionQuote.onMouseUp} onKeyUp={selectionQuote.onKeyUp} onScroll={compact ? event => {
+    <div class={"miao-comment-messages" + (!resting && shown.length > 12 ? " miao-long-transcript" : "")} ref={messages}
+      onClickCapture={selected ? event => preserveReadingPosition(event, reading.follow, NEAR_END) : undefined}
+      onMouseUp={selectionQuote.onMouseUp} onKeyUp={selectionQuote.onKeyUp} onScroll={selected ? event => {
       const el = event.currentTarget;
-      trackScroll(el, nearBottom, 48);
-      setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 48);
+      trackReading(el, reading);
+      setAway(scrollGap(el) > NEAR_END);
     } : undefined}>
       {selectionQuote.popup}
-      {shown.map((item, index) => {
+      {resting && <CompactPreview thread={thread} busy={busy} runner={comments.active.get(thread.id)?.runtime?.agent}
+        queued={comments.queues?.get(thread.id)?.length ?? 0} draft={visible.length ? restingDraft() : undefined} />}
+      {!resting && shown.map((item, index) => {
         const streaming = busy && item === visible.at(-1) && item.role === "assistant" && !item.status;
         const edit = item.editRecord;
-        const long = !streaming && item.role === "assistant" && item.text.length > 220 && !expandedIds[item.id];
+        const long = !selected && !streaming && item.role === "assistant" && item.text.length > 220 && !expandedIds[item.id];
         return <Fragment key={item.id}>
           {index === 1 && hiddenCount > 0 && <button type="button" class="miao-text-button miao-fold-replies"
             onClick={unfold}>{tr(`查看之前的 ${hiddenCount} 条回复`, hiddenCount === 1 ? "Show earlier reply" : `Show ${hiddenCount} earlier replies`)}</button>}
@@ -507,10 +736,10 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
             clamp={long} compact={compact && !selected} />
         </Fragment>;
       })}
-      {!visible.length ? null : !visible.slice(1).length && !busy && ui.draftFor(thread.id).text.trim()
+      {resting || !visible.length ? null : !visible.slice(1).length && !busy && ui.draftFor(thread.id).text.trim()
         ? <p class="miao-unsent-draft">{tr("有未发出的草稿", "Unsent draft")}</p> : null}
     </div>
-    {!resolved && selected && <CommentComposer ui={ui} id={thread.id} draft={ui.draftFor(thread.id)} autofocus={focusReply.current} busy={busy} />}
+    {replyDraft && <CommentComposer ui={ui} id={thread.id} draft={replyDraft} autofocus={focusReply.current} busy={busy} onSend={followEnd} />}
   </article>;
   if (!large || !selected) return card;
   return <div class="miao-discussion miao-comment-enlarge" role="dialog" aria-label={tr("评论详情", "Comment details")}

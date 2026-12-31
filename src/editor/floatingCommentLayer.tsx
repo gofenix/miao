@@ -7,6 +7,7 @@ import type { CommentThread, Range, TextAnchor } from "../core/types";
 import { commentComposerInput, commentDraftFilled } from "../ui/shared";
 import { commentLabel, commentRail, commentScrollBehavior, orderVisibleComments, type CommentBridge, type VisibleComment } from "./commentRail";
 import { documentCommentOrder, type CommentAnchorBox } from "./layout";
+import { commentRevealBox, commentRevealDelta, commentRevealMargin } from "./readingCommentLayer";
 import { SelectionToolbar, type ToolbarPosition } from "./selection";
 type DisplayAnchor = Range & { id: string; mode: "draft" | "open" | "selected" };
 function sameDecorations(a: DisplayAnchor[], b: DisplayAnchor[]): boolean {
@@ -151,6 +152,7 @@ class FloatingCommentLayer {
     this.destroyed = true;
     layers.delete(this.view.dom);
     if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
+    if (this.reflowFrame != null) this.win.cancelAnimationFrame(this.reflowFrame);
     this.observer.disconnect();
     this.titleObserver.disconnect();
     this.bindTitle(undefined);
@@ -282,7 +284,7 @@ class FloatingCommentLayer {
     const mark = target.closest?.<HTMLElement>("[data-miao-thread]");
     if (mark && this.view.contentDOM.contains(mark)) {
       const id = mark.dataset.miaoThread;
-      if (id && id !== "draft") this.select(id);
+      if (id && id !== "draft") this.select(id, true);
       return;
     }
     const { comments } = this.bridge.ui();
@@ -341,22 +343,126 @@ class FloatingCommentLayer {
       return;
     }
     const thread = threads[0];
-    if (thread) this.select(thread.id);
+    if (thread) this.select(thread.id, true);
   };
-  private select = (id: string) => {
-    this.bridge.ui().comments.selectInRail(id);
+  // Activation only expands the comment. The note keeps its focus and scroll
+  // position; a clicked card focuses its own composer.
+  private select = (id: string, fromMark = false) => {
+    const { comments } = this.bridge.ui();
+    const expanding = fromMark && this.active() &&
+      !comments.railExpanded(this.view.dom.clientWidth >= this.bridge.wideThreshold());
+    this.clearReflowReveal();
+    comments.selectInRail(id);
     this.bridge.avoidChat();
-    this.focusComment();
-  };
-  private focusComment(): void {
     if (this.destroyed) return;
     if (this.frame != null) this.win.cancelAnimationFrame(this.frame);
     this.frame = undefined;
     this.draw();
-    commentComposerInput(this.el)?.focus({ preventScroll: true });
-    if (this.view.hasFocus) this.view.contentDOM.blur();
+    if (expanding && comments.selected === id) this.scheduleReflowReveal(id);
+  };
+  private scheduleReflowReveal(id: string): void {
+    this.reflowReveal = id;
+    this.reflowScroll = this.view.scrollDOM.scrollTop;
+    if (this.reflowFrame != null) this.win.cancelAnimationFrame(this.reflowFrame);
+    this.reflowFrame = this.win.requestAnimationFrame(() => {
+      this.reflowFrame = undefined;
+      this.revealReflow(2);
+    });
+  }
+  private clearReflowReveal(): void {
+    this.reflowReveal = undefined;
+    if (this.reflowFrame != null) this.win.cancelAnimationFrame(this.reflowFrame);
+    this.reflowFrame = undefined;
+  }
+  private revealReflow(remaining: number): void {
+    const id = this.reflowReveal, { comments } = this.bridge.ui(), { view } = this;
+    if (!id || this.destroyed || !this.active() || comments.selected !== id) {
+      this.reflowReveal = undefined;
+      return;
+    }
+    // A later scroll, jump, or selection change owns the viewport.
+    if (Math.abs(view.scrollDOM.scrollTop - this.reflowScroll) >= 1) {
+      this.reflowReveal = undefined;
+      return;
+    }
+    const thread = comments.threads.find(item => item.id === id);
+    if (!thread || thread.anchor.target === "document") {
+      this.reflowReveal = undefined;
+      return;
+    }
+    const scroller = view.scrollDOM;
+    const viewport = () => {
+      const { top, bottom } = scroller.getBoundingClientRect();
+      return { top, bottom: scroller.clientHeight ? top + scroller.clientHeight : bottom };
+    };
+    const card = () => {
+      const rect = this.el.querySelector(`[data-miao-placement="${CSS.escape(id)}"]`)?.getBoundingClientRect();
+      return rect && rect.height > 0 ? rect : undefined;
+    };
+    if (thread.anchor.target === "title") {
+      const title = this.findTitle();
+      const rect = title && scroller.contains(title) ? title.getBoundingClientRect() : undefined;
+      const box = card();
+      if ((!rect?.height || !box) && remaining > 1) {
+        this.reflowFrame = this.win.requestAnimationFrame(() => {
+          this.reflowFrame = undefined;
+          this.revealReflow(remaining - 1);
+        });
+        return;
+      }
+      this.reflowReveal = undefined;
+      if (!rect?.height) return;
+      const delta = commentRevealDelta(commentRevealBox(rect, box), viewport());
+      if (delta == null) return;
+      scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + delta), behavior: "instant" });
+      this.schedule();
+      return;
+    }
+    const range = resolveAnchor(thread.anchor, view.state.doc.toString()).range;
+    if (!range) {
+      this.reflowReveal = undefined;
+      return;
+    }
+    view.requestMeasure({
+      read: () => {
+        if (this.reflowReveal !== id || comments.selected !== id) return;
+        const coords = view.coordsAtPos(range.from);
+        const box = card();
+        if (!coords || (!box && remaining > 1)) return;
+        const delta = commentRevealDelta(commentRevealBox(coords, box), viewport());
+        return { top: delta == null ? undefined : Math.max(0, scroller.scrollTop + delta) };
+      },
+      write: measured => {
+        if (this.reflowReveal !== id || comments.selected !== id) return;
+        if (Math.abs(scroller.scrollTop - this.reflowScroll) >= 1) {
+          this.reflowReveal = undefined;
+          return;
+        }
+        if (!measured) {
+          if (remaining > 1) this.reflowFrame = this.win.requestAnimationFrame(() => {
+            this.reflowFrame = undefined;
+            this.revealReflow(remaining - 1);
+          });
+          else this.reflowReveal = undefined;
+          return;
+        }
+        // Reflow can land after the first measurement while the mark still looks visible.
+        if (measured.top == null && remaining > 1) {
+          this.reflowFrame = this.win.requestAnimationFrame(() => {
+            this.reflowFrame = undefined;
+            this.revealReflow(remaining - 1);
+          });
+          return;
+        }
+        this.reflowReveal = undefined;
+        if (measured.top == null) return;
+        scroller.scrollTo({ top: measured.top, behavior: "instant" });
+        this.schedule();
+      }
+    });
   }
   jump = (id: string) => {
+    this.clearReflowReveal();
     const { comments } = this.bridge.ui(), { view } = this;
     const thread = id === "draft" ? comments.draft : comments.threads.find(item => item.id === id);
     if (!thread || !this.active()) return;
@@ -365,13 +471,19 @@ class FloatingCommentLayer {
       comments.nudgeRailReveal();
     } else if (comments.threads.find(item => item.id === id)?.resolvedAt == null) this.select(id);
     const behavior = commentScrollBehavior(this.win);
-    if (thread.anchor.target === "document") {
-      view.scrollDOM.scrollTo({ top: 0, behavior });
-      this.schedule();
-      return;
-    }
+    // Whole-note comments stay pinned in the rail at any scroll position.
+    if (thread.anchor.target === "document") return;
+    const scroller = view.scrollDOM;
+    const revealTop = (box: { top: number; bottom: number }) => {
+      const { top, bottom } = scroller.getBoundingClientRect();
+      const delta = commentRevealDelta(box, { top, bottom: scroller.clientHeight ? top + scroller.clientHeight : bottom });
+      return delta == null ? undefined : Math.max(0, scroller.scrollTop + delta);
+    };
     if (thread.anchor.target === "title") {
-      this.findTitle()?.scrollIntoView({ block: "center", behavior });
+      const title = this.findTitle();
+      const rect = title && scroller.contains(title) ? title.getBoundingClientRect() : undefined;
+      const top = rect?.height ? revealTop(rect) : undefined;
+      if (top != null) scroller.scrollTo({ top, behavior });
       return;
     }
     const { doc } = view.state;
@@ -385,15 +497,13 @@ class FloatingCommentLayer {
         read: () => {
           if (!current()) return;
           const coords = view.coordsAtPos(range.from);
-          if (!coords) return;
-          const scroller = view.scrollDOM;
-          const center = (coords.top + coords.bottom) / 2;
-          return scroller.scrollTop + center - scroller.getBoundingClientRect().top - scroller.clientHeight / 2;
+          if (coords) return { top: revealTop(coords) };
         },
-        write: top => {
+        write: measured => {
           if (!current()) return;
-          if (top != null) {
-            view.scrollDOM.scrollTo({ top, behavior: rendered ? behavior : "instant" });
+          if (measured) {
+            if (measured.top == null) return;
+            scroller.scrollTo({ top: measured.top, behavior: rendered ? behavior : "instant" });
             this.schedule();
           } else if (remaining > 1) this.win.requestAnimationFrame(() => measure(remaining - 1));
         }
@@ -401,7 +511,7 @@ class FloatingCommentLayer {
     };
     if (!rendered) {
       // Let CM6 mount and scroll to the target before correcting its measured position.
-      view.dispatch({ effects: EditorView.scrollIntoView(range.from, { y: "center" }) });
+      view.dispatch({ effects: EditorView.scrollIntoView(range.from, { y: "nearest", yMargin: commentRevealMargin }) });
     }
     // Opening the rail changes line wrapping before the next measurement.
     this.win.requestAnimationFrame(() => measure(3));
@@ -628,12 +738,13 @@ class FloatingCommentLayer {
       const left = Math.max(8, Math.min(picking.left, (this.el.clientWidth || 240) - 228));
       const top = Math.max(8, Math.min(picking.top, (this.el.clientHeight || 240) - 160));
       nodes.push(<div class="miao-overlap-picker" key="overlap" style={{ top, left }} role="menu" aria-label={tr("此处有多条评论", "Multiple comments here")}
+        onMouseDown={event => event.preventDefault()}
         onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); this.overlap = undefined; this.schedule(); } }}>
         <strong>{tr("此处有多条评论", "Multiple comments here")}</strong>
         {picking.ids.map(id => {
           const item = comments.threads.find(thread => thread.id === id);
           const label = item ? commentLabel(item) : tr("评论", "Comment");
-          return <button type="button" key={id} title={label} onClick={() => { this.overlap = undefined; this.select(id); }}>{label}</button>;
+          return <button type="button" key={id} title={label} onClick={() => { this.overlap = undefined; this.select(id, true); }}>{label}</button>;
         })}
       </div>);
     }
@@ -654,4 +765,7 @@ class FloatingCommentLayer {
   private observed = new Set<Element>();
   private hovered?: string;
   private overlap?: { ids: string[]; top: number; left: number };
+  private reflowReveal?: string;
+  private reflowScroll = 0;
+  private reflowFrame?: number;
 }

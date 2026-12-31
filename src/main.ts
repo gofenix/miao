@@ -67,7 +67,7 @@ import { COMMENT_VIEW, CHAT_VIEW, CommentSidebarView, VaultChatView, mountFloati
 import { Draft, DraftStore, type UIActions } from "./ui/shared";
 import { vaultNoteSource } from "./ui/noteMention";
 import type { ChatProps } from "./ui/chat";
-import type { CommentUI } from "./ui/comments";
+import { reopenComment, type CommentUI } from "./ui/comments";
 import type { FloatingGeometry } from "./ui/floatingChat";
 function askPermission(app: import("obsidian").App, ask: PermissionAsk): Promise<boolean> {
   return new Promise(resolve => {
@@ -1080,7 +1080,6 @@ export default class MiaoPlugin extends Plugin {
       this.undoNotice = undefined;
       this.undoTarget = undo;
     }
-    if (undo && !this.announcedUndo.has(undo) && this.comments.threads.some(t => !this.comments.isHistorical(t))) this.announcedUndo.add(undo);
     if (undo && !this.announcedUndo.has(undo)) {
       this.announcedUndo.add(undo);
       const path = this.comments.path;
@@ -1092,7 +1091,7 @@ export default class MiaoPlugin extends Plugin {
       const toast = this.undoNotice = new Notice(fragment, 6500);
       button.onclick = () => {
         if (this.comments.path === path && this.comments.resolveUndo === undo) {
-          void this.comments.undoResolve().then(() => this.revealComment(undo.id)).catch(this.report);
+          void reopenComment({ comments: this.comments, reveal: this.revealComment }, undo.id).catch(this.report);
         }
         toast.hide();
       };
@@ -1120,9 +1119,10 @@ export default class MiaoPlugin extends Plugin {
       stale.delete(action);
 
       const activeCount = view.file?.path === this.comments.path ? count : 0;
-      const hasRail = activeCount || (view.file?.path === this.comments.path && (this.comments.draft || this.comments.parkedDrafts.length));
+      const hasOpen = activeCount || (view.file?.path === this.comments.path && (this.comments.draft || this.comments.parkedDrafts.length));
+      const hasRail = hasOpen || (view.file?.path === this.comments.path && this.comments.threads.length > 0);
       const expanded = !!hasRail && this.comments.railExpanded(this.isWide(view));
-      const label = hasRail ? tr(
+      const label = hasOpen ? tr(
         `${expanded ? "收起" : "展开"}评论栏（${activeCount} 条进行中）`,
         `${expanded ? "Collapse" : "Expand"} comments (${activeCount} active)`
       ) : tr("查看历史评论", "View comment history");
@@ -1154,7 +1154,7 @@ export default class MiaoPlugin extends Plugin {
       await this.comments.open(file?.path);
       if (file?.path !== this.comments.path) return;
     }
-    if (!this.comments.draft && !this.comments.parkedDrafts.length && !this.comments.threads.some(thread => !this.comments.isHistorical(thread))) { this.showComments(); return; }
+    if (!this.comments.draft && !this.comments.parkedDrafts.length && !this.comments.threads.length) { this.showComments(); return; }
     const next = !this.comments.railExpanded(this.isWide(view));
     this.comments.setRailExpanded(next);
     if (next) this.avoidFloatingChat();
@@ -1920,6 +1920,7 @@ export default class MiaoPlugin extends Plugin {
       this.chatDraft(this.chat.session?.id).quote(text);
       void this.setShape(this.shape === "docked" ? "docked" : "expanded").catch(this.report);
     },
+    peekDraft: key => this.commentDrafts.get(key)?.draft ?? (this.drafts?.has("comment:" + key) ? this.commentProps().draftFor(key) : undefined),
     draftFor: (key, initial) => {
       let entry = this.commentDrafts.get(key);
       if (!entry) {

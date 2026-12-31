@@ -37,6 +37,66 @@ function historyFixture(threads: CommentThread[]) {
   return { comments, save, releaseDraft };
 }
 
+async function sparseFixture(ids: string[]) {
+  const { comments } = historyFixture(ids.map(id => thread(id)));
+  await comments.open("note.md");
+  const bridge: CommentBridge = {
+    ui: () => ({ comments } as CommentUI), wideThreshold: () => 860, avoidChat: vi.fn(), bottomReserve: () => 0
+  };
+  const layer = { querySelectorAll: () => [] } as unknown as HTMLElement;
+  const heights = new Map(ids.map(id => [id, 100]));
+  const select = vi.fn((id: string) => comments.selectInRail(id)), jump = vi.fn();
+  type Card = { props: { "data-miao-placement": string; style: { top?: number };
+    children: { props: { onActivate: () => void; navigation?: { jump: (id: string) => void } } } } };
+  // Cards occupy 46..646 by default, a 600px span.
+  const draw = (ys: Record<string, number>, max = 646) => {
+    const anchors = ids.map(id => ({ id, top: ys[id]!, bottom: ys[id]! + 20 }));
+    const visible = comments.threads.filter(t => ys[t.id]! + 20 > 0 && ys[t.id]! < 650)
+      .map(t => ({ id: t.id, thread: t, selected: comments.selected === t.id, anchor: ys[t.id]! }));
+    const [rail] = commentRail(layer, bridge, ids.join(" "), {
+      cardHeights: heights, visible, order: ids, anchors, viewport: { top: 0, bottom: 650 }, documentScrollTop: 1000,
+      expanded: true, hasDraft: false, resolvedCount: 0, min: 4, max, select, jump
+    });
+    const cards = rail!.props.children as Card[];
+    const card = (id: string) => cards.find(item => item.props["data-miao-placement"] === id)!;
+    return { packed: rail!.props.scroll.packed as boolean, height: rail!.props.scroll.height as number,
+      top: (id: string) => card(id).props.style.top, inner: (id: string) => card(id).props.children.props };
+  };
+  return { comments, bridge, heights, select, jump, draw };
+}
+
+async function mountedRail(threads: CommentThread[], max = 700) {
+  const { comments } = historyFixture(threads);
+  await comments.open("note.md");
+  const layer = document.createElement("div");
+  document.getSelection()?.removeAllRanges();
+  document.body.append(layer);
+  const drafts = new Map<string, Draft>();
+  const ui: CommentUI = {
+    comments, runtime: new RuntimeSelection({ pi: vi.fn() }, { agent: "pi", model: "", thinking: "" }, vi.fn()),
+    draftFor: key => { if (!drafts.has(key)) drafts.set(key, new Draft("")); return drafts.get(key)!; },
+    sendToAgent: false, remove: vi.fn(), quoteChat: vi.fn(), reveal: vi.fn(),
+    actions: { attach: vi.fn(), remove: vi.fn(), report: vi.fn() }
+  };
+  const bridge: CommentBridge = { ui: () => ui, wideThreshold: () => 860, avoidChat: vi.fn(), bottomReserve: () => 0 };
+  const jump = vi.fn();
+  const select = vi.fn((id: string) => { comments.selectInRail(id); draw(); });
+  const draw = () => {
+    const open = comments.threads.filter(t => !comments.isHistorical(t));
+    render(commentRail(layer, bridge, threads.map(t => t.id).join(" "), {
+      visible: open.map((t, i) => ({ id: t.id, thread: t, selected: comments.selected === t.id, anchor: 60 + i * 120 })),
+      order: open.map(t => t.id), anchors: [], viewport: { top: 0, bottom: 700 }, expanded: comments.railExpanded(true),
+      hasDraft: !!comments.draft, resolvedCount: comments.threads.length - open.length, min: 4, max, select, jump
+    }), layer);
+  };
+  const find = (selector: string) => layer.querySelector<HTMLButtonElement>(selector)!;
+  const click = (selector: string) => act(() => find(selector).click());
+  const redraw = () => act(draw);
+  redraw();
+  return { comments, ui, layer, bridge, select, jump, find, click, redraw,
+    dispose: () => { act(() => render(null, layer)); layer.remove(); comments.dispose(); } };
+}
+
 describe("document comment rail", () => {
   const viewport = { top: 100, bottom: 400 };
 
@@ -357,6 +417,106 @@ describe("document comment rail", () => {
     expect(packed.find(item => item.id === "visible")?.top).toBe(120);
   });
 
+  it("selects a card in place and keeps jump for explicit navigation", async () => {
+    const f = await sparseFixture(["a", "b"]);
+    f.draw({ a: 100, b: 300 }).inner("a").onActivate();
+    expect(f.select).toHaveBeenCalledExactlyOnceWith("a");
+    expect(f.bridge.avoidChat).toHaveBeenCalledOnce();
+    expect(f.jump).not.toHaveBeenCalled();
+    f.draw({ a: 100, b: 300 }).inner("a").navigation!.jump("b");
+    expect(f.jump).toHaveBeenCalledExactlyOnceWith("b");
+  });
+
+  it("lifts a lone selected card at the bottom edge and lets it leave with its anchor", async () => {
+    const f = await sparseFixture(["a"]);
+    expect(f.draw({ a: 620 }).top("a")).toBe(574);
+    f.comments.selectInRail("a");
+    f.heights.set("a", 260);
+    const lifted = f.draw({ a: 620 });
+    expect(lifted.packed).toBe(false);
+    expect(lifted.top("a")! + 260).toBe(lifted.height);
+    // The last pixels of the note sit below the rail's card area.
+    expect(f.draw({ a: 648 }).top("a")).toBe(340);
+    expect(f.draw({ a: 200 }).top("a")).toBe(154);
+    expect(f.draw({ a: -10 }).top("a")).toBe(-56);
+    expect(f.draw({ a: -100 }).top("a")).toBe(-146);
+    expect(f.draw({ a: -200 }).top("a")).toBe(-246);
+    expect(f.draw({ a: 700 }).top("a")).toBe(654);
+    expect(f.jump).not.toHaveBeenCalled();
+  });
+
+  it("lifts a selected card among neighbors without reordering or overlapping them", async () => {
+    const f = await sparseFixture(["a", "b", "c"]);
+    const ys = { a: 100, b: 450, c: 620 };
+    f.draw(ys);
+    f.comments.selectInRail("c");
+    f.heights.set("c", 300);
+    const last = f.draw(ys);
+    expect(last.packed).toBe(false);
+    expect([last.top("a"), last.top("b"), last.top("c")]).toEqual([54, 192, 300]);
+    expect(last.top("c")! + 300).toBe(last.height);
+
+    f.heights.set("c", 100);
+    f.comments.selectInRail("b");
+    f.heights.set("b", 300);
+    const middle = f.draw(ys);
+    expect(middle.packed).toBe(false);
+    expect(middle.top("b")).toBe(300);
+    expect(middle.top("c")).toBe(608);
+
+    const gone = f.draw({ a: -400, b: -150, c: 300 });
+    expect(gone.top("b")).toBe(-196);
+    expect(gone.top("c")).toBe(254);
+    expect(f.jump).not.toHaveBeenCalled();
+  });
+
+  it("keeps the sparse layout while a selected card grows and shrinks", async () => {
+    const f = await sparseFixture(["a", "b", "c"]);
+    const ys = { a: 60, b: 180, c: 300 };
+    for (const id of ["a", "b", "c"]) f.heights.set(id, 110);
+    const draw = () => f.draw(ys, 446);
+    expect(draw().packed).toBe(false);
+    f.comments.selectInRail("b");
+    f.heights.set("b", 300);
+    const grown = draw();
+    expect(grown.packed).toBe(false);
+    for (const id of ["a", "b", "c"]) expect(grown.top(id)).toBeTypeOf("number");
+    f.comments.select(undefined);
+    // The cached height can lag one frame behind deselection.
+    expect(draw().packed).toBe(false);
+    f.heights.set("b", 110);
+    expect(draw().packed).toBe(false);
+  });
+
+  it("holds a clicked card in a dense list and moves only enough to show its reply box", async () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    const r = await mountedRail(ids.map(id => thread(id)), 346);
+    try {
+      const list = r.find(".miao-rail-scroll");
+      expect(list.classList.contains("is-packed")).toBe(true);
+      const size = (id: string) => r.comments.selected === id ? 200 : 100;
+      const cards = ids.map(id => r.find(`[data-miao-placement="${id}"]`));
+      Object.defineProperty(list, "clientHeight", { value: 300 });
+      cards.forEach((card, i) => Object.defineProperties(card, {
+        offsetTop: { get: () => ids.slice(0, i).reduce((sum, id) => sum + size(id), 0) },
+        offsetHeight: { get: () => size(ids[i]!) }
+      }));
+      r.comments.selectInRail("b");
+      r.redraw();
+      list.scrollTop = 250;
+      // c sits 50px below the list top; collapsing b must not move it.
+      r.click('[data-comment-id="c"] .miao-comment-messages');
+      expect(r.select).toHaveBeenCalledExactlyOnceWith("c");
+      expect(list.scrollTop).toBe(150);
+      list.scrollTop = 150;
+      // d stays 150px down, so its expanded reply box needs 50px more.
+      r.click('[data-comment-id="d"] .miao-comment-messages');
+      expect(list.scrollTop).toBe(200);
+      expect(r.jump).not.toHaveBeenCalled();
+      expect(r.ui.reveal).not.toHaveBeenCalled();
+    } finally { r.dispose(); }
+  });
+
   it("switches to local history without losing scroll, an in-progress queue edit or the original reply draft", async () => {
     const { comments } = historyFixture([thread("first"), thread("last"), thread("older", 1), thread("newest", 2)]);
     await comments.open("note.md");
@@ -378,11 +538,16 @@ describe("document comment rail", () => {
     }), layer));
     const find = (selector: string) => layer.querySelector<HTMLButtonElement>(selector)!;
     const click = (selector: string) => act(() => find(selector).click());
-    const current = ".miao-rail-menu .miao-rail-count", history = ".miao-rail-history-tab";
+    const current = ".miao-rail-tabs .miao-rail-current-tab", history = ".miao-rail-tabs .miao-rail-history-tab";
+    const index = ".miao-rail-index-menu .miao-rail-index-button";
     try {
       draw();
       expect(find(".miao-comment-rail")).toBeTruthy();
       expect(find(current).textContent).toContain("评论 (2)");
+      expect(find(index).getAttribute("aria-label")).toBe("评论索引");
+      expect(find(".miao-rail-tabs").contains(find(index))).toBe(false);
+      click(current);
+      expect(document.querySelector(".miao-rail-index")).toBeNull();
       expect(find(history).textContent).toBe("历史 (2)");
       expect(find(".miao-rail-history")).toBeNull();
       expect(find(".miao-rail-jump")).toBeTruthy();
@@ -391,8 +556,9 @@ describe("document comment rail", () => {
       click('[aria-label="编辑待发送消息"]');
       const area = layer.querySelector<HTMLElement>(".miao-composer-input")!;
       act(() => { area.replaceChildren(document.createTextNode("unsaved edit")); area.dispatchEvent(new InputEvent("input")); });
-      click(current);
+      click(index);
       expect(document.querySelector(".miao-rail-index")).toBeTruthy();
+      expect(find(index).getAttribute("aria-expanded")).toBe("true");
       click(history);
       expect(document.querySelector(".miao-rail-index")).toBeNull();
       expect(find(history).getAttribute("aria-pressed")).toBe("true");
@@ -409,7 +575,6 @@ describe("document comment rail", () => {
       expect(list.scrollTop).toBe(26);
       click(current);
       expect(find(".miao-rail-history")).toBeNull();
-      if (document.querySelector(".miao-rail-index")) click(current);
       expect(document.querySelector(".miao-rail-index")).toBeNull();
       expect(find(".miao-rail-scroll")).toBe(scroll);
       expect(scroll.scrollTop).toBe(52);
@@ -419,9 +584,16 @@ describe("document comment rail", () => {
       expect(draft.text).toBe("draft");
       expect(jump).not.toHaveBeenCalled();
       expect(bridge.avoidChat).not.toHaveBeenCalled();
-      click(current);
+      click(index);
       act(() => document.querySelector<HTMLButtonElement>(".miao-rail-index button")!.click());
       expect(jump).toHaveBeenCalledWith("first");
+      expect(document.querySelector(".miao-rail-index")).toBeNull();
+      click(history);
+      click(index);
+      expect(find(".miao-rail-history")).toBeTruthy();
+      act(() => document.querySelectorAll<HTMLButtonElement>(".miao-rail-index button")[1]!.click());
+      expect(jump).toHaveBeenLastCalledWith("last");
+      expect(find(".miao-rail-history")).toBeNull();
 
       click(history);
       const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
@@ -450,7 +622,10 @@ describe("document comment rail", () => {
       await comments.remove("older");
       await comments.remove("newest");
       draw();
-      expect(find(history)).toBeNull();
+      // The history tab is fixed and explains an empty list.
+      expect(find(history).textContent).toBe("历史 (0)");
+      expect(find(".miao-rail-history").textContent).toBe("暂无历史评论");
+      click(current);
       expect(find(".miao-rail-history")).toBeNull();
       expect(find(current).getAttribute("aria-pressed")).toBe("true");
       await comments.setResolved("last", true);
@@ -464,7 +639,7 @@ describe("document comment rail", () => {
     }
   });
 
-  it("renders no chrome for history-only notes and shows a jump once an offscreen rail is expanded", async () => {
+  it("renders no chrome without comments, a history entry for history-only notes and a jump in an offscreen rail", async () => {
     const { comments } = historyFixture([thread("below"), thread("historical", 8)]);
     await comments.open("note.md");
     const bridge: CommentBridge = {
@@ -477,7 +652,11 @@ describe("document comment rail", () => {
       expanded: false, hasDraft: false, resolvedCount: 1,
       min: 4, max: 296, select: vi.fn(), jump: vi.fn()
     };
-    expect(commentRail(layer, bridge, "", { ...options, order: [] })).toEqual([]);
+    expect(commentRail(layer, bridge, "", { ...options, order: [], resolvedCount: 0 })).toEqual([]);
+    const entries = commentRail(layer, bridge, "", { ...options, order: [] });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.props.class).toBe("miao-rail-toggle");
+    expect(entries[0]!.props["aria-label"]).toBe("查看历史评论，共 1 条");
     const [toggle] = commentRail(layer, bridge, "", options);
     expect(toggle?.props["aria-label"]).toBe("展开评论栏，共 1 条评论");
     toggle?.props.onClick();
@@ -487,6 +666,50 @@ describe("document comment rail", () => {
     expect(jump?.props.children).toBe("↓ 下一条评论");
     jump?.props.onClick();
     expect(options.jump).toHaveBeenCalledWith("below");
+  });
+
+  it("opens history-only notes in the same rail and restores or undoes there", async () => {
+    const r = await mountedRail([thread("old", 10), thread("recent", 20)]);
+    const { comments, find, click, redraw } = r;
+    try {
+      expect(comments.railExpanded(true)).toBe(false);
+      expect(find(".miao-comment-rail")).toBeNull();
+      click(".miao-rail-toggle");
+      expect(comments.railExpanded(false)).toBe(true);
+      expect(r.bridge.avoidChat).toHaveBeenCalledOnce();
+      redraw();
+      const rail = find(".miao-comment-rail");
+      expect(find(".miao-rail-history-tab").getAttribute("aria-pressed")).toBe("true");
+      expect(find(".miao-rail-index-button").disabled).toBe(true);
+      expect(Array.from(find(".miao-rail-history").querySelectorAll<HTMLElement>("[data-comment-id]"), el => el.dataset.commentId))
+        .toEqual(["recent", "old"]);
+      click(".miao-rail-current-tab");
+      expect(find(".miao-rail-empty").textContent).toBe("暂无进行中的评论");
+      click(".miao-rail-history-tab");
+
+      click('.miao-rail-history [data-comment-id="recent"] button');
+      await vi.waitFor(() => expect(r.ui.reveal).toHaveBeenCalledWith("recent"));
+      redraw();
+      expect(find(".miao-comment-rail")).toBe(rail);
+      expect(find(".miao-rail-history")).toBeNull();
+      expect(find('[data-miao-placement="recent"] .is-selected')).toBeTruthy();
+      expect(find(".miao-rail-index-button").disabled).toBe(false);
+
+      await comments.setResolved("recent", true);
+      redraw();
+      expect(find(".miao-comment-rail")).toBeNull();
+      expect(comments.resolveUndo?.id).toBe("recent");
+      await comments.undoResolve();
+      redraw();
+      expect(find('[data-miao-placement="recent"] .is-selected')).toBeTruthy();
+
+      await comments.setResolved("recent", true);
+      redraw();
+      click(".miao-rail-toggle");
+      redraw();
+      click('[aria-label="收起评论栏"]');
+      expect(comments.railExpanded(true)).toBe(false);
+    } finally { r.dispose(); }
   });
 });
 

@@ -96,7 +96,7 @@ it("opens a reaction picker, preserves selected emoji, and keeps edit and delete
   } finally { dispose(); }
 });
 
-it("hides clipped answer tools on unselected cards and keeps a compact personal badge", async () => {
+it("hides answer tools on unselected cards and keeps a compact personal badge", async () => {
   const personal = message("user", "只给自己看");
   personal.personal = true;
   const reply = message("assistant", "一段足够长的回答，用来露出复制和引用");
@@ -105,19 +105,22 @@ it("hides clipped answer tools on unselected cards and keeps a compact personal 
   try {
     expect(host.querySelector(".miao-comment-card.is-selected")).toBeNull();
     expect(host.querySelector(".miao-personal-note")?.textContent).toBe("仅自己可见");
-    expect(host.querySelector(".miao-answer-tools")).toBeTruthy();
-    comments.select("discussion");
+    expect(host.querySelector(".miao-answer-tools, .miao-message-actions, .miao-composer-input")).toBeNull();
+    act(() => comments.select("discussion"));
     expect(host.querySelector(".miao-comment-card.is-selected")).toBeTruthy();
     expect(host.querySelector(".miao-answer-tools")).toBeTruthy();
+    // Selection from outside the card leaves focus where it was.
+    expect(document.activeElement).not.toBe(host.querySelector(".miao-composer-input"));
   } finally { dispose(); }
 });
 
-it.each([".miao-message-label strong", ".miao-markdown", ".miao-comment-messages"])(
+it.each([".miao-message-label strong", ".miao-comment-preview", ".miao-comment-message + .miao-comment-message .miao-comment-preview",
+  ".miao-comment-preview-meta", ".miao-comment-messages", ".miao-comment-head", ".miao-comment-card"])(
   "opens a compact comment for reply when clicking %s", async selector => {
     const reply = message("assistant", "已重写第三节。");
     reply.agent = "codex";
     reply.status = "done";
-    const { comments, paint, dispose } = await fixture([reply], true);
+    const { comments, paint, dispose } = await fixture([reply, message("user", "谢谢")], true);
     try {
       const activate = vi.fn();
       act(() => paint(activate));
@@ -129,25 +132,33 @@ it.each([".miao-message-label strong", ".miao-markdown", ".miao-comment-messages
   }
 );
 
-it("keeps compact message controls and text selection independent of activation", async () => {
+it("keeps compact card controls and text selection independent of activation", async () => {
   const reply = message("assistant", "回答".repeat(120));
   reply.status = "done";
   reply.segments = [{ type: "thinking", text: "work" }, { type: "text", text: reply.text }];
-  const { comments, dispose } = await fixture([reply], true);
+  const { comments, draft, paint, dispose } = await fixture([reply], true);
   const selection = document.getSelection()!;
   try {
-    act(() => button(".miao-work-toggle").click());
-    expect(button(".miao-work-toggle").getAttribute("aria-expanded")).toBe("true");
-    expect(host.querySelector(".miao-reply-clamp")).toBeTruthy();
-    const body = host.querySelector<HTMLElement>(".miao-reply-segment .miao-markdown")!;
+    const activate = vi.fn();
+    act(() => paint(activate));
+    act(() => button(".miao-comment-title").click());
+    act(() => button('[aria-label="更多操作"]').click());
+    expect(document.querySelector('[aria-label="复制评论链接"]')).toBeTruthy();
+    act(() => button('[aria-label="更多操作"]').click());
+    expect(activate).not.toHaveBeenCalled();
+    const body = host.querySelector<HTMLElement>(".miao-comment-preview")!;
     const range = document.createRange();
     range.selectNodeContents(body);
     selection.removeAllRanges();
     selection.addRange(range);
     expect(selection.isCollapsed).toBe(false);
-    act(() => body.click());
+    act(() => { body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); body.click(); });
     expect(comments.selected).toBeUndefined();
-    expect(host.querySelector(".miao-reply-clamp")).toBeTruthy();
+    expect(activate).not.toHaveBeenCalled();
+    act(() => button('.miao-quote-popup [aria-label="引用"]', document).click());
+    expect(comments.selected).toBe("discussion");
+    expect(draft.chips[0]?.source).toMatchObject({ messageId: reply.id, threadId: "discussion" });
+    expect(document.activeElement).toBe(host.querySelector(".miao-composer-input"));
   } finally { selection.removeAllRanges(); dispose(); }
 });
 
@@ -160,24 +171,25 @@ it("skips compact controls during scroll and uses current callbacks, edited text
   let renders = 0;
   options.diffed = vnode => { if (vnode.type === ReplyBody) renders++; previous?.(vnode); };
   try {
-    const clamped = host.querySelector(".miao-comment-message.miao-reply-clamp")!;
-    expect(clamped.querySelector(".miao-message-label + .miao-turn-fold .miao-work-toggle")).toBeTruthy();
-    expect(clamped.querySelector(".miao-turn-fold + .miao-reply-segment")?.textContent).toBe(last.text.trim());
-    expect(clamped.querySelector(".miao-reply-segment ~ .miao-reply-segment")?.textContent).toBe("more");
+    const latest = host.querySelector<HTMLElement>(`.miao-comment-message[data-miao-message="${last.id}"] .miao-comment-preview`)!;
+    expect(latest.textContent!.length).toBeLessThan(140);
+    expect(latest.textContent!.endsWith("…")).toBe(true);
     for (let frame = 0; frame < 10; frame++) act(() => paint());
     expect(renders).toBe(0);
     first.text = "edited"; last.status = "error";
     act(() => paint());
     expect(host.textContent).toContain("edited");
-    expect(host.textContent).toContain("未能完成");
-    const reply = host.querySelector(".miao-comment-message:last-child")!;
-    expect(reply.querySelector(".miao-message-label time")).toBeTruthy();
-    expect(reply.querySelector(".miao-turn-fold-head time")).toBeNull();
+    expect(host.querySelector('.miao-comment-preview-meta[data-status="error"]')?.textContent).toContain("未能完成");
+    expect(renders).toBe(0);
     const activate = vi.fn();
     act(() => paint(activate));
-    act(() => clamped.querySelector<HTMLElement>(".miao-reply-segment")!.click());
-    expect(host.querySelector(".miao-reply-clamp")).toBeNull();
+    act(() => latest.click());
     expect(activate).toHaveBeenCalledOnce();
+    expect(host.querySelector(".miao-reply-clamp, .miao-comment-preview")).toBeNull();
+    const reply = host.querySelector(".miao-comment-message:last-child")!;
+    expect(reply.querySelector(".miao-turn-fold + .miao-reply-segment")?.textContent).toBe(last.text.trim());
+    expect(reply.querySelector(".miao-reply-segment ~ .miao-reply-segment")?.textContent).toBe("more");
+    expect(reply.querySelector(".miao-work-toggle")?.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector(".miao-composer-input")).toBeTruthy();
   } finally { options.diffed = previous; dispose(); }
 });
@@ -190,6 +202,9 @@ it("keeps the work divider above an edit-only comment", async () => {
     addedLines: 1, removedLines: 1, diffLines: [] };
   const { dispose } = await fixture([reply], true);
   try {
+    expect(host.querySelector(".miao-comment-preview-meta")?.textContent).toBe("已修改");
+    expect(host.querySelector(".miao-edit-card, .miao-turn-fold")).toBeNull();
+    act(() => host.querySelector<HTMLElement>(".miao-comment-preview-meta")!.click());
     expect(host.querySelector('.miao-turn-fold[data-has-body="true"]')).toBeTruthy();
     expect(host.querySelector(".miao-reply-segment")).toBeNull();
   } finally { dispose(); }

@@ -47,7 +47,7 @@ export interface NoteAccess {
 type FollowUp = { id: string; text: string; attachments: Attachment[]; runtime: RuntimeChoice; correction?: boolean };
 type ActiveComment = QueueTurn & { runtime: RuntimeChoice; note: NoteState; writing: boolean };
 type SelectionDraft = { anchor: TextAnchor; key: string };
-type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean; railOverride?: boolean; draft?: SelectionDraft; savedDrafts?: SelectionDraft[]; resolveUndo?: { id: string; quote: string }; rebindId?: string };
+type NoteState = { path: string; threads: CommentThread[]; loaded: boolean; deleted: boolean; railOverride?: boolean; historyOpen?: boolean; draft?: SelectionDraft; savedDrafts?: SelectionDraft[]; resolveUndo?: { id: string; quote: string }; rebindId?: string };
 export const mentionsPi = (text: string): boolean => mentionedAgent(text, ["pi"]) === "pi";
 function locateCommentRange(body: string, action: CommentAction): { from: number; to: number } {
   const { from, to, quote } = action;
@@ -425,22 +425,30 @@ export class Comments extends Observable {
     note.savedDrafts = saved;
     note.draft = restored;
     note.railOverride = true;
+    note.historyOpen = false;
     this.selected = undefined;
     this.publish();
   }
   private get currentNote(): NoteState | undefined { return this.path ? this.states.get(this.path) : undefined; }
+  private get hasOpenComments(): boolean {
+    return !!(this.draft || this.parkedDrafts.length || this.threads.some(thread => !this.isHistorical(thread)));
+  }
   railExpanded(wide: boolean): boolean {
-    return !!(this.draft || this.parkedDrafts.length || this.threads.some(thread => !this.isHistorical(thread))) &&
-      (this.currentNote?.railOverride ?? wide);
+    if (this.hasOpenComments) return this.currentNote?.railOverride ?? wide;
+    // History-only notes open the same rail, but only on request.
+    return !!this.currentNote?.historyOpen && this.threads.length > 0;
   }
   setRailExpanded(expanded: boolean): void {
     const note = this.currentNote;
-    if (!note || note.railOverride === expanded) return;
+    if (!note) return;
+    const historyOpen = expanded && !this.hasOpenComments;
+    if (note.railOverride === expanded && !!note.historyOpen === historyOpen) return;
     note.railOverride = expanded;
+    note.historyOpen = historyOpen;
     this.publish();
   }
   selectInRail(id: string): void {
-    if (this.currentNote) this.currentNote.railOverride = true;
+    if (this.currentNote) { this.currentNote.railOverride = true; this.currentNote.historyOpen = false; }
     this.railReveal++;
     this.select(id);
   }
@@ -453,6 +461,7 @@ export class Comments extends Observable {
     const note = this.currentNote;
     if (!note) return;
     note.railOverride = true;
+    note.historyOpen = false;
     this.railReveal++;
     this.selected = undefined;
     const matches = (draft: SelectionDraft) => draft.anchor.target === anchor.target &&
