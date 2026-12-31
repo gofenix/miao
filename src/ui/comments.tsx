@@ -381,7 +381,6 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
     for (const message of el.children) observer.observe(message);
     return () => observer.disconnect();
   }, [compact, selected, large, visible.length, visible.at(-1)?.id]);
-  const select = () => { if (!selected) { focusReply.current = true; onActivate?.(); } comments.select(selected ? undefined : thread.id); };
   const open = () => { focusReply.current = true; onActivate?.(); comments.select(thread.id); };
   const shown = folded && visible.length > 2 ? [visible[0]!, visible.at(-1)!] : visible;
   const hiddenCount = folded && visible.length > 2 ? visible.length - 2 : 0;
@@ -452,10 +451,14 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
   const heading = <><strong>{quote}</strong>{(comments.isOrphaned(thread) || (status && labels[status]())) && <span class={"miao-anchor-status " + (status ?? "orphaned")}>{labels[status ?? "orphaned"]()}</span>}</>;
   const card = <article data-comment-id={thread.id} class={"miao-comment-card" + (selected ? " is-selected" : "") + (compact && !selected ? " is-compact" : "") + (large && selected ? " is-enlarged" : "")}
     onKeyDown={blurComposer} onClick={event => {
-    const selection = event.currentTarget.ownerDocument.getSelection();
-    if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
-    if (compact && !selected && !(event.target as HTMLElement).closest("button, summary, a, input, textarea, .miao-edit-card, .miao-comment-messages")) select();
-  }}>
+      const target = event.target as Element;
+      if (event.defaultPrevented || target.closest("button, summary, a, input, textarea, select, [role=button], .miao-edit-card")) return;
+      const selection = event.currentTarget.ownerDocument.getSelection();
+      if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
+      const id = target.closest<HTMLElement>(".miao-reply-clamp")?.dataset.miaoMessage;
+      if (id) setExpandedIds(ids => ({ ...ids, [id]: true }));
+      if (compact && !selected && !resolved) open();
+    }}>
     <div class="miao-comment-head">
       {resolved ? <>
         <span class="miao-comment-title">{heading}</span>
@@ -482,12 +485,8 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
       </>}
     </div>
     {rebound}
-    <div class={"miao-comment-messages" + (shown.length > 12 ? " miao-long-transcript" : "")} ref={messages} onClickCapture={event => {
-      preserveReadingPosition(event, nearBottom, 48);
-      const clamp = (event.target as HTMLElement | null)?.closest<HTMLElement>(".miao-reply-clamp");
-      const id = clamp?.dataset.miaoMessage;
-      if (id) setExpandedIds(ids => ({ ...ids, [id]: true }));
-    }}
+    <div class={"miao-comment-messages" + (shown.length > 12 ? " miao-long-transcript" : "")} ref={messages}
+      onClickCapture={event => preserveReadingPosition(event, nearBottom, 48)}
       onMouseUp={selectionQuote.onMouseUp} onKeyUp={selectionQuote.onKeyUp} onScroll={compact ? event => {
       const el = event.currentTarget;
       trackScroll(el, nearBottom, 48);

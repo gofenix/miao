@@ -112,6 +112,45 @@ it("hides clipped answer tools on unselected cards and keeps a compact personal 
   } finally { dispose(); }
 });
 
+it.each([".miao-message-label strong", ".miao-markdown", ".miao-comment-messages"])(
+  "opens a compact comment for reply when clicking %s", async selector => {
+    const reply = message("assistant", "已重写第三节。");
+    reply.agent = "codex";
+    reply.status = "done";
+    const { comments, paint, dispose } = await fixture([reply], true);
+    try {
+      const activate = vi.fn();
+      act(() => paint(activate));
+      act(() => host.querySelector<HTMLElement>(selector)!.click());
+      expect(activate).toHaveBeenCalledOnce();
+      expect(comments.selected).toBe("discussion");
+      expect(document.activeElement).toBe(host.querySelector(".miao-composer-input"));
+    } finally { dispose(); }
+  }
+);
+
+it("keeps compact message controls and text selection independent of activation", async () => {
+  const reply = message("assistant", "回答".repeat(120));
+  reply.status = "done";
+  reply.segments = [{ type: "thinking", text: "work" }, { type: "text", text: reply.text }];
+  const { comments, dispose } = await fixture([reply], true);
+  const selection = document.getSelection()!;
+  try {
+    act(() => button(".miao-work-toggle").click());
+    expect(button(".miao-work-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector(".miao-reply-clamp")).toBeTruthy();
+    const body = host.querySelector<HTMLElement>(".miao-reply-segment .miao-markdown")!;
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selection.isCollapsed).toBe(false);
+    act(() => body.click());
+    expect(comments.selected).toBeUndefined();
+    expect(host.querySelector(".miao-reply-clamp")).toBeTruthy();
+  } finally { selection.removeAllRanges(); dispose(); }
+});
+
 it("skips compact controls during scroll and uses current callbacks, edited text and failure state", async () => {
   const first = message("user", "question"), last = message("assistant", "answer ".repeat(40));
   last.status = "done";
@@ -138,7 +177,7 @@ it("skips compact controls during scroll and uses current callbacks, edited text
     act(() => paint(activate));
     act(() => clamped.querySelector<HTMLElement>(".miao-reply-segment")!.click());
     expect(host.querySelector(".miao-reply-clamp")).toBeNull();
-    act(() => host.querySelector<HTMLElement>(".miao-comment-card")!.click());
+    expect(activate).toHaveBeenCalledOnce();
     expect(host.querySelector(".miao-composer-input")).toBeTruthy();
   } finally { options.diffed = previous; dispose(); }
 });
