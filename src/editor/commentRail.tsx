@@ -5,7 +5,7 @@ import { anchorHeading } from "../core/comments";
 import type { CommentThread } from "../core/types";
 import { CommentCard, DraftCard, resolvedCommentThreads, type CommentUI } from "../ui/comments";
 import { MenuItem, Popover } from "../ui/popover";
-import { Icon } from "../ui/shared";
+import { commentDraftFilled, Icon } from "../ui/shared";
 import { adjacentComment, cardHeightLimit, layoutBadges, layoutCards, offscreenComment, railRelativeAnchor, type CommentAnchorBox } from "./layout";
 
 export type VisibleComment = { id: string; anchor: number; selected: boolean; thread?: CommentThread; unanchored?: boolean; detached?: boolean };
@@ -25,6 +25,20 @@ export type CommentBridge = {
 };
 export const railHeaderHeight = 34;
 const rebindBannerHeight = 30;
+export const railHoverDelay = 120;
+
+function hoverBlocked(layer: HTMLElement, comments: { draft?: unknown; selected?: string }): boolean {
+  if (comments.draft) return true;
+  const doc = layer.ownerDocument, win = doc?.defaultView;
+  if (!win) return true;
+  const fine = win.matchMedia?.("(hover: hover) and (pointer: fine)");
+  if (fine && !fine.matches) return true;
+  if (!win.getSelection()?.isCollapsed) return true;
+  if (doc.querySelector(".miao-menu-host, .miao-overlap-picker, .miao-comment-enlarge")) return true;
+  if (layer.querySelector(".miao-comment-editor")) return true;
+  if (comments.selected && commentDraftFilled(layer)) return true;
+  return !!layer.querySelector(".miao-rail-history");
+}
 
 function RailMenu({ label, items, onPick, onDiscard }: {
   label: string; items: { id: string; text: string }[]; onPick: (id: string) => void; onDiscard?: (id: string) => void;
@@ -48,9 +62,9 @@ export function commentLabel(thread: CommentThread): string {
   const title = anchorHeading(thread.anchor).slice(0, 24);
   return excerpt ? title + " · " + excerpt : title;
 }
-function ExpandedRail({ ui, source, ids, resolvedCount, hasDraft, jump, min, max, controls, scroll, jumpButton, children }: {
+function ExpandedRail({ ui, source, ids, resolvedCount, hasDraft, jump, min, max, controls, scroll, jumpButton, layer, children }: {
   ui: CommentUI; source: string; ids: readonly string[]; resolvedCount: number; hasDraft: boolean; jump: (id: string) => void;
-  min: number; max: number; controls: JSX.Element; scroll: RailScrollProps; jumpButton?: JSX.Element; children: JSX.Element[];
+  min: number; max: number; controls: JSX.Element; scroll: RailScrollProps; jumpButton?: JSX.Element; layer: HTMLElement; children: JSX.Element[];
 }) {
   const { comments } = ui;
   const reveal = comments.railReveal, draftKey = comments.draft?.key;
@@ -63,12 +77,19 @@ function ExpandedRail({ ui, source, ids, resolvedCount, hasDraft, jump, min, max
   const show = (next: { history?: boolean; index?: boolean }) =>
     setView({ history: next.history ?? history, index: next.index ?? false, reveal, draftKey });
   useLayoutEffect(() => { if (view.reveal !== reveal || view.draftKey !== draftKey) show({ index }); }, [reveal, draftKey]);
+  useLayoutEffect(() => () => stopRailHover(layer), [layer]);
+  useLayoutEffect(() => { if (history) stopRailHover(layer); }, [history, layer]);
   const currentLabel = tr(`评论 (${ids.length})`, `Comments (${ids.length})`), historyLabel = tr(`历史 (${resolvedCount})`, `History (${resolvedCount})`);
   const indexLabel = tr("评论索引", "Comment index");
   const labels = index ? new Map(comments.threads.map(thread => [thread.id, commentLabel(thread)])) : undefined;
   const resolved = history ? resolvedCommentThreads(comments.threads, comments) : [];
   const banner = comments.rebindArmed ? rebindBannerHeight : 0;
-  return <aside class="miao-comment-rail" style={{ top: min }} onWheel={event => event.stopPropagation()}
+  return <aside class="miao-comment-rail" style={{ top: min }} onWheelCapture={() => {
+    const memory = railMemories.get(layer);
+    if (!memory) return;
+    memory.hoverArmed = false;
+    stopRailHover(layer, memory);
+  }} onWheel={event => event.stopPropagation()}
     onKeyDown={event => {
       if ((!history && !index) || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
       event.preventDefault();
@@ -80,7 +101,7 @@ function ExpandedRail({ ui, source, ids, resolvedCount, hasDraft, jump, min, max
         <button type="button" class="miao-rail-count miao-rail-current-tab" data-label={currentLabel} aria-pressed={!history}
           onClick={() => show({ history: false })}>{currentLabel}</button>
         <button type="button" class="miao-rail-count miao-rail-history-tab" data-label={historyLabel}
-          aria-pressed={history} onClick={() => show({ history: true })}>{historyLabel}</button>
+          aria-pressed={history} onClick={() => { stopRailHover(layer); show({ history: true }); }}>{historyLabel}</button>
       </div>
       <div class="miao-rail-menu miao-rail-index-menu">
         <button ref={indexButton} type="button" class="miao-icon-button miao-rail-index-button" aria-label={indexLabel} title={indexLabel}
@@ -139,12 +160,24 @@ type RailMemory = {
   released?: { id: string; height: number };
   /** Card activated in place and its offset from the top of the list. */
   held?: { id: string; offset: number };
+  hoverId?: string;
+  hoverTimer?: number;
+  hoverArmed: boolean;
 };
 const railMemories = new WeakMap<HTMLElement, RailMemory>();
 function railMemory(layer: HTMLElement, path?: string): RailMemory {
   let memory = railMemories.get(layer);
-  if (!memory || memory.path !== path) railMemories.set(layer, memory = { path, resting: new Map() });
+  if (!memory || memory.path !== path) {
+    if (memory) stopRailHover(layer, memory);
+    railMemories.set(layer, memory = { path, resting: new Map(), hoverArmed: true });
+  }
   return memory;
+}
+function stopRailHover(layer: HTMLElement, memory = railMemories.get(layer)) {
+  if (!memory) return;
+  if (memory.hoverTimer != null) layer.ownerDocument?.defaultView?.clearTimeout(memory.hoverTimer);
+  memory.hoverTimer = undefined;
+  memory.hoverId = undefined;
 }
 const placedCard = (list: HTMLElement, id: string) =>
   Array.from(list.children).find(el => (el as HTMLElement).dataset.miaoPlacement === id) as HTMLElement | undefined;
@@ -190,7 +223,10 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
   const { visible, order, resolvedCount, anchors, viewport, expanded, hasDraft, min, max, select, jump, onHover, restoreDraft } = options;
   const ui = bridge.ui(), { comments } = ui;
   const historyOnly = !order.length && !hasDraft && !(restoreDraft && comments.parkedDrafts.length);
-  if (historyOnly && !resolvedCount) return [];
+  if (historyOnly && !resolvedCount) {
+    stopRailHover(layer);
+    return [];
+  }
   const nodes: JSX.Element[] = [];
   const setExpanded = (value: boolean) => {
     comments.setRailExpanded(value);
@@ -307,17 +343,38 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
       }
     }
     const usePacked = packed || forcePacked;
-    const activate = (id: string) => {
+    const hold = (id: string) => {
       const list = usePacked ? layer.querySelector?.<HTMLElement>(".miao-rail-scroll") : undefined;
       const card = list && placedCard(list, id);
       memory.held = list && card ? { id, offset: Math.max(0, card.offsetTop - list.scrollTop) } : undefined;
+    };
+    const activate = (id: string) => {
+      stopRailHover(layer, memory);
+      hold(id);
       bridge.avoidChat();
       select(id);
+    };
+    const startHover = (id: string, thread: boolean, event: PointerEvent, guard = true) => {
+      onHover?.(id);
+      memory.hoverId = id;
+      if (!thread || id === "draft" || (event.pointerType && event.pointerType !== "mouse") || event.buttons) return;
+      if (!memory.hoverArmed || comments.selected === id || (guard && hoverBlocked(layer, comments))) return;
+      const win = layer.ownerDocument?.defaultView;
+      if (!win) return;
+      if (memory.hoverTimer != null) win.clearTimeout(memory.hoverTimer);
+      memory.hoverTimer = win.setTimeout(() => {
+        memory.hoverTimer = undefined;
+        if (memory.hoverId !== id || comments.selected === id || comments.path !== memory.path) return;
+        if (hoverBlocked(layer, comments) || !layer.querySelector(`[data-miao-placement="${CSS.escape(id)}"] [data-comment-id="${CSS.escape(id)}"]`)) return;
+        memory.hoverArmed = false;
+        hold(id);
+        comments.selectInRail(id);
+      }, railHoverDelay);
     };
     const inView = new Set(visible.filter(item => !item.unanchored).map(item => item.id));
     overflow = [];
     nodes.push(<ExpandedRail key={comments.path} ui={ui} source={source} ids={order} resolvedCount={resolvedCount} hasDraft={hasDraft}
-      min={min} max={max} jump={jump} scroll={{ height, focus, reveal: comments.railReveal, packed: usePacked, memory }}
+      min={min} max={max} jump={jump} layer={layer} scroll={{ height, focus, reveal: comments.railReveal, packed: usePacked, memory }}
       jumpButton={target && max - 30 >= cardsMin ? <button type="button" class="miao-rail-jump" style={{ top: max - min }}
         onClick={() => jump(target.id)}>{target.direction === "above" ? tr("↑ 上一条评论", "↑ Previous comment") : tr("↓ 下一条评论", "↓ Next comment")}</button> : undefined}
       controls={<>
@@ -337,6 +394,21 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
           aria-hidden={!usePacked && top == null} inert={!usePacked && top == null}
           style={{ top: usePacked ? undefined : top == null ? undefined : top - cardsMin, maxHeight, "--miao-card-limit": maxHeight + "px",
             visibility: !usePacked && top == null ? "hidden" : undefined }}
+          onPointerEnter={event => startHover(item.id, !!item.thread, event)}
+          onPointerMove={event => {
+            if ((event.pointerType && event.pointerType !== "mouse") || event.buttons) {
+              if (memory.hoverTimer != null) layer.ownerDocument?.defaultView?.clearTimeout(memory.hoverTimer);
+              memory.hoverTimer = undefined;
+              return;
+            }
+            memory.hoverArmed = true;
+            if (memory.hoverTimer == null) startHover(item.id, !!item.thread, event, false);
+          }}
+          onPointerLeave={() => {
+            if (memory.hoverId === item.id) stopRailHover(layer, memory);
+            onHover?.();
+          }}
+          onPointerDown={event => { if (event.buttons) stopRailHover(layer, memory); }}
           onMouseEnter={() => onHover?.(item.id)} onMouseLeave={() => onHover?.()}>
           {item.thread ? <CommentCard ui={ui} thread={item.thread} source={source} compact onActivate={() => activate(item.id)}
             navigation={item.selected && order.length > 1 ? {
@@ -346,6 +418,7 @@ export function commentRail(layer: HTMLElement, bridge: CommentBridge, source: s
       })}
     </ExpandedRail>);
   } else {
+    stopRailHover(layer);
     overflow = visible.filter(item => item.thread && !item.unanchored);
     const running = comments.threads.some(thread => comments.active.has(thread.id));
     nodes.push(<button type="button" key="toggle" class={"miao-rail-toggle" + (running ? " is-running" : "")} style={{ top: min }}

@@ -9,7 +9,7 @@ import { RuntimeSelection } from "../src/runtime/runtimeSelection";
 import { documentAnchor } from "../src/core/anchorEngine";
 import { Comments, commentPermalink, parseCommentPermalink } from "../src/core/comments";
 import type { CommentThread, Message } from "../src/core/types";
-import { commentRail, orderVisibleComments, railScrollTopForFocus, railUsesPackedList, type CommentBridge } from "../src/editor/commentRail";
+import { commentRail, orderVisibleComments, railHoverDelay, railScrollTopForFocus, railUsesPackedList, type CommentBridge } from "../src/editor/commentRail";
 import { adjacentComment, documentCommentOrder, layoutCards, offscreenComment, railRelativeAnchor } from "../src/editor/layout";
 import {
   commentDelivery, commentWhen, compactCommentSummary, reopenComment, resolvedCommentThreads, type CommentUI
@@ -92,9 +92,25 @@ async function mountedRail(threads: CommentThread[], max = 700) {
   const find = (selector: string) => layer.querySelector<HTMLButtonElement>(selector)!;
   const click = (selector: string) => act(() => find(selector).click());
   const redraw = () => act(draw);
+  const off = comments.subscribe(() => redraw());
   redraw();
   return { comments, ui, layer, bridge, select, jump, find, click, redraw,
-    dispose: () => { act(() => render(null, layer)); layer.remove(); comments.dispose(); } };
+    dispose: () => { off(); act(() => render(null, layer)); layer.remove(); comments.dispose(); } };
+}
+
+function desktopHover() {
+  vi.spyOn(window, "matchMedia").mockImplementation(query => ({
+    matches: query.includes("hover: hover") || query.includes("pointer: fine") || query.includes("prefers-reduced-motion"),
+    media: query, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false
+  }) as MediaQueryList);
+}
+
+function cardOf(layer: HTMLElement, id: string) {
+  return layer.querySelector<HTMLElement>(`[data-miao-placement="${id}"]`)!;
+}
+
+function pointer(target: EventTarget, type: string, extra: PointerEventInit = {}) {
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", clientX: 12, clientY: 24, ...extra }));
 }
 
 describe("document comment rail", () => {
@@ -415,6 +431,223 @@ describe("document comment rail", () => {
     ], cardsMin, max);
     expect(packed.find(item => item.id === "william")?.top).toBe(expected);
     expect(packed.find(item => item.id === "visible")?.top).toBe(120);
+  });
+
+  it("activates an unselected card after a short desktop hover and keeps it after leaving", async () => {
+    desktopHover();
+    vi.useFakeTimers();
+    const r = await mountedRail([
+      thread("a", undefined, { messages: [message({ text: "alpha" })] }),
+      thread("b", undefined, { messages: [message({ text: "bravo" })] })
+    ]);
+    const note = document.createElement("textarea");
+    document.body.append(note);
+    note.focus();
+    try {
+      const card = cardOf(r.layer, "b");
+      pointer(card, "pointerenter");
+      expect(r.comments.selected).toBeUndefined();
+      act(() => { vi.advanceTimersByTime(railHoverDelay - 1); });
+      expect(r.comments.selected).toBeUndefined();
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(r.comments.selected).toBe("b");
+      expect(r.layer.querySelector('[data-comment-id="b"]')?.classList.contains("is-selected")).toBe(true);
+      expect(r.layer.querySelector('[data-comment-id="b"] .miao-composer-input')).toBeTruthy();
+      expect(document.activeElement).toBe(note);
+      expect(r.bridge.avoidChat).not.toHaveBeenCalled();
+      expect(r.jump).not.toHaveBeenCalled();
+      expect(r.select).not.toHaveBeenCalled();
+      pointer(card, "pointerleave");
+      expect(r.comments.selected).toBe("b");
+
+      pointer(cardOf(r.layer, "a"), "pointermove", { clientX: 40, clientY: 48 });
+      pointer(cardOf(r.layer, "a"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay); });
+      expect(r.comments.selected).toBe("a");
+      expect(r.bridge.avoidChat).not.toHaveBeenCalled();
+    } finally {
+      r.dispose();
+      note.remove();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps click, touch and body hover separate from delayed card activation", async () => {
+    desktopHover();
+    vi.useFakeTimers();
+    const r = await mountedRail([
+      thread("a", undefined, { messages: [message({ text: "alpha" })] }),
+      thread("b", undefined, { messages: [message({ text: "bravo" })] })
+    ]);
+    try {
+      pointer(cardOf(r.layer, "a"), "pointerenter", { pointerType: "touch" });
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 20); });
+      expect(r.comments.selected).toBeUndefined();
+
+      pointer(cardOf(r.layer, "a"), "pointerleave", { pointerType: "touch" });
+      pointer(cardOf(r.layer, "a"), "pointermove", { pointerType: "mouse", clientX: 18, clientY: 30 });
+      pointer(cardOf(r.layer, "a"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay - 20); });
+      pointer(cardOf(r.layer, "a"), "pointerleave");
+      act(() => { vi.advanceTimersByTime(40); });
+      expect(r.comments.selected).toBeUndefined();
+
+      r.click('[data-comment-id="b"] .miao-comment-messages');
+      expect(r.comments.selected).toBe("b");
+      expect(r.select).toHaveBeenCalledExactlyOnceWith("b");
+      expect(r.bridge.avoidChat).toHaveBeenCalledOnce();
+    } finally {
+      r.dispose();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("does not hover-switch while typing, selecting, drafting or using a menu, and still allows a click", async () => {
+    desktopHover();
+    vi.useFakeTimers();
+    const r = await mountedRail([
+      thread("a", undefined, { messages: [message({ text: "alpha" })] }),
+      thread("b", undefined, { messages: [message({ text: "bravo" })] })
+    ]);
+    try {
+      r.click('[data-comment-id="a"] .miao-comment-messages');
+      const empty = r.layer.querySelector<HTMLElement>('[data-comment-id="a"] .miao-composer-input')!;
+      act(() => empty.focus());
+      expect(empty.textContent?.trim() ?? "").toBe("");
+      pointer(cardOf(r.layer, "b"), "pointermove", { clientX: 16, clientY: 28 });
+      pointer(cardOf(r.layer, "b"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBe("b");
+
+      r.click('[data-comment-id="a"] .miao-comment-messages');
+      r.click('[aria-label="更多消息操作"]');
+      act(() => document.querySelector<HTMLButtonElement>('[aria-label="编辑"]')!.click());
+      expect(r.layer.querySelector(".miao-comment-editor")).toBeTruthy();
+      pointer(cardOf(r.layer, "b"), "pointermove", { clientX: 24, clientY: 38 });
+      pointer(cardOf(r.layer, "b"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBe("a");
+      r.click('[data-comment-id="a"] .miao-comment-editor .miao-text-button:last-child');
+      expect(r.layer.querySelector(".miao-comment-editor")).toBeNull();
+
+      const input = r.layer.querySelector<HTMLElement>('[data-comment-id="a"] .miao-composer-input')!;
+      act(() => {
+        input.focus();
+        input.replaceChildren(document.createTextNode("draft reply"));
+        input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      });
+      pointer(cardOf(r.layer, "b"), "pointermove", { clientX: 22, clientY: 36 });
+      pointer(cardOf(r.layer, "b"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBe("a");
+      r.click('[data-comment-id="b"] .miao-comment-messages');
+      expect(r.comments.selected).toBe("b");
+
+      r.comments.select(undefined);
+      r.redraw();
+      const text = r.layer.querySelector('[data-comment-id="a"] .miao-comment-preview') ?? r.layer.querySelector('[data-comment-id="a"]')!;
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      selection.addRange(range);
+      expect(selection.isCollapsed).toBe(false);
+      expect(selection.toString()).toContain("alpha");
+      pointer(cardOf(r.layer, "a"), "pointermove", { clientX: 28, clientY: 40 });
+      pointer(cardOf(r.layer, "a"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBeUndefined();
+      selection.removeAllRanges();
+
+      r.comments.startDraft(thread("draft").anchor);
+      r.redraw();
+      pointer(cardOf(r.layer, "b"), "pointermove", { clientX: 32, clientY: 44 });
+      pointer(cardOf(r.layer, "b"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBeUndefined();
+      expect(r.comments.draft).toBeTruthy();
+      r.comments.dismissDraft();
+      r.redraw();
+
+      r.click('[aria-label="更多操作"]');
+      expect(document.querySelector(".miao-menu-host")).toBeTruthy();
+      pointer(cardOf(r.layer, "a"), "pointermove", { clientX: 36, clientY: 50 });
+      pointer(cardOf(r.layer, "a"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBeUndefined();
+      expect(document.querySelector(".miao-menu-host")).toBeTruthy();
+    } finally {
+      r.dispose();
+      document.getSelection()?.removeAllRanges();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("ignores wheel flybys and layout shifts until the pointer actually moves", async () => {
+    desktopHover();
+    vi.useFakeTimers();
+    const r = await mountedRail([
+      thread("a", undefined, { messages: [message({ text: "alpha" })] }),
+      thread("b", undefined, { messages: [message({ text: "bravo" })] }),
+      thread("c", undefined, { messages: [message({ text: "charlie" })] })
+    ]);
+    try {
+      pointer(cardOf(r.layer, "a"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay); });
+      expect(r.comments.selected).toBe("a");
+
+      cardOf(r.layer, "a").dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+      pointer(cardOf(r.layer, "a"), "pointerleave");
+      pointer(cardOf(r.layer, "b"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBe("a");
+
+      pointer(cardOf(r.layer, "c"), "pointermove", { clientX: 50, clientY: 60 });
+      pointer(cardOf(r.layer, "c"), "pointerenter");
+      act(() => { vi.advanceTimersByTime(railHoverDelay); });
+      expect(r.comments.selected).toBe("c");
+    } finally {
+      r.dispose();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("cancels a pending hover when the rail collapses, history opens or the layer unmounts", async () => {
+    desktopHover();
+    vi.useFakeTimers();
+    const r = await mountedRail([
+      thread("a", undefined, { messages: [message({ text: "alpha" })] }),
+      thread("old", 4, { messages: [message({ text: "done" })] })
+    ]);
+    try {
+      pointer(cardOf(r.layer, "a"), "pointerenter");
+      r.click('[aria-label="收起评论栏"]');
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBeUndefined();
+
+      r.comments.setRailExpanded(true);
+      r.redraw();
+      pointer(cardOf(r.layer, "a"), "pointermove", { clientX: 14, clientY: 18 });
+      pointer(cardOf(r.layer, "a"), "pointerenter");
+      r.click(".miao-rail-history-tab");
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBeUndefined();
+      expect(r.layer.querySelector(".miao-rail-history")).toBeTruthy();
+
+      r.click(".miao-rail-current-tab");
+      pointer(cardOf(r.layer, "a"), "pointermove", { clientX: 20, clientY: 28 });
+      pointer(cardOf(r.layer, "a"), "pointerenter");
+      r.dispose();
+      act(() => { vi.advanceTimersByTime(railHoverDelay + 10); });
+      expect(r.comments.selected).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 
   it("selects a card in place and keeps jump for explicit navigation", async () => {
