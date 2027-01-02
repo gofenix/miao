@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 import { EditorView } from "@codemirror/view";
-import { render } from "preact";
+import { options, render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DocJob, DocResult } from "../src/core/comments";
@@ -24,6 +24,7 @@ afterEach(() => {
   voice.local = false;
   voice.checks = 0;
   voice.start.mockReset();
+  vi.useRealTimers();
   act(() => render(null, host));
 });
 const button = () => host.querySelector<HTMLButtonElement>(".miao-voice-button")!;
@@ -767,4 +768,120 @@ it("does not swallow Escape in another editor after a finished empty or error pr
   editor.dispatchEvent(errorEsc);
   expect(errorEsc.defaultPrevented).toBe(false);
   editor.remove();
+});
+
+const METER_LEVELS = 40;
+const METER_PREVIEWS = 10;
+const METER_ELAPSED_MS = 1000;
+
+function countRenders() {
+  const names = new Map<string, number>();
+  const hooks = options as typeof options & { __r?: (vnode: { type?: unknown }) => void };
+  const previous = hooks.__r;
+  hooks.__r = vnode => {
+    if (typeof vnode.type === "function") {
+      const type = vnode.type as { name?: string; displayName?: string };
+      const name = type.name || type.displayName || "anonymous";
+      names.set(name, (names.get(name) ?? 0) + 1);
+    }
+    previous?.(vnode);
+  };
+  return {
+    names,
+    stop: () => { hooks.__r = previous; }
+  };
+}
+
+async function startLocalNow() {
+  await act(async () => { button().click(); });
+  await act(async () => {});
+  expect(live()?.querySelector(".miao-voice-stop")).toBeTruthy();
+}
+
+function meterBurst(rec: ReturnType<typeof recording>) {
+  for (let i = 0; i < METER_LEVELS; i++) act(() => rec.level(0.2 + (i % 8) * 0.1));
+  for (let i = 0; i < METER_PREVIEWS; i++) act(() => rec.partial("预览" + i));
+  act(() => { vi.advanceTimersByTime(METER_ELAPSED_MS); });
+}
+
+it("keeps the composer still while the meter, preview and timer update", async () => {
+  const rec = recording();
+  const renders = countRenders();
+  vi.useFakeTimers();
+  try {
+    composer(new Draft("原稿"));
+    await startLocalNow();
+    const namesBefore = new Map(renders.names);
+    meterBurst(rec);
+    const named = Object.fromEntries([...renders.names].map(([name, count]) => [name, count - (namesBefore.get(name) ?? 0)]));
+    expect(named.Composer ?? 0).toBe(0);
+    expect(named.VoiceButton ?? 0).toBe(0);
+    expect(named.VoiceMeter ?? 0).toBeGreaterThanOrEqual(METER_LEVELS);
+    expect(host.querySelector(".miao-voice-preview")?.textContent).toBe("预览9");
+    expect(host.querySelector(".miao-voice-time")?.textContent).toBe("00:01");
+    expect((host.querySelectorAll(".miao-voice-bars i")[4] as HTMLElement).style.height).toBe("13px");
+  } finally { renders.stop(); vi.useRealTimers(); }
+});
+
+it("still re-renders the composer when the voice phase changes", async () => {
+  const rec = recording();
+  const renders = countRenders();
+  try {
+    composer(new Draft("原稿"));
+    const idle = renders.names.get("Composer") ?? 0;
+    await startLocal();
+    expect(renders.names.get("Composer") ?? 0).toBeGreaterThan(idle);
+    expect(host.querySelector<HTMLButtonElement>(".miao-send")!.disabled).toBe(false);
+    const recordingRenders = renders.names.get("Composer") ?? 0;
+    await act(async () => { live().querySelector<HTMLButtonElement>(".miao-voice-stop")!.click(); });
+    expect(live().textContent).toContain("转写中…");
+    expect(renders.names.get("Composer") ?? 0).toBeGreaterThan(recordingRenders);
+    await act(async () => { rec.complete("填入"); });
+    await vi.waitFor(() => expect(host.querySelector(".miao-voice-button")).toBeTruthy());
+    expect(renders.names.get("Composer") ?? 0).toBeGreaterThan(recordingRenders);
+  } finally { renders.stop(); }
+});
+
+it("keeps the inline composer still while the meter, preview and timer update", async () => {
+  const rec = recording();
+  const report = vi.fn();
+  const execute = vi.fn(({ request }: DocJob) => new Promise<DocResult>(resolve => {
+    request.signal.addEventListener("abort", () => resolve({ status: "stopped", segments: [], text: "" }));
+  }));
+  const inline = new InlineAgent(
+    { read: async () => "text", update: vi.fn(), readTitle: async () => "n", renameTitle: vi.fn() },
+    execute, new PresenceBoard(), report, () => choice
+  );
+  const runtime = new RuntimeSelection({ pi: load, codex: load }, choice, vi.fn());
+  const ui = { report, remove: vi.fn(async () => {}), attach: vi.fn() };
+  const view = new EditorView({ doc: "text", parent: document.body,
+    extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report, runtime, ui })] });
+  const renders = countRenders();
+  try {
+    inline.openCompose("n.md", 0);
+    const buttonEl = await vi.waitFor(() => {
+      const el = view.dom.querySelector<HTMLButtonElement>(".miao-voice-button");
+      if (!el) throw new Error("voice");
+      return el;
+    });
+    vi.useFakeTimers();
+    await act(async () => { buttonEl.click(); });
+    await act(async () => {});
+    expect(view.dom.querySelector(".miao-voice-stop")).toBeTruthy();
+    const namesBefore = new Map(renders.names);
+    meterBurst(rec);
+    const named = Object.fromEntries([...renders.names].map(([name, count]) => [name, count - (namesBefore.get(name) ?? 0)]));
+    expect(named.InlineComposer ?? 0).toBe(0);
+    expect(named.VoiceButton ?? 0).toBe(0);
+    expect(named.VoiceMeter ?? 0).toBeGreaterThanOrEqual(METER_LEVELS);
+    expect(view.dom.querySelector(".miao-voice-preview")?.textContent).toBe("预览9");
+    expect(view.dom.querySelector(".miao-voice-time")?.textContent).toBe("00:01");
+    expect((view.dom.querySelectorAll(".miao-voice-bars i")[4] as HTMLElement).style.height).toBe("13px");
+  } finally {
+    renders.stop();
+    vi.useRealTimers();
+    view.destroy();
+    view.dom.remove();
+    inline.dispose();
+  }
 });

@@ -470,26 +470,34 @@ const CommentMessage = memo(function CommentMessage({ uiRef, thread, item, busy,
 
 const NEAR_END = 48;
 type Reading = { follow: { current: boolean }; toEnd: boolean; top: number; last?: string };
-const scrollEnd = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight);
-const scrollGap = (el: HTMLElement) => scrollEnd(el) - el.scrollTop;
-// Only the transcript moves; scrollIntoView would also drag the rail and the note.
-function placeTranscript(el: HTMLElement, reading: Reading) {
-  let top = scrollEnd(el);
-  if (!reading.toEnd) {
-    const rows = el.querySelectorAll<HTMLElement>(".miao-comment-message");
-    const row = rows[rows.length - 1];
-    if (row) top = Math.min(top, Math.max(0, row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop));
+type PaneMetrics = { top: number; height: number; view: number; end: number; gap: number };
+const readPane = (el: HTMLElement): PaneMetrics => {
+  const top = el.scrollTop, height = el.scrollHeight, view = el.clientHeight;
+  const end = Math.max(0, height - view);
+  return { top, height, view, end, gap: end - top };
+};
+const scrollGap = (el: HTMLElement) => readPane(el).gap;
+function lastCommentMessage(el: HTMLElement): HTMLElement | undefined {
+  for (let node = el.lastElementChild; node; node = node.previousElementSibling) {
+    if (node instanceof HTMLElement && node.classList.contains("miao-comment-message")) return node;
   }
-  if (Math.abs(top - el.scrollTop) >= 1) el.scrollTop = top;
-  reading.top = el.scrollTop;
 }
-function trackReading(el: HTMLElement, reading: Reading) {
-  const moved = el.scrollTop - reading.top;
+// Only the transcript moves; scrollIntoView would also drag the rail and the note.
+function placeTranscript(el: HTMLElement, reading: Reading, pane = readPane(el)) {
+  let top = pane.end;
+  if (!reading.toEnd) {
+    const row = lastCommentMessage(el);
+    if (row) top = Math.min(top, Math.max(0, row.getBoundingClientRect().top - el.getBoundingClientRect().top + pane.top));
+  }
+  if (Math.abs(top - pane.top) >= 1) el.scrollTop = top;
+  reading.top = Math.abs(top - pane.top) >= 1 ? top : pane.top;
+}
+function trackReading(reading: Reading, pane: PaneMetrics) {
+  const moved = pane.top - reading.top;
   if (Math.abs(moved) < 1) return;
-  reading.top = el.scrollTop;
-  const gap = scrollGap(el);
+  reading.top = pane.top;
   // Shrinking content clamps scrollTop upward onto the end; that is not the reader leaving.
-  if (gap <= (moved < 0 ? 4 : NEAR_END)) reading.follow.current = reading.toEnd = true;
+  if (pane.gap <= (moved < 0 ? 4 : NEAR_END)) reading.follow.current = reading.toEnd = true;
   else reading.follow.current = false;
 }
 
@@ -561,14 +569,23 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
   const toggleSize = () => { focusReply.current = true; setLarge(value => !value); };
   const focusReply = useRef(false);
   useLayoutEffect(() => { focusReply.current = false; });
-  const lastId = visible.at(-1)?.id;
-  const syncReading = () => {
+  const last = visible.at(-1);
+  const lastId = last?.id;
+  const lastStamp = (last?.text ?? "") + ":" + (last?.segments?.length ?? 0) + ":" + (last?.status ?? "");
+  const markAway = (gap: number) => setAway(value => {
+    const next = gap > NEAR_END;
+    return value === next ? value : next;
+  });
+  const syncFollow = () => {
     const el = messages.current;
     if (!el) return;
+    const pane = readPane(el);
     // A manual scroll may land before its scroll event; honor it before following.
-    trackReading(el, reading);
-    if (reading.follow.current) placeTranscript(el, reading);
-    setAway(scrollGap(el) > NEAR_END);
+    if (Math.abs(pane.top - reading.top) >= 1) trackReading(reading, pane);
+    if (reading.follow.current) {
+      placeTranscript(el, reading, pane);
+      markAway(reading.toEnd ? 0 : readPane(el).gap);
+    } else markAway(pane.gap);
   };
   const followEnd = () => {
     const el = messages.current;
@@ -584,24 +601,28 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
     reading.toEnd = busy;
     reading.last = lastId;
     placeTranscript(el, reading);
-    setAway(scrollGap(el) > NEAR_END);
+    markAway(scrollGap(el));
   }, [selected, large]);
   useLayoutEffect(() => {
     const el = messages.current;
     if (!selected || !el) return;
-    if (reading.last !== lastId) {
+    const arrived = reading.last !== lastId;
+    if (arrived) {
       reading.last = lastId;
-      trackReading(el, reading);
+      // Honor a scroll that has not delivered its event, then pin new messages to the end.
+      trackReading(reading, readPane(el));
       if (reading.follow.current) reading.toEnd = true;
     }
-    syncReading();
-  });
+    // Compact cards follow stream growth from ResizeObserver, not from last.text.
+    syncFollow();
+  }, [selected, large, lastId, compact ? lastId : lastStamp, busy, visible.length, folded]);
   useLayoutEffect(() => {
     const el = messages.current;
     if (!compact || !selected || !el) return;
-    const observer = new ResizeObserver(syncReading);
+    const observer = new ResizeObserver(() => syncFollow());
     observer.observe(el);
-    for (const message of el.children) observer.observe(message);
+    const row = lastCommentMessage(el);
+    if (row) observer.observe(row);
     return () => observer.disconnect();
   }, [compact, selected, large, visible.length, lastId]);
   const open = () => {
@@ -715,9 +736,9 @@ const CardContents = memo(function CardContents({ ui, thread, compact = false, o
     <div class={"miao-comment-messages" + (!resting && shown.length > 12 ? " miao-long-transcript" : "")} ref={messages}
       onClickCapture={selected ? event => preserveReadingPosition(event, reading.follow, NEAR_END) : undefined}
       onMouseUp={selectionQuote.onMouseUp} onKeyUp={selectionQuote.onKeyUp} onScroll={selected ? event => {
-      const el = event.currentTarget;
-      trackReading(el, reading);
-      setAway(scrollGap(el) > NEAR_END);
+      const pane = readPane(event.currentTarget);
+      trackReading(reading, pane);
+      setAway(pane.gap > NEAR_END);
     } : undefined}>
       {selectionQuote.popup}
       {resting && <CompactPreview thread={thread} busy={busy} runner={comments.active.get(thread.id)?.runtime?.agent}

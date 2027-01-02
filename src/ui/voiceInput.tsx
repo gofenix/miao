@@ -157,6 +157,7 @@ export type VoiceInput = {
   preview: string;
   error: string;
   fallback: boolean;
+  subscribeMeter: (listener: () => void) => () => void;
   preparing: boolean;
   recording: boolean;
   transcribing: boolean;
@@ -196,22 +197,32 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInput {
   focusRef.current = options.focus;
   waitRef.current = options.waitUntilReady;
   const [phase, setPhase] = useState<VoicePhase>("idle");
-  const [bars, setBars] = useState(idleBars);
-  const [elapsed, setElapsed] = useState(0);
-  const [preview, setPreview] = useState("");
   const [error, setError] = useState("");
   const [fallback, setFallback] = useState(false);
   const [sendPending, setSendPending] = useState(false);
   const [, setOwnerTick] = useState(0);
   const phaseRef = useRef(phase);
   const claimRef = useRef(0);
+  const barsRef = useRef(idleBars());
+  const elapsedRef = useRef(0);
+  const previewRef = useRef("");
+  const meterListeners = useRef(new Set<() => void>());
+  const subscribeMeter = useRef((listener: () => void) => {
+    meterListeners.current.add(listener);
+    return () => { meterListeners.current.delete(listener); };
+  }).current;
+  const paintMeter = () => { for (const listener of meterListeners.current) listener(); };
+  const resetMeter = () => {
+    barsRef.current = idleBars();
+    elapsedRef.current = 0;
+    previewRef.current = "";
+    paintMeter();
+  };
   phaseRef.current = phase;
 
   const resetUi = (next: VoicePhase = "idle") => {
     setPhase(next);
-    setElapsed(0);
-    setPreview("");
-    setBars(idleBars());
+    resetMeter();
     if (next !== "error") setError("");
     if (next === "idle") { setFallback(false); setSendPending(false); pending.current = undefined; }
   };
@@ -227,7 +238,7 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInput {
     if (!paint || !alive.current) return;
     setSendPending(false);
     if (!keepError) resetUi("idle");
-    else { setPhase("error"); setElapsed(0); setPreview(""); setBars(idleBars()); setSendPending(false); }
+    else { setPhase("error"); resetMeter(); setSendPending(false); }
   };
   const endDictation = () => {
     const input = target.current;
@@ -251,7 +262,12 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInput {
   useLayoutEffect(() => {
     if (phase !== "recording") return;
     const started = Date.now();
-    const tick = () => setElapsed(Math.floor((Date.now() - started) / 1000));
+    const tick = () => {
+      const next = Math.floor((Date.now() - started) / 1000);
+      if (next === elapsedRef.current) return;
+      elapsedRef.current = next;
+      paintMeter();
+    };
     tick();
     const timer = setInterval(tick, 250);
     return () => clearInterval(timer);
@@ -348,10 +364,12 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInput {
       const next = await startVoiceRecording(signal, level => {
         if (!alive.current || generation.current !== mine || signal.aborted) return;
         const value = Math.max(0.08, Math.min(1, Number.isFinite(level) ? level : 0));
-        setBars(prev => [...prev.slice(1), value]);
+        barsRef.current = [...barsRef.current.slice(1), value];
+        paintMeter();
       }, text => {
         if (!alive.current || generation.current !== mine || signal.aborted) return;
-        setPreview(text);
+        previewRef.current = text;
+        paintMeter();
       }, reason => {
         if (!alive.current || generation.current !== mine) return;
         fail(reason, tr("语音识别失败。", "Speech recognition failed."));
@@ -384,7 +402,10 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInput {
 
   const busyElsewhere = takenByOther(owner);
   return {
-    local, phase, bars, elapsed, preview, error, fallback,
+    local, phase, error, fallback, subscribeMeter,
+    get bars() { return barsRef.current; },
+    get elapsed() { return elapsedRef.current; },
+    get preview() { return previewRef.current; },
     preparing: phase === "preparing",
     recording: phase === "recording",
     transcribing: phase === "transcribing",
@@ -415,6 +436,8 @@ function VoiceMeter({ voice, disabled = false, token, focus }: {
 }) {
   const root = useRef<HTMLElement>(null);
   const [previewHost, setPreviewHost] = useState<HTMLElement | null>(null);
+  const [, setMeterTick] = useState(0);
+  useLayoutEffect(() => voice.subscribeMeter(() => setMeterTick(tick => tick + 1)), [voice.subscribeMeter]);
   useLayoutEffect(() => {
     if (!voice.preview || voice.phase === "idle") { setPreviewHost(null); return; }
     const tools = root.current?.closest(".miao-composer-tools");

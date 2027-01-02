@@ -187,6 +187,7 @@ it("follows new and streamed messages until the reader scrolls up, without scrol
   const stream = (text: string) => act(() => q.run.mock.calls[0]![0].onLive({ text, segments: [] }));
   view.size.row = 110;
   stream("第一段");
+  view.resize();
   expect(pane.scrollTop).toBe(580);
 
   scrollTo(pane, 200);
@@ -222,6 +223,30 @@ it("follows new and streamed messages until the reader scrolls up, without scrol
   expect(view.intoView).not.toHaveBeenCalled();
   expect(host.scrollTop).toBe(40);
   host.scrollTop = 0;
+});
+
+it("follows streamed growth without scanning every historical message", async () => {
+  const view = layout();
+  const t = thread("a", Array.from({ length: 8 }, (_, i) => message("user", "消息 " + i)), { runtimeChoice: choice });
+  const q = await fixture([t]);
+  q.open("a");
+  const pane = q.card("a").querySelector<HTMLElement>(".miao-comment-messages")!;
+  let finish!: (result: DocResult) => void;
+  q.run.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  type("继续");
+  await key("Enter");
+  await settle();
+  const rows = pane.querySelectorAll(".miao-comment-message").length;
+  view.size.row = 110;
+  act(() => q.run.mock.calls[0]![0].onLive({ text: "第一段", segments: [] }));
+  view.resize();
+  expect(pane.scrollTop).toBe(rows * 110 - 300);
+  view.size.row = 130;
+  act(() => q.run.mock.calls[0]![0].onLive({ text: "第一段第二段", segments: [] }));
+  view.resize();
+  expect(pane.scrollTop).toBe(rows * 130 - 300);
+  finish({ status: "done", text: "答完", segments: [] });
+  await settle();
 });
 
 it("opens a long latest reply at its beginning", async () => {

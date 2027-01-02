@@ -819,6 +819,15 @@ class InlineBlock extends WidgetType {
 
   override updateDOM(dom: HTMLElement, view: EditorView): boolean {
     if (dom.dataset.miaoInline !== this.paint.id) return false;
+    const holdsCaret = () => {
+      const active = view.dom.ownerDocument.activeElement;
+      return view.hasFocus && !(active instanceof Node && dom.contains(active));
+    };
+    // Layout reads are only for caret-preserving scroll compensation.
+    if (!holdsCaret()) {
+      this.render(dom);
+      return true;
+    }
     // Progress panes lock min-height while running; only compensate real outer growth
     // (first expand / ratchet-up). Avoid scroll fights on every stream patch.
     const beforeH = dom.offsetHeight;
@@ -827,8 +836,7 @@ class InlineBlock extends WidgetType {
     try { caretBefore = view.coordsAtPos(view.state.selection.main.head)?.top ?? null; } catch { /* ignore */ }
     this.render(dom);
     const delta = dom.offsetHeight - beforeH;
-    const active = view.dom.ownerDocument.activeElement;
-    if (delta && view.hasFocus && !(active instanceof Node && dom.contains(active))) {
+    if (delta && holdsCaret()) {
       // Compensate only when the editor itself still owns the caret.
       const rect = dom.getBoundingClientRect();
       const vp = view.scrollDOM.getBoundingClientRect();

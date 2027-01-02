@@ -164,13 +164,83 @@ function appendText(el: HTMLElement, value: string): void {
   if (at < value.length) appendLines(el, value.slice(at));
 }
 
+function isBreak(node: Node | undefined): boolean {
+  return !!node && node instanceof HTMLElement && node.tagName === "BR";
+}
+
+function skipEmpty(nodes: ChildNode[], at: { i: number }): void {
+  while (at.i < nodes.length && nodes[at.i]!.nodeType === Node.TEXT_NODE && !nodes[at.i]!.textContent) at.i++;
+}
+
+function takePlain(nodes: ChildNode[], at: { i: number }, line: string): boolean {
+  if (!line) return true;
+  let got = "";
+  while (at.i < nodes.length) {
+    skipEmpty(nodes, at);
+    if (at.i >= nodes.length || nodes[at.i]!.nodeType !== Node.TEXT_NODE) break;
+    got += nodes[at.i++]!.textContent ?? "";
+    if (got === line) return true;
+    if (got.length >= line.length || !line.startsWith(got)) return false;
+  }
+  return false;
+}
+
+function takeCode(nodes: ChildNode[], at: { i: number }, line: string, kind: string): boolean {
+  skipEmpty(nodes, at);
+  const node = nodes[at.i];
+  if (!(node instanceof HTMLElement) || !node.classList.contains("miao-input-code") || !node.classList.contains("is-" + kind)) return false;
+  if (node.childNodes.length !== 1 || node.firstChild?.nodeType !== Node.TEXT_NODE || node.textContent !== line) return false;
+  at.i++;
+  return true;
+}
+
+function takeLines(nodes: ChildNode[], at: { i: number }, value: string, kind?: string): boolean {
+  const lines = value.split("\n");
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n]!;
+    if (line && !(kind ? takeCode(nodes, at, line, kind) : takePlain(nodes, at, line))) return false;
+    if (n < lines.length - 1) {
+      skipEmpty(nodes, at);
+      if (!isBreak(nodes[at.i])) return false;
+      at.i++;
+    }
+  }
+  return true;
+}
+
+/** True when the editor DOM already matches the code marks and quote chips for these parts. */
+function codePaintCurrent(el: HTMLElement, parts: readonly DraftPart[]): boolean {
+  const nodes = [...el.childNodes];
+  const at = { i: 0 };
+  for (const part of parts) {
+    if (part.type === "quote") {
+      skipEmpty(nodes, at);
+      const node = nodes[at.i];
+      if (!(node instanceof HTMLElement) || node.dataset.miaoQuoteId !== part.id) return false;
+      at.i++;
+      continue;
+    }
+    const tokens = codeTokens(part.value);
+    let from = 0;
+    for (const token of tokens) {
+      if (token.from > from && !takeLines(nodes, at, part.value.slice(from, token.from))) return false;
+      if (!takeLines(nodes, at, part.value.slice(token.from, token.to), token.kind)) return false;
+      from = token.to;
+    }
+    if (from < part.value.length && !takeLines(nodes, at, part.value.slice(from))) return false;
+  }
+  skipEmpty(nodes, at);
+  if (at.i === nodes.length) return true;
+  return at.i === nodes.length - 1 && isBreak(nodes[at.i]) && !parts.length;
+}
+
 /** Repaint code highlighting after typing without disturbing a selection. */
 export function refreshCode(el: HTMLElement, parts: readonly DraftPart[], chips: readonly QuoteChip[]): void {
-  const painted = !!el.querySelector(".miao-input-code");
-  if (!painted && !parts.some(part => part.type === "text" && codeTokens(part.value).length)) return;
   const selection = el.ownerDocument.getSelection();
   const inside = !!selection?.rangeCount && el.contains(selection.anchorNode);
   if (inside && !selection!.isCollapsed) return;
+  if (!el.querySelector(".miao-input-code") && !parts.some(part => part.type === "text" && /[`~]/.test(part.value))) return;
+  if (codePaintCurrent(el, parts)) return;
   const caret = inside ? caretOffset(el) : 0;
   const scroll = el.scrollTop;
   paintEditor(el, parts, new Map(chips.map(chip => [chip.id, chip])));

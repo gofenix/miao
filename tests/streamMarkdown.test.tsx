@@ -155,6 +155,61 @@ it("keeps the streamed DOM until the host renderer is ready and the selection is
   expect(el.textContent).toBe("host:**回答**");
 });
 
+it("keeps a finished preview when the selection wraps its transcript", () => {
+  const pane = host();
+  pane.className = "miao-comment-messages";
+  const before = document.createElement("p");
+  const after = document.createElement("p");
+  before.textContent = "前文";
+  after.textContent = "后文";
+  document.body.insertBefore(before, pane);
+  document.body.append(after);
+  hosts.push(before, after);
+  let ready: (() => void) | undefined;
+  const markdown = vi.fn((text: string, target: HTMLElement, _: string, done?: () => void) => {
+    target.textContent = "host:" + text;
+    ready = done;
+    return () => {};
+  });
+  const draw = (live: boolean) => act(() => render(<MarkdownBlock live={live} text="**回答**" source="" actions={actions({ markdown })} />, pane));
+  draw(true);
+  draw(false);
+  const range = document.createRange();
+  range.setStart(before.firstChild!, 0);
+  range.setEnd(after.firstChild!, 2);
+  document.getSelection()!.removeAllRanges();
+  document.getSelection()!.addRange(range);
+  act(() => ready?.());
+  expect(pane.querySelector(".miao-stream")).toBeTruthy();
+  act(() => { document.getSelection()!.removeAllRanges(); document.dispatchEvent(new Event("selectionchange")); });
+  expect(pane.querySelector(".miao-stream")).toBeNull();
+  expect(pane.textContent).toBe("host:**回答**");
+});
+
+it("swaps a finished preview when the selection sits outside its transcript", () => {
+  const pane = host();
+  pane.className = "miao-comment-messages";
+  const outside = document.body.appendChild(document.createElement("p"));
+  outside.textContent = "正文选区";
+  hosts.push(outside);
+  let ready: (() => void) | undefined;
+  const markdown = vi.fn((text: string, target: HTMLElement, _: string, done?: () => void) => {
+    target.textContent = "host:" + text;
+    ready = done;
+    return () => {};
+  });
+  const draw = (live: boolean) => act(() => render(<MarkdownBlock live={live} text="**回答**" source="" actions={actions({ markdown })} />, pane));
+  draw(true);
+  draw(false);
+  const range = document.createRange();
+  range.selectNodeContents(outside);
+  document.getSelection()!.removeAllRanges();
+  document.getSelection()!.addRange(range);
+  act(() => ready?.());
+  expect(pane.querySelector(".miao-stream")).toBeNull();
+  expect(pane.textContent).toBe("host:**回答**");
+});
+
 it("keeps one renderer across completion without a host renderer", () => {
   const el = host();
   const ui = actions();
