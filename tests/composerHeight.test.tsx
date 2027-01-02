@@ -145,3 +145,37 @@ it.each([true, false])("re-enables comment delivery with the thread selector, ig
       .toBe(personal ? "伙伴与模型 · Pi · 默认" : "伙伴与模型 · Codex · custom · 高");
   } finally { act(() => render(null, host)); host.remove(); comments.dispose(); }
 });
+
+it("uses native sizing while collapsed and holds the submitted height through expansion until typing resumes", async () => {
+  const draft = new Draft();
+  const runtime = new RuntimeSelection({}, { agent: "pi", model: "", thinking: "" }, vi.fn());
+  const host = document.createElement("div");
+  host.className = "miao-chat";
+  const actions = { attach: vi.fn(), remove: vi.fn(), preview: vi.fn(), report: vi.fn() };
+  const mount = (collapsed: boolean) => render(<Composer draft={draft} runtime={runtime} submit={() => mount(false)}
+    actions={actions} preserveHeightOnSubmit={collapsed} placeholder="回复评论…" />, host);
+  vi.stubGlobal("CSS", { supports: () => true });
+  try {
+    act(() => mount(true));
+    const area = host.querySelector<HTMLElement>(".miao-composer-input")!;
+    const measure = vi.fn(() => 67);
+    Object.defineProperty(area, "scrollHeight", { get: measure });
+    const input = (text: string) => act(() => {
+      area.textContent = text;
+      area.dispatchEvent(new InputEvent("input"));
+    });
+    input("a");
+    input("a\nb\nc");
+    expect(measure).not.toHaveBeenCalled();
+    expect(area.style.height).toBe("");
+    await act(async () => { host.querySelector<HTMLButtonElement>(".miao-send")!.click(); });
+    expect(draft.text).toBe("");
+    expect(area.style.height).toBe("67px");
+    input("x");
+    expect(area.style.height).toBe("");
+    expect(measure).toHaveBeenCalledOnce();
+  } finally {
+    act(() => render(null, host));
+    vi.unstubAllGlobals();
+  }
+});

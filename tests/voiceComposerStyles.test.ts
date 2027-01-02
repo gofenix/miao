@@ -34,6 +34,8 @@ it("wraps recording only on narrow composer tools and keeps wide rows intact", (
   has(".miao-composer-tools:has(.miao-voice-live) > :is(.miao-send, .miao-stop, .miao-follow-toggle)");
   has(".miao-comment-card .miao-composer-tools button.miao-icon-button:not(.miao-voice-button, .miao-voice-stop, .miao-voice-cancel, .miao-voice-dismiss)");
   const source = compact(css());
+  // Other controls already have order 0. Avoid matching every non-recording child.
+  expect(source).not.toMatch(/\.miao-composer-tools:has\([^)]*\.miao-voice-live[^)]*\)\s*>\s*(?:\*|:not\()/);
   expect(source).not.toContain(".miao-composer-tools > .miao-voice-live { flex: 1 1 100%; }");
   const start = source.indexOf("@container miao-tools (max-width: 400px) {");
   expect(start).toBeGreaterThanOrEqual(0);
@@ -56,7 +58,7 @@ const chrome = [
   "/usr/bin/chromium-browser"
 ].find(existsSync);
 
-it.skipIf(!chrome)("aligns chat recording tools at 280/320/365/720", () => {
+it.skipIf(!chrome)("aligns nested and direct recording tools at 280/320/365/720", () => {
   const dir = mkdtempSync(join(tmpdir(), "miao-voice-chat-align-"));
   writeFileSync(join(dir, "styles.css"), css());
   writeFileSync(join(dir, "index.html"), `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="styles.css">
@@ -75,8 +77,18 @@ for (const w of [280,320,365,720]) {
   const send=root.querySelector(".miao-send").getBoundingClientRect();
   const attach=root.querySelector(".miao-add-image").getBoundingClientRect();
   const wrap=Math.abs((lead.top+lead.height/2)-(send.top+send.height/2))>8;
+  // Comments and queued edits put the recording capsule directly before the action.
+  const bar=root.querySelector(".miao-composer-tools");
+  const capsule=root.querySelector(".miao-voice-live");
+  const action=root.querySelector(".miao-send");
+  bar.insertBefore(capsule,action);
+  const direct=capsule.getBoundingClientRect();
+  const button=action.getBoundingClientRect();
   out.push({
     w, wrap,
+    orders:Array.from(bar.children, child=>Number(getComputedStyle(child).order)),
+    directAfter:direct.top>=button.bottom,
+    directBefore:direct.right<=button.left && direct.top<button.bottom && direct.bottom>button.top,
     attachLeft: attach.left-tools.left,
     sendRight: tools.right-send.right,
     modelSendGap: send.left-model.right,
@@ -93,6 +105,7 @@ document.getElementById("out").textContent=JSON.stringify(out);
   const start = dumped.indexOf('<pre id="out">');
   const rows = JSON.parse(dumped.slice(start + 14, dumped.indexOf("</pre>", start))) as Array<{
     w: number; wrap: boolean; attachLeft: number; sendRight: number; modelSendGap: number; sameRow: boolean;
+    orders: number[]; directAfter: boolean; directBefore: boolean;
   }>;
   expect(rows.map(row => row.w)).toEqual([280, 320, 365, 720]);
   for (const row of rows) {
@@ -101,6 +114,9 @@ document.getElementById("out").textContent=JSON.stringify(out);
     expect(row.sendRight, `${row.w} send right`).toBeLessThan(2);
     expect(row.modelSendGap, `${row.w} model next to send`).toBeLessThan(8);
     expect(row.wrap, `${row.w} wrap`).toBe(row.w !== 720);
+    expect(row.orders, `${row.w} direct child order`).toEqual([0, 0, row.w === 720 ? 0 : 1, 0]);
+    expect(row.directAfter, `${row.w} recording below actions`).toBe(row.w !== 720);
+    expect(row.directBefore, `${row.w} recording before send`).toBe(row.w === 720);
   }
 }, 20000);
 

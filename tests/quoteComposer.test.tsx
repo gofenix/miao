@@ -19,7 +19,7 @@ function mount(draft = new Draft("先写一句"), inComment = false) {
   document.body.append(host);
   act(() => render(<Composer comment={inComment ? { toAgent: true, set: vi.fn() } : undefined} draft={draft} runtime={runtime} submit={submit}
     actions={{ attach: vi.fn(), remove: vi.fn(), report: vi.fn() }} placeholder="输入" />, host));
-  return { draft, submit, input: host.querySelector<HTMLElement>(".miao-composer-input")! };
+  return { draft, submit, runtime, input: host.querySelector<HTMLElement>(".miao-composer-input")! };
 }
 
 it("inserts an inline quote chip at the last caret and keeps typing after it", () => {
@@ -161,4 +161,46 @@ it("keeps comment composer focus after send and ignores Escape while IME is comp
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
   });
   expect(document.activeElement).toBe(input);
+});
+
+it("publishes ordinary chat edits without rendering controls and keeps undo, IME and mentions live", () => {
+  host.classList.add("miao-chat");
+  vi.stubGlobal("CSS", { supports: () => true });
+  try {
+    const { draft, input, runtime } = mount(new Draft("甲"));
+    const agents = vi.spyOn(runtime, "agents", "get").mockReturnValue(["pi", "claude"]);
+    const changes: string[] = [];
+    draft.subscribe(() => changes.push(draft.text));
+    function type(text: string) {
+      input.textContent = text;
+      document.getSelection()!.collapse(input.firstChild, text.length);
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    }
+    act(() => { input.focus(); type("甲乙"); });
+    expect(changes).toEqual(["甲乙"]);
+    expect(draft.caret).toBe(2);
+    expect(agents).not.toHaveBeenCalled();
+    act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true })); });
+    expect(input.textContent).toBe("甲");
+    act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, shiftKey: true })); });
+    expect(input.textContent).toBe("甲乙");
+    act(() => {
+      input.dispatchEvent(new CompositionEvent("compositionstart"));
+      type("甲乙bing");
+    });
+    expect(draft.text).toBe("甲乙");
+    act(() => {
+      input.textContent = "甲乙丙";
+      input.dispatchEvent(new CompositionEvent("compositionend"));
+    });
+    expect(draft.text).toBe("甲乙丙");
+    act(() => type("甲乙丙 @cl"));
+    expect(document.querySelector(".miao-mention")?.textContent).toContain("@Claude");
+    act(() => type(" "));
+    expect(document.querySelector(".miao-mention")).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>(".miao-send")!.disabled).toBe(true);
+  } finally {
+    host.classList.remove("miao-chat");
+    vi.unstubAllGlobals();
+  }
 });

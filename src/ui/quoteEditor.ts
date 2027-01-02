@@ -14,7 +14,8 @@ export function paintEditor(el: HTMLElement, parts: readonly DraftPart[], chips:
       if (chip) el.append(chipNode(doc, chip));
     }
   }
-  if (!el.childNodes.length) el.append(doc.createElement("br"));
+  // Chromium uses the last <br> as a caret placeholder, including after Backspace.
+  if (!el.lastChild || isBreak(el.lastChild)) el.append(doc.createElement("br"));
 }
 
 export function readEditor(el: HTMLElement): { parts: DraftPart[]; chips: QuoteChip[] } {
@@ -45,12 +46,10 @@ export function readEditor(el: HTMLElement): { parts: DraftPart[]; chips: QuoteC
       parts.push({ type: "text", value: "\n" });
     for (const child of node.childNodes) walk(child, inChip);
   };
-  for (const child of el.childNodes) walk(child);
-  const compacted = compact(parts);
-  if (compacted.length === 1 && compacted[0]?.type === "text" && compacted[0].value === "\n" && !chips.length &&
-      el.childNodes.length === 1 && el.firstChild instanceof HTMLElement && el.firstChild.tagName === "BR")
-    return { parts: [], chips };
-  return { parts: compacted, chips };
+  for (const child of el.childNodes) {
+    if (child !== el.lastChild || !isBreak(child)) walk(child);
+  }
+  return { parts: compact(parts), chips };
 }
 
 export function caretOffset(el: HTMLElement): number {
@@ -86,8 +85,14 @@ export function insertPlain(el: HTMLElement, text: string): void {
   if (!selection?.rangeCount) return;
   const range = selection.getRangeAt(0);
   range.deleteContents();
-  const node = el.ownerDocument.createTextNode(text);
+  const node = text === "\n" ? el.ownerDocument.createElement("br") : el.ownerDocument.createTextNode(text);
   range.insertNode(node);
+  if (text === "\n") {
+    // Range.insertNode can split off an empty text node at the end.
+    let next = node.nextSibling;
+    while (next?.nodeType === Node.TEXT_NODE && !next.textContent) next = next.nextSibling;
+    if (!next && node.parentNode === el) el.append(el.ownerDocument.createElement("br"));
+  }
   range.setStartAfter(node);
   range.collapse(true);
   selection.removeAllRanges();
@@ -231,7 +236,7 @@ function codePaintCurrent(el: HTMLElement, parts: readonly DraftPart[]): boolean
   }
   skipEmpty(nodes, at);
   if (at.i === nodes.length) return true;
-  return at.i === nodes.length - 1 && isBreak(nodes[at.i]) && !parts.length;
+  return at.i === nodes.length - 1 && isBreak(nodes[at.i]);
 }
 
 /** Repaint code highlighting after typing without disturbing a selection. */
@@ -358,14 +363,14 @@ function pointOffset(root: HTMLElement, node: Node, offset: number): number {
     }
     if (current.nodeType === Node.TEXT_NODE) { total += current.textContent?.length ?? 0; return false; }
     if (current instanceof HTMLElement && current.matches(CHIP)) { total += 1; return false; }
-    if (current instanceof HTMLElement && current.tagName === "BR") { total += 1; return false; }
+    if (current instanceof HTMLElement && current.tagName === "BR") { if (current !== root.lastChild) total += 1; return false; }
     for (const child of current.childNodes) if (walk(child)) return true;
     return false;
   };
   const measure = (current: Node) => {
     if (current.nodeType === Node.TEXT_NODE) total += current.textContent?.length ?? 0;
     else if (current instanceof HTMLElement && current.matches(CHIP)) total += 1;
-    else if (current instanceof HTMLElement && current.tagName === "BR") total += 1;
+    else if (current instanceof HTMLElement && current.tagName === "BR" && current !== root.lastChild) total += 1;
     else for (const child of current.childNodes) measure(child);
   };
   walk(root);

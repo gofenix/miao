@@ -1867,7 +1867,6 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 @container miao-tools (max-width: 400px) {
   .miao-composer-leading:has(.miao-voice-live) { flex: 1 1 100%; order: -1; flex-wrap: wrap; }
   .miao-composer-tools > .miao-voice-live { flex: 1 1 100%; order: 1; }
-  .miao-composer-tools:has(> .miao-voice-live) > :not(.miao-voice-live) { order: 0; }
 }
 .miao-queue .miao-queue-item > span.miao-queue-grip {
   display: grid; place-items: center; flex: none; width: 14px; height: 22px; overflow: visible;

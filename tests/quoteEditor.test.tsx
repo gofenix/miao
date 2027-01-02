@@ -229,3 +229,26 @@ it("does not rebuild the editor while IME is composing around code", () => {
   act(() => { input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
   expect(draft.text).toContain("拼");
 });
+
+it("keeps a caret line after Shift+Enter without adding a newline to sent or restored text", () => {
+  const { draft, input } = mount(new Draft("a"));
+  const newline = () => act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+  });
+  newline();
+  newline();
+  expect(input.querySelectorAll("br")).toHaveLength(3);
+  expect(draft.messageText()).toBe("a\n\n");
+  expect(caretOffset(input)).toBe(3);
+  const saved = draft.snapshot();
+  act(() => draft.clear());
+  act(() => draft.restore(saved));
+  expect(input.querySelectorAll("br")).toHaveLength(3);
+  expect(caretOffset(input)).toBe(3);
+  act(() => typeChar(input, "b"));
+  expect(draft.messageText()).toBe("a\n\nb");
+  setCaret(input, 1);
+  newline();
+  act(() => typeChar(input, "x"));
+  expect(draft.messageText()).toBe("a\nx\n\nb");
+});

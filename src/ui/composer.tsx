@@ -26,7 +26,12 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
   placeholder: string; comment?: { toAgent: boolean; set: (value: boolean) => void; sendHint?: string }; leading?: ComponentChildren;
   disabled?: boolean; autofocus?: boolean; stop?: () => void; allowQueue?: boolean; preserveHeightOnSubmit?: boolean;
 }) {
-  useObservable(draft);
+  const localText = useRef(false);
+  const [, refresh] = useState(0);
+  useLayoutEffect(() => draft.subscribe(() => {
+    if (localText.current) localText.current = false;
+    else refresh(i => i + 1);
+  }), [draft]);
   useObservable(runtime);
   const area = useRef<HTMLDivElement>(null);
   const holdHeight = useRef(false);
@@ -170,7 +175,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
   useLayoutEffect(() => {
     if (!area.current || (holdHeight.current && empty)) return;
     holdHeight.current = false;
-    if (area.current.closest(".miao-chat, .miao-comment-card, .miao-inline-block") && !preserveHeightOnSubmit && globalThis.CSS?.supports?.("field-sizing", "content")) {
+    if (area.current.closest(".miao-chat, .miao-comment-card, .miao-inline-block") && globalThis.CSS?.supports?.("field-sizing", "content")) {
       if (area.current.style.height) area.current.style.removeProperty("height");
       return;
     }
@@ -199,8 +204,20 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
       setEditing({ ...editing, text: serializeDraft(next.parts, new Map(next.chips.map(item => [item.id, item]))) });
       return;
     }
-    leaveHistory();
-    if (record) remember();
+    // The browser already updated the text node. With CSS sizing and unchanged
+    // controls, skip this composer's render but still notify every subscriber.
+    const text = next.parts.length === 1 && next.parts[0]?.type === "text" ? next.parts[0].value : "";
+    const local = !comment && !preserveHeightOnSubmit && !draft.browsing && !menu && !draft.chips.length &&
+      !!draft.text.trim() && !draft.text.includes("@") && !!text.trim() && !/[@`~]/.test(text) &&
+      el.childNodes.length === 1 && el.firstChild?.nodeType === Node.TEXT_NODE &&
+      el.closest(".miao-chat") && globalThis.CSS?.supports?.("field-sizing", "content");
+    if (record) remember(); else leaveHistory();
+    if (local) {
+      localText.current = true;
+      try { draft.applyEditor(next.parts, next.chips, caret); }
+      finally { localText.current = false; }
+      return;
+    }
     draft.applyEditor(next.parts, next.chips, caret);
     refreshCode(el, draft.parts, draft.chips);
     detect(el);
@@ -227,6 +244,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
     const immediate = now && canSteer ? steer : undefined;
     undo.current = []; redo.current = [];
     holdHeight.current = preserveHeightOnSubmit;
+    if (preserveHeightOnSubmit && el && !el.style.height) el.style.height = el.scrollHeight + "px";
     draft.clear();
     restoredOnSend.current = !!original;
     if (original) draft.recover(original);
