@@ -327,6 +327,8 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
   const matches = useContextMentions(agents, menu, ui?.notes);
   const voiceHelp = useVoiceHelp([id, session, phase, full, draft, media.attachments, media.pending, editing?.id, steering,
     paint.selectedAgent, paint.model, paint.thinking]);
+  const voiceAt = useRef({ from: 0, to: 0, text: "" });
+  const pendingVoice = useRef<{ text: string; edit?: string }>();
   const changed = () => {
     if (composing.current) return;
     voiceHelp.hide();
@@ -527,6 +529,28 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
     event.preventDefault();
     event.stopPropagation();
   };
+  const insertVoice = (text: string) => {
+    const input = area.current;
+    if (!input) return;
+    if (composing.current) { pendingVoice.current = { text, edit: editing?.id }; return; }
+    const same = input.value === voiceAt.current.text;
+    const from = same ? voiceAt.current.from : input.selectionStart;
+    const to = same ? voiceAt.current.to : input.selectionStart;
+    const start = Math.max(0, Math.min(from, input.value.length));
+    const end = Math.max(start, Math.min(to, input.value.length));
+    input.setRangeText(text, start, end, "end");
+    changed();
+    const active = input.ownerDocument.activeElement;
+    if (!active || active === input || active === input.ownerDocument.body || input.closest(".miao-inline-block")?.contains(active))
+      input.focus({ preventScroll: true });
+  };
+  const voice = ui && h(VoiceButton, { token: editing ? id + ":edit:" + editing.id : id, focus: () => {
+    const input = area.current;
+    if (!input) return;
+    voiceAt.current = { from: input.selectionStart, to: input.selectionEnd, text: input.value };
+    input.focus({ preventScroll: true });
+  }, help: voiceHelp.show, insert: insertVoice });
+  useLayoutEffect(() => () => { pendingVoice.current = undefined; }, [id, editing?.id]);
   return h(Fragment, null,
     queue.items.length > 0 && h("div", { class: "miao-inline-queue" }, h(Queued, {
       preview: ui?.preview, queue, editing: !!editing || steering, onPromote: row => promote(row.id),
@@ -579,7 +603,14 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
           if (mirror) mirror.scrollTop = input.scrollTop;
         },
         onCompositionStart: () => { composing.current = true; voiceHelp.hide(); setMenu(undefined); area.current?.parentElement?.setAttribute("data-composing", ""); },
-        onCompositionEnd: () => { composing.current = false; area.current?.parentElement?.removeAttribute("data-composing"); changed(); },
+        onCompositionEnd: () => {
+          composing.current = false;
+          area.current?.parentElement?.removeAttribute("data-composing");
+          changed();
+          const pending = pendingVoice.current;
+          pendingVoice.current = undefined;
+          if (pending && pending.edit === editing?.id) insertVoice(pending.text);
+        },
         onInput: changed
       })),
       editing ? h("div", { class: "miao-composer-tools miao-inline-actions" },
@@ -589,13 +620,14 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
         h("button", { type: "button", class: "miao-text-button miao-inline-edit-cancel", onClick: () => setEditing() }, tr("取消", "Cancel")),
         h("button", { type: "button", class: "miao-text-button miao-inline-edit-save",
           disabled: !canSend, onClick: () => void submit() }, tr("更新 ↵", "Update ↵")),
+        voice,
         running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: tr("停止", "Stop"), "aria-label": tr("停止", "Stop"),
           onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })))
       : h("div", { class: "miao-composer-tools miao-inline-actions" },
         h("div", { class: "miao-composer-leading" },
           ui && h("button", { type: "button", class: "miao-icon-button miao-add-image", "aria-label": tr("添加图片或文档", "Add image or document"), title: tr("添加图片或文档", "Add image or document"),
             onClick: () => picker.current?.click() }, h(Icon, { name: "image" })),
-          ui && h(VoiceButton, { focus: () => area.current?.focus({ preventScroll: true }), help: voiceHelp.show }),
+          voice,
           target && h("span", { class: "miao-recipient" }, h(AgentIcon, { agent: target, size: 14 }),
             agents.includes(target) ? tr("本条发送给 ", "Send this message to ") + AGENT_LABELS[target] : AGENT_LABELS[target] + tr(" 已停用", " is disabled"))),
         ui && h("input", { type: "file", ref: picker, multiple: true, hidden: true, accept: CONTEXT_FILE_ACCEPT,

@@ -1,5 +1,7 @@
 import { tr } from "../i18n";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Icon } from "./shared";
+import { hasLocalVoice, startVoiceRecording } from "./voiceRecorder";
 
 type NativeItem = { label?: string; enabled?: boolean; submenu?: { items?: NativeItem[] } | null; click?: (event?: unknown, win?: unknown, contents?: unknown) => void };
 type NativeRemote = {
@@ -11,6 +13,7 @@ type NativeRemote = {
 export type Dictation = { start: () => void; stop: () => void };
 
 const DICTATION_LABEL = /start dictation|开始听写|開始聽寫|音声入力を開始|받아쓰기 시작|diktat starten|démarrer la dictée|iniciar dictado/i;
+const BARS = 5;
 
 function findItem(items: readonly NativeItem[] | undefined): NativeItem | undefined {
   for (const item of items ?? []) {
@@ -77,26 +80,157 @@ export function useVoiceHelp(context: readonly unknown[]) {
   };
 }
 
-export function VoiceButton({ focus, help, disabled = false, dictation: given }: {
+function clock(seconds: number): string {
+  const m = Math.floor(seconds / 60), s = seconds % 60;
+  return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+}
+
+function aborted(error: unknown): boolean {
+  return !!error && typeof error === "object" && (error as { name?: string }).name === "AbortError";
+}
+
+function messageOf(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message.trim() ? error.message : fallback;
+}
+
+function MicIcon() {
+  return <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3" />
+  </svg>;
+}
+
+export function VoiceButton({ focus, help, disabled = false, dictation: given, insert, token }: {
   focus: () => void; help: (text: string) => void; disabled?: boolean; dictation?: Dictation | null;
+  insert?: (text: string) => void; token?: unknown;
 }) {
+  const local = hasLocalVoice();
   const dictation = useMemo(() => given === undefined ? hostDictation() : given ?? undefined, [given]);
   const target = useRef<Element | null>(null);
-  // stopDictation goes to the current first responder, so only stop while our input still holds focus.
-  const end = () => {
+  const abort = useRef<AbortController>();
+  const session = useRef<{ stop: () => Promise<string> }>();
+  const generation = useRef(0);
+  const alive = useRef(true);
+  const insertRef = useRef(insert);
+  const helpRef = useRef(help);
+  insertRef.current = insert;
+  helpRef.current = help;
+  const [phase, setPhase] = useState<"idle" | "starting" | "recording" | "transcribing">("idle");
+  const [bars, setBars] = useState(() => Array.from({ length: BARS }, () => 0.12));
+  const [elapsed, setElapsed] = useState(0);
+  const endDictation = () => {
     const input = target.current;
     target.current = null;
     if (input && input.ownerDocument.activeElement === input && input.ownerDocument.hasFocus()) dictation?.stop();
   };
-  useLayoutEffect(() => end, [dictation]);
-  useLayoutEffect(() => { if (disabled) end(); }, [disabled]);
-  const label = dictation ? tr("开始系统听写", "Start system dictation") : tr("系统听写帮助", "System dictation help");
-  return <button type="button" class={"miao-icon-button miao-voice-button" + (dictation ? "" : " is-help")}
+  const halt = (paint = true) => {
+    generation.current++;
+    abort.current?.abort();
+    abort.current = undefined;
+    session.current = undefined;
+    if (!paint || !alive.current) return;
+    setPhase("idle");
+    setElapsed(0);
+    setBars(Array.from({ length: BARS }, () => 0.12));
+  };
+  useLayoutEffect(() => endDictation, [dictation]);
+  useLayoutEffect(() => { if (disabled) { endDictation(); halt(); } }, [disabled]);
+  useLayoutEffect(() => {
+    alive.current = true;
+    setPhase("idle");
+    setElapsed(0);
+    setBars(Array.from({ length: BARS }, () => 0.12));
+    return () => { alive.current = false; endDictation(); halt(false); };
+  }, [token]);
+  useLayoutEffect(() => {
+    if (phase !== "recording") return;
+    const started = Date.now();
+    const tick = () => setElapsed(Math.floor((Date.now() - started) / 1000));
+    tick();
+    const timer = setInterval(tick, 250);
+    return () => clearInterval(timer);
+  }, [phase]);
+
+  const fail = (error: unknown, fallback: string) => {
+    if (aborted(error)) return;
+    helpRef.current(messageOf(error, fallback));
+  };
+
+  const beginLocal = async () => {
+    halt();
+    const mine = generation.current;
+    const signal = (abort.current = new AbortController()).signal;
+    setPhase("starting");
+    try {
+      const next = await startVoiceRecording(signal, level => {
+        if (!alive.current || generation.current !== mine || signal.aborted) return;
+        const value = Math.max(0.08, Math.min(1, Number.isFinite(level) ? level : 0));
+        setBars(prev => [...prev.slice(1), value]);
+      });
+      if (!alive.current || generation.current !== mine || signal.aborted) {
+        void next.stop().catch(() => {});
+        return;
+      }
+      session.current = next;
+      setPhase("recording");
+    } catch (error) {
+      if (!alive.current || generation.current !== mine) return;
+      halt();
+      fail(error, tr("无法开始录音。", "Couldn’t start recording."));
+    }
+  };
+
+  const finishLocal = async () => {
+    const current = session.current;
+    const mine = generation.current;
+    if (!current) return;
+    setPhase("transcribing");
+    try {
+      const text = (await current.stop()).trim();
+      if (!alive.current || generation.current !== mine) return;
+      const write = insertRef.current;
+      halt();
+      if (!alive.current) return;
+      if (text) write?.(text);
+      else helpRef.current(tr("没有识别到语音。", "No speech recognized."));
+    } catch (error) {
+      if (!alive.current || generation.current !== mine) return;
+      halt();
+      fail(error, tr("语音转写失败。", "Speech transcription failed."));
+    }
+  };
+
+  if (local && phase !== "idle") {
+    const live = phase === "recording";
+    const waiting = phase === "starting";
+    return <span class="miao-voice-live" role="status" aria-live="polite"
+      aria-label={waiting ? tr("等待麦克风…", "Waiting for microphone…") : live ? tr("正在录音", "Recording") : tr("转写中…", "Transcribing…")}>
+      {live && <>
+        <span class="miao-voice-dot" aria-hidden="true" />
+        <span class="miao-voice-bars" aria-hidden="true">
+          {bars.map((level, index) => <i key={index} style={{ height: Math.round(3 + level * 11) + "px" }} />)}
+        </span>
+        <span class="miao-voice-time">{clock(elapsed)}</span>
+        <button type="button" class="miao-icon-button miao-voice-stop" aria-label={tr("停止并填入", "Stop and insert")}
+          title={tr("停止并填入", "Stop and insert")} onMouseDown={event => event.preventDefault()}
+          onClick={() => void finishLocal()}><Icon name="check" /></button>
+      </>}
+      {(waiting || !live) && <span class="miao-voice-status">{waiting ? tr("等待麦克风…", "Waiting for microphone…") : tr("转写中…", "Transcribing…")}</span>}
+      <button type="button" class="miao-icon-button miao-voice-cancel" aria-label={tr("取消语音输入", "Cancel voice input")}
+        title={tr("取消", "Cancel")} onMouseDown={event => event.preventDefault()}
+        onClick={() => halt()}><Icon name="close" /></button>
+    </span>;
+  }
+
+  const label = local ? tr("开始语音输入", "Start voice input")
+    : dictation ? tr("开始系统听写", "Start system dictation") : tr("系统听写帮助", "System dictation help");
+  return <button type="button" class={"miao-icon-button miao-voice-button" + (!local && !dictation ? " is-help" : "")}
     aria-label={label} title={label} disabled={disabled}
     onMouseDown={event => event.preventDefault()}
     onClick={event => {
       const doc = event.currentTarget.ownerDocument;
       focus();
+      if (local) { void beginLocal(); return; }
       if (!dictation) return help(dictationHelp());
       try {
         dictation.start();
@@ -104,9 +238,6 @@ export function VoiceButton({ focus, help, disabled = false, dictation: given }:
         target.current = input !== doc.body ? input : null;
       } catch { help(dictationHelp()); }
     }}>
-    <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
-      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3" />
-    </svg>
+    <MicIcon />
   </button>;
 }

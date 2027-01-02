@@ -8,6 +8,8 @@ import { inlineAiEditorExtension } from "../src/editor/inlineAiExtension";
 import { RuntimeSelection } from "../src/runtime/runtimeSelection";
 import { vaultNoteSource } from "../src/ui/noteMention";
 
+vi.mock("../src/ui/voiceRecorder", () => ({ hasLocalVoice: () => false, startVoiceRecording: vi.fn() }));
+
 it("wires note mentions, folded documents and dictation into the inline composer", async () => {
   const report = vi.fn();
   const execute = vi.fn(({ request }: DocJob) => new Promise<DocResult>(resolve => {

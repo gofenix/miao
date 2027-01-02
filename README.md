@@ -39,7 +39,7 @@ Miao runs locally installed CLI agents using your existing login and model confi
 
 ## Current Host & Roadmap
 
-- **Available now — Obsidian Desktop (0.1.12)** — All features above for Obsidian Desktop 1.8.7+.
+- **Available now — Obsidian Desktop (0.1.13)** — All features above for Obsidian Desktop 1.8.7+.
 - **Next — Standalone Desktop App** — Open any local Markdown folder directly (compatible with existing Obsidian vaults, zero migration), built on the same host-agnostic core (`src/core`) and agent runtime (`src/runtime`).
 
 ## Install (Obsidian Edition)
@@ -76,6 +76,7 @@ Requires Obsidian Desktop 1.8.7+ and at least one supported CLI working in your 
 
 - **Network use & accounts** — Miao itself makes no direct external network requests and collects no telemetry or analytics. It invokes your locally installed AI CLI (`Pi`, `Claude Code`, `Codex`, `Antigravity`, or `OpenCode`), which sends prompts and referenced note context to the model provider you configured using your own account or API credentials.
 - **Files outside the vault** — In addition to commands or files an agent may access while **Full Access** is enabled (configurable at the bottom of Settings), Miao extracts its bundled helper scripts (`miao-history.cjs`, `miao-history-pi.js`) to `~/.config/miao/helpers/` and uses temporary directories in your OS temp folder for diffing, undo, and turn-scoped MCP tool IPC.
+- **Optional local voice** — If a local OpenAI `whisper` CLI, `ffmpeg`, and an already cached model are present, Miao can use the microphone on demand, transcribe locally, put the result only in the current draft, and delete temporary files. It does not download models. If those pieces are missing, voice input uses system dictation or help, which the OS handles.
 
 ## Development
 

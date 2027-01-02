@@ -1803,6 +1803,26 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button:hover:not(:disabled),
 .miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button:active:not(:disabled) { background: transparent; box-shadow: none; }
 .miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button > svg { width: 16px; height: 16px; }
+.miao-voice-live {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+  color: var(--text-muted); flex: 0 1 auto;
+}
+.miao-voice-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-error); flex: none; }
+.miao-voice-bars { display: inline-flex; align-items: center; gap: 2px; height: 16px; flex: none; }
+.miao-voice-bars > i { display: block; width: 2px; min-height: 3px; border-radius: 1px; background: currentColor; }
+.miao-voice-time { font: 12px/1 var(--font-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--text-muted); flex: none; }
+.miao-voice-status { font-size: 12px; line-height: 16px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button,
+.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button:hover:not(:disabled),
+.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button:active:not(:disabled) {
+  background: transparent; box-shadow: none; color: var(--text-muted);
+}
+.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button > svg { width: 16px; height: 16px; }
+.miao-comment-card .miao-voice-live { max-width: min(100%, 156px); }
+@container miao-tools (max-width: 300px) {
+  .miao-comment-card .miao-voice-bars > i:nth-child(n+4) { display: none; }
+  .miao-comment-card .miao-voice-live { max-width: min(100%, 132px); }
+}
 .miao-queue .miao-queue-item > span.miao-queue-grip {
   display: grid; place-items: center; flex: none; width: 14px; height: 22px; overflow: visible;
   color: var(--interactive-accent, var(--miao-accent)); cursor: grab; touch-action: none; user-select: none;

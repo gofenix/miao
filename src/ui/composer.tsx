@@ -62,6 +62,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
     painted.current = -1;
     draft.beforeQuote = remember;
     return () => {
+      pendingVoice.current = undefined;
       draft.beforeQuote = undefined;
       cursor.reset();
       draft.restoreBrowsing();
@@ -281,10 +282,68 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
   const { agent, model, thinking } = runtime.value;
   const voiceHelp = useVoiceHelp([scope, draft, draft.parts, draft.attachments, draft.pending, sending, disabled, editing?.id,
     agent, model, thinking, comment?.toAgent]);
-  const voice = <VoiceButton key={scope} disabled={disabled || sending} help={voiceHelp.show} focus={() => {
+  const voiceRange = useRef({ from: 0, to: 0 });
+  const voiceSnap = useRef("");
+  const voiceDraft = useRef(draft);
+  const voiceEdit = useRef(editing?.id);
+  const pendingVoice = useRef<{ text: string; draft: Draft; edit?: string }>();
+  const restoreVoiceFocus = (el: HTMLElement, caret: number) => {
+    const active = el.ownerDocument.activeElement;
+    if (active && active !== el && active !== el.ownerDocument.body && !el.closest(".miao-composer")?.contains(active)) return;
+    try { el.focus({ preventScroll: true }); setCaret(el, caret); } catch { /* happy-dom selection */ }
+  };
+  const applyVoice = (text: string) => {
+    if (voiceDraft.current !== draft || voiceEdit.current !== editing?.id) return;
     const el = area.current;
-    if (!el) return;
-    try { el.focus({ preventScroll: true }); setCaret(el, draft.caret); } catch { /* happy-dom selection */ }
+    const loaded = el && editing ? readEditor(el) : { parts: draft.parts, chips: draft.chips };
+    const same = offsetText(loaded.parts) === voiceSnap.current;
+    let { from, to } = voiceRange.current;
+    if (!same) {
+      from = to = editing && el ? caretOffset(el) : draft.caret;
+      try {
+        const sel = el?.ownerDocument.getSelection();
+        if (el && sel?.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode)) from = selectionRange(el).from;
+      } catch { /* happy-dom selection */ }
+      to = from;
+    }
+    if (editing) {
+      if (!el) return;
+      const next = replaceRange(loaded.parts, from, to, [{ type: "text", value: text }]);
+      paintEditor(el, next.parts, new Map(loaded.chips.map(item => [item.id, item])));
+      setEditing({ ...editing, text: serializeDraft(next.parts, new Map(loaded.chips.map(item => [item.id, item]))) });
+      restoreVoiceFocus(el, next.caret);
+      return;
+    }
+    remember();
+    const next = replaceRange(draft.parts, from, to, [{ type: "text", value: text }]);
+    draft.applyEditor(next.parts, draft.chips, next.caret);
+    draft.epoch++;
+    painted.current = -1;
+    if (el) restoreVoiceFocus(el, next.caret);
+  };
+  const voice = <VoiceButton key={scope} token={draft} disabled={disabled || sending} help={voiceHelp.show} insert={text => {
+    if (voiceDraft.current !== draft || voiceEdit.current !== editing?.id) return;
+    if (composing.current) { pendingVoice.current = { text, draft, edit: editing?.id }; return; }
+    applyVoice(text);
+  }} focus={() => {
+    const el = area.current;
+    voiceDraft.current = draft;
+    voiceEdit.current = editing?.id;
+    const fallback = { from: editing ? partsLength(el ? readEditor(el).parts : draft.parts) : draft.caret, to: 0 };
+    fallback.to = fallback.from;
+    voiceRange.current = fallback;
+    if (!el) {
+      voiceSnap.current = offsetText(draft.parts);
+      return;
+    }
+    try {
+      const sel = el.ownerDocument.getSelection();
+      if (sel?.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode)) voiceRange.current = selectionRange(el);
+      else if (!editing) {
+        try { el.focus({ preventScroll: true }); setCaret(el, draft.caret); } catch { /* happy-dom selection */ }
+      } else try { el.focus({ preventScroll: true }); } catch { /* happy-dom selection */ }
+    } catch { /* happy-dom selection */ }
+    voiceSnap.current = offsetText((editing ? readEditor(el) : { parts: draft.parts }).parts);
   }} />;
   const personal = !!comment && !comment.toAgent && !target;
   const followLabel = steer?.runtime.agent === "claude" ? tr("先停下，改说这条", "Stop and send this instead") : tr("现在插话补充", "Send follow-up now");
@@ -347,6 +406,9 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
         el.removeAttribute("data-composing");
         if (empty) el.setAttribute("data-empty", "true");
         sync();
+        const pending = pendingVoice.current;
+        pendingVoice.current = undefined;
+        if (pending && pending.draft === draft && pending.edit === editing?.id) applyVoice(pending.text);
       }}
       onKeyUp={() => { if (area.current && !editing) draft.caret = editorCaret(area.current, draft); }}
       onMouseUp={() => { cursor.anchor = -1; if (area.current && !editing) draft.caret = editorCaret(area.current, draft); }}
@@ -491,6 +553,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
       }}>{tr("转存为草稿", "Save as draft")}</button>}
       <button type="button" class="miao-text-button" aria-label={tr("取消编辑", "Cancel edit")} onClick={() => finish(false)}>{tr("取消", "Cancel")}</button>
       <button type="button" class="miao-text-button" disabled={!editable} aria-label={!editable ? tr("这条已经发出或内容为空，无法更新", "This message is empty or already sent and can’t be updated.") : tr("更新待发送消息", "Update queued message")} onClick={() => finish(true)}>{tr("更新 ↵", "Update ↵")}</button>
+      {voice}
       {stop && <button class="miao-stop" type="button" aria-label={tr("停止生成", "Stop generating")} onClick={stop}><Icon name="square" size={15} /></button>}
     </div> : <>
     <div class="miao-composer-tools">

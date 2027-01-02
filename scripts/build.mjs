@@ -1,5 +1,6 @@
 import { build } from "esbuild";
 import { chmod, cp, mkdir, readFile } from "node:fs/promises";
+import path from "node:path";
 const preview = process.argv.includes("--preview");
 // The store distributes only main.js, manifest.json and styles.css.
 const define = {};
@@ -30,6 +31,12 @@ const { metafile } = await build({
   jsxImportSource: "preact",
   platform: preview ? "browser" : "node",
   alias: preview ? { "node:fs/promises": "./preview/node.ts", "node:crypto": "./preview/node.ts" } : undefined,
+  plugins: preview ? [{
+    name: "preview-voice",
+    setup(build) {
+      build.onResolve({ filter: /(?:^|\/)voiceRecorder$/ }, () => ({ path: path.resolve("preview/node.ts") }));
+    }
+  }] : undefined,
   format: preview ? "iife" : "cjs",
   target: "es2022",
   external: preview ? [] : ["obsidian", "electron", "@codemirror/*", "@lezer/*"],

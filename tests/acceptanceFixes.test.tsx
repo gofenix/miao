@@ -15,6 +15,8 @@ import { Composer } from "../src/ui/composer";
 import { FloatingChat, type FloatingGeometry } from "../src/ui/floatingChat";
 import { Draft } from "../src/ui/shared";
 
+vi.mock("../src/ui/voiceRecorder", () => ({ hasLocalVoice: () => false, startVoiceRecording: vi.fn() }));
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();

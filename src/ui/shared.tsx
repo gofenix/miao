@@ -459,7 +459,8 @@ export function commentDraftFilled(root: ParentNode | null | undefined): boolean
     const input = scope.querySelector?.<HTMLElement>(".miao-composer-input");
     if (!input) continue;
     const text = (input.textContent ?? "").replace(/\u00a0/g, " ").trim();
-    if (text || input.querySelector("[data-miao-quote-id]") || scope.querySelector?.(".miao-thumbnails")) return true;
+    if (text || input.querySelector("[data-miao-quote-id]") || scope.querySelector?.(".miao-thumbnails")
+      || scope.querySelector?.(".miao-voice-live")) return true;
   }
   return false;
 }
