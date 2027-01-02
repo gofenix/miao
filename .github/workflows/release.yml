@@ -9,6 +9,8 @@ on:
 permissions:
   contents: read
 
+concurrency: release-${{ github.ref }}
+
 jobs:
   release:
     # Official artifacts embed the macOS 26 Apple Speech helper. Linux CI stays helper-free.
@@ -99,18 +101,51 @@ jobs:
             manifest.json
             styles.css
 
-      - name: Create draft release
+      - name: Publish stable release or stage prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          args=(
-            release create "$TAG"
-            --title "Miao $TAG (Obsidian Edition)"
-            --generate-notes
-            --draft
-          )
-          if [[ "$TAG" == *-* ]]; then
-            args+=(--prerelease)
+          set -euo pipefail
+          title="Miao $TAG (Obsidian Edition)"
+          files=(main.js manifest.json styles.css)
+          prerelease=false
+          if [[ "$TAG" == *-* ]]; then prerelease=true; fi
+
+          # List drafts too. A failed lookup must never be interpreted as a missing release.
+          list_releases() {
+            gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' | jq -es 'add'
+          }
+          releases=$(list_releases)
+          existing=$(jq --arg tag "$TAG" '[.[] | select(.tag_name == $tag)]' <<< "$releases")
+          if [[ "$existing" == '[]' ]]; then
+            gh release create "$TAG" --verify-tag --draft --prerelease="$prerelease" \
+              --title "$title" --generate-notes "${files[@]}"
+          elif jq -e 'any(.[]; .draft == false)' <<< "$existing" >/dev/null; then
+            echo "$TAG is already published. Leaving its assets untouched."
+            exit 0
+          elif ! jq -e --arg title "$title" --argjson pre "$prerelease" '
+            length == 1 and (.[0] | .draft and .author.login == "github-actions[bot]"
+              and .name == $title and .prerelease == $pre
+              and ([.assets[].name] - ["main.js", "manifest.json", "styles.css"] == []))
+          ' <<< "$existing" >/dev/null; then
+            echo "::error::Unexpected draft for $TAG. Review it before retrying."
+            exit 1
+          else
+            gh release upload "$TAG" "${files[@]}" --clobber
           fi
-          gh "${args[@]}" main.js manifest.json styles.css
+
+          if [[ "$prerelease" == false ]]; then
+            # An older tag can finish after a newer stable version.
+            releases=$(list_releases)
+            jq -e --arg tag "$TAG" '
+              [.[] | select(.tag_name == $tag and .draft) | .assets[] | select(.state == "uploaded") | .name]
+                | sort == ["main.js", "manifest.json", "styles.css"]
+            ' <<< "$releases" >/dev/null
+            latest=$(jq -r --arg tag "$TAG" '
+              def version: split(".") | map(tonumber);
+              all(.[] | select(.draft == false and .prerelease == false)
+                | .tag_name | select(test("^[0-9]+[.][0-9]+[.][0-9]+$")); version < ($tag | version))
+            ' <<< "$releases")
+            gh release edit "$TAG" --verify-tag --draft=false --latest="$latest"
+          fi

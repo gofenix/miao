@@ -140,6 +140,8 @@ The bug report link in settings sends only the Miao version, Obsidian version, a
 
 ## Development
 
+Pushing a stable tag matching the plugin version (such as `1.2.3`) triggers automatic publication. After checks, builds, and artifact attestations succeed, the workflow uploads `main.js`, `manifest.json`, and `styles.css` to a draft GitHub Release. It publishes the release only after all three uploads succeed. Prerelease tags such as `1.2.3-beta.1` stay in draft.
+
 Use Node.js 20 or later. From the repository root, run the following commands.
 
 ```sh

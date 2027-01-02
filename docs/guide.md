@@ -82,6 +82,8 @@
 
 ## 开发与验收
 
+推送与插件版本一致的正式标签（如 `1.2.3`）会触发自动发布。检查、构建和构建证明生成成功后，工作流将 `main.js`、`manifest.json` 和 `styles.css` 上传到 GitHub Release 草稿，全部上传成功后再公开。预发布标签（如 `1.2.3-beta.1`）只生成草稿。
+
 需要 Node.js 20+。真实 Pi 冒烟要求 Pi 已配置可用模型，默认使用本机 `/opt/homebrew/bin/pi`。
 
 ```sh
