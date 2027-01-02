@@ -6,7 +6,7 @@ import { makeAnchor, resolveAnchor } from "../core/anchorEngine";
 import type { CommentThread, Range, TextAnchor } from "../core/types";
 import { commentComposerInput, commentDraftFilled } from "../ui/shared";
 import { commentLabel, commentRail, commentScrollBehavior, orderVisibleComments, type CommentBridge, type VisibleComment } from "./commentRail";
-import { documentCommentOrder, type CommentAnchorBox } from "./layout";
+import { AUTHOR_RAIL_MIN_WIDTH, documentCommentOrder, type CommentAnchorBox } from "./layout";
 import { commentRevealBox, commentRevealDelta, commentRevealMargin } from "./readingCommentLayer";
 import { SelectionToolbar, type ToolbarPosition } from "./selection";
 type DisplayAnchor = Range & { id: string; mode: "draft" | "open" | "selected" };
@@ -68,6 +68,7 @@ class FloatingCommentLayer {
   private readonly cardHeights = new Map<string, number>();
   private destroyed = false;
   private wide?: boolean;
+  private compactAuthors = false;
   private source?: string;
   private sourceDoc?: EditorView["state"]["doc"];
   private cachedThreads?: CommentThread[];
@@ -166,7 +167,7 @@ class FloatingCommentLayer {
     this.view.dom.removeEventListener("keydown", this.escapeSelection);
     this.view.dom.removeEventListener("mouseover", this.markHover);
     this.view.dom.ownerDocument.removeEventListener("pointerdown", this.dismissOverlap, true);
-    this.view.dom.classList.remove("miao-editor-expanded");
+    this.view.dom.classList.remove("miao-editor-expanded", "miao-compact-authors");
     render(null, this.el);
     this.el.remove();
   }
@@ -596,9 +597,14 @@ class FloatingCommentLayer {
     const titles = threads.filter(thread => thread.anchor.target === "title");
     const titleDraft = draft?.anchor.target === "title";
     this.titleMode(titleDraft ? "draft" : titles.some(thread => thread.id === comments.selected) ? "selected" : titles.length ? "open" : undefined);
-    const wide = view.dom.clientWidth >= this.bridge.wideThreshold();
+    const width = view.dom.clientWidth, wide = width >= this.bridge.wideThreshold();
     const expanded = active && comments.railExpanded(wide);
     view.dom.classList.toggle("miao-editor-expanded", expanded);
+    const compact = expanded && width < AUTHOR_RAIL_MIN_WIDTH;
+    if (compact !== this.compactAuthors) {
+      this.compactAuthors = compact;
+      view.dom.classList.toggle("miao-compact-authors", compact);
+    }
     if (wide !== this.wide) { this.wide = wide; this.bridge.onWidthChange?.(); }
     if (text !== this.source || this.cachedThreads !== allThreads) {
       this.source = text;

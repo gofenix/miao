@@ -1,5 +1,4 @@
 /** @vitest-environment happy-dom */
-import type { MarkdownView } from "obsidian";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { expect, it, vi } from "vitest";
@@ -12,6 +11,7 @@ it.each([
   ["selection", 4], ["cursor", 0], ["detached", 4], ["preview", 4], ["other split", 4], ["no view", 4]
 ] as const)("captures the attached editor only at send time (%s)", async (mode, end) => {
   const editor = {
+    focus: vi.fn(),
     getValue: vi.fn(() => "before"),
     getCursor: vi.fn((when: string) => ({ line: 1, ch: when === "from" ? 0 : end })),
     posToOffset: ({ ch }: { ch: number }) => 4 + ch
@@ -19,7 +19,7 @@ it.each([
   const currentNoteView = vi.fn(() => mode === "no view" ? undefined : {
     file: { path: mode === "other split" ? "other.md" : "note.md" },
     getMode: () => mode === "preview" ? "preview" : "source", editor
-  } as unknown as MarkdownView);
+  });
   const bind = vi.fn(async () => undefined);
   const execute = vi.fn(async () => {});
   const chat = new VaultChat(
@@ -80,8 +80,12 @@ it.each([
   const getValue = vi.fn(() => "original");
   const currentNoteView = () => ({
     file: { path }, getMode: () => "source",
-    editor: { getValue, getCursor: (side: string) => side === "from" ? 1 : to, posToOffset: (n: number) => n }
-  } as unknown as MarkdownView);
+    editor: {
+      focus: vi.fn(), getValue,
+      getCursor: (side: string) => ({ line: 0, ch: side === "from" ? 1 : to }),
+      posToOffset: ({ ch }: { ch: number }) => ch
+    }
+  });
   act(() => render(<ChatView chat={chat} shape="collapsed" setShape={vi.fn()} openFile={vi.fn()}
     currentNote={() => ({ path, title: "note" })} currentNoteView={currentNoteView} draft={draft}
     runtime={runtime} actions={{ attach: vi.fn(), remove: vi.fn(), report: vi.fn() }} />, host));

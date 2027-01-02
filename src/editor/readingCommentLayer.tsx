@@ -5,7 +5,7 @@ import { findPlainRange, makeAnchor, makeAnchorFromPlainSelection, projectMarkdo
 import type { Range, TextAnchor } from "../core/types";
 import { commentComposerInput, commentDraftFilled } from "../ui/shared";
 import { commentLabel, commentRail, commentScrollBehavior, orderVisibleComments, type CommentBridge, type VisibleComment } from "./commentRail";
-import { documentCommentOrder, type CommentAnchorBox } from "./layout";
+import { AUTHOR_RAIL_MIN_WIDTH, documentCommentOrder, type CommentAnchorBox } from "./layout";
 import { SelectionToolbar } from "./selection";
 
 type Mode = "open" | "selected" | "draft";
@@ -98,6 +98,7 @@ export class ReadingCommentLayer {
   private destroyed = false;
   private selecting = false;
   private wide?: boolean;
+  private compactAuthors = false;
   private pendingJump?: { id: string; requestedLine?: number; belowFrom?: number };
   private dirty = true;
   private source?: string;
@@ -173,7 +174,7 @@ export class ReadingCommentLayer {
     this.doc.removeEventListener("keydown", this.escape);
     this.updateTitle(this.title);
     this.unwrap();
-    this.preview.classList.remove("miao-reading-expanded");
+    this.preview.classList.remove("miao-reading-expanded", "miao-compact-authors");
     render(null, this.layer);
     this.layer.remove();
   }
@@ -579,9 +580,14 @@ export class ReadingCommentLayer {
     const titles = targets.filter(item => item.anchor.target === "title");
     this.updateTitle(title, [...modes].reverse().find(mode => titles.some(item => item.mode === mode)));
     this.refreshMarks(targets.filter(item => item.anchor.target !== "title" && item.anchor.target !== "document"), source);
-    const wide = preview.clientWidth >= bridge.wideThreshold();
+    const width = preview.clientWidth, wide = width >= bridge.wideThreshold();
     const expanded = comments.railExpanded(wide);
     preview.classList.toggle("miao-reading-expanded", expanded);
+    const compact = expanded && width < AUTHOR_RAIL_MIN_WIDTH;
+    if (compact !== this.compactAuthors) {
+      this.compactAuthors = compact;
+      preview.classList.toggle("miao-compact-authors", compact);
+    }
     if (wide !== this.wide) { this.wide = wide; bridge.onWidthChange?.(); }
     Object.assign(layer.style, { top: preview.scrollTop + "px", left: preview.scrollLeft + "px",
       width: preview.clientWidth + "px", height: preview.clientHeight + "px" });

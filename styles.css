@@ -993,18 +993,25 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 }
 .cm-editor:has(> .miao-editor-layer) { position: relative; }
 .markdown-preview-view:has(> .miao-reading-layer) { position: relative; }
+/* A manually expanded rail can leave less room than a full author label. */
+:is(.cm-editor, .markdown-preview-view).miao-compact-authors {
+  --miao-author-margin: 24px;
+  --miao-author-gutter: 18px;
+}
+.miao-compact-authors .miao-authored-line::after { content: ""; padding-right: 0; }
 /* Paragraph authors sit outside the text and folding controls. */
 .cm-editor:is(.miao-authorship-enabled, :has(.miao-authored-line:not([data-miao-author="me"]))) > .cm-scroller,
-.markdown-preview-view.miao-authorship-enabled { padding-inline-start: 108px !important; }
+.markdown-preview-view.miao-authorship-enabled { padding-inline-start: var(--miao-author-margin, 108px) !important; }
 /* Balance the opposite margin only when the readable column already fits. */
 .markdown-source-view.is-readable-line-width > .cm-editor:is(.miao-authorship-enabled, :has(.miao-authored-line:not([data-miao-author="me"]))):not(.miao-editor-expanded) > .cm-scroller,
 .markdown-preview-view.is-readable-line-width.miao-authorship-enabled:not(.miao-reading-expanded) {
   padding-inline-end: clamp(32px, 100% - var(--file-line-width, 100%) - 108px, 108px) !important;
 }
 .cm-editor:is(.miao-authorship-enabled, :has(.miao-authored-line:not([data-miao-author="me"]))) > .cm-scroller:has(.cm-gutters:not(:empty)) {
-  padding-inline-start: 108px !important;
+  /* Line numbers already separate the label from the edge of the pane. */
+  padding-inline-start: var(--miao-gutter-padding, 108px) !important;
 }
-.cm-editor:is(.miao-authorship-enabled, :has(.miao-authored-line:not([data-miao-author="me"]))) .cm-gutters:not(:empty) { margin-inline-end: 96px !important; }
+.cm-editor:is(.miao-authorship-enabled, :has(.miao-authored-line:not([data-miao-author="me"]))) .cm-gutters:not(:empty) { margin-inline-end: var(--miao-author-gutter, 96px) !important; }
 .miao-reading-authors, .miao-table-authors {
   position: absolute; top: 0; left: 0; width: 0; pointer-events: none; user-select: none;
 }
@@ -1036,6 +1043,10 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .cm-editor.miao-editor-expanded, .markdown-preview-view.miao-reading-expanded {
   /* A 296px card plus its gutters; narrow panes keep a usable minimum. */
   --miao-rail-width: min(312px, max(48%, min(272px, 72%)));
+}
+.cm-editor.miao-editor-expanded {
+  /* Reserve 96px for labels plus room for line numbers and text. */
+  --miao-gutter-padding: clamp(4px, 100% - var(--miao-rail-width) - 200px, 108px);
 }
 .cm-editor.miao-editor-expanded > .cm-scroller,
 .markdown-preview-view.miao-reading-expanded {

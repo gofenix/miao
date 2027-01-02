@@ -46,8 +46,8 @@ Miao runs locally installed CLI agents using your existing login and model confi
 
 Requires Obsidian Desktop 1.8.7+ and at least one supported CLI working in your terminal.
 
-> [!IMPORTANT]
-> Miao runs the AI CLIs signed in on your machine. **Full Access** is enabled by default, allowing agents to run commands or read/write files outside your vault. You can turn it off at the bottom of Miao's settings. Consider trying it in a test vault first — see [Data & Permissions](docs/guide.en.md#data-and-permissions).
+> [!NOTE]
+> Miao runs the coding agent CLI you’ve already signed in to on your computer. **Full Access** is on by default so your agent can run commands and read or write files outside the vault without interrupting you for approval. To limit access, turn it off at the bottom of **Settings → Miao**. Your CLI may send prompts and relevant note content to your configured model provider. [See how permissions vary by agent](docs/guide.en.md#data-and-permissions).
 
 ### Community plugins (recommended)
 

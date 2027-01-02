@@ -24,9 +24,9 @@ For a direct edit, I select the line and type `/ai`. I can keep working further 
 
 **Trying it out**
 
-Search for [Miao](https://community.obsidian.md/plugins/miao) in Community plugins on Obsidian Desktop 1.8.7 or later. Install and enable it, then check Settings → Miao. You’ll need one CLI already working in your terminal — Claude Code, Codex, Pi, Antigravity, or OpenCode.
+Search for [Miao](https://community.obsidian.md/plugins/miao) in Community plugins on Obsidian Desktop 1.8.7 or later. Miao uses the CLI you’ve already set up in your terminal — Claude Code, Codex, Pi, Antigravity, or OpenCode.
 
-**Before your first run**, check Full Access at the bottom of Miao’s settings. It’s on by default, so agents can run commands and access files outside your vault. You can turn it off. Your CLI may send prompts and note context to your configured model provider.
+**Full Access** is on by default so you can keep writing while your agent runs commands and reads or writes files outside your vault without asking each time. You can turn it off at the bottom of **Settings → Miao**. Your CLI may send prompts and relevant note content to your configured model provider.
 
 [Source and setup](https://github.com/gofenix/miao) · [Report a bug](https://github.com/gofenix/miao/issues)
 
@@ -38,7 +38,7 @@ When you come back to a draft a week later, which comments would you still want 
 
 Select a sentence, open a comment, and ask Claude or Codex for another way to phrase it. The reply stays beside the sentence. Use `/ai` to edit in place.
 
-Requires a configured CLI (Claude Code, Codex, Pi, Antigravity, or OpenCode). Check Settings → Miao before using it. Full Access is on by default and allows commands and file access outside your vault. Your CLI may share note context with your model provider.
+Miao uses your local CLI (Claude Code, Codex, Pi, Antigravity, or OpenCode). Full Access is on by default, letting agents run commands and read or write files outside your vault without prompting. Turn it off at the bottom of Settings → Miao to limit access. Your CLI may send note context to your configured model provider.
 
 https://community.obsidian.md/plugins/miao
 <https://github.com/gofenix/miao>
@@ -59,4 +59,4 @@ https://github.com/gofenix/miao
 
 Select a line → Comment → mention Claude or Codex. Use /ai for a direct edit.
 
-Check Settings → Miao first. Full Access is on by default, so agents can run commands and access files outside your vault. Your CLI may send note context to your model provider.
+Full Access is on by default. Agents can run commands and access files outside your vault without asking. You can turn it off at the bottom of Settings → Miao. Your CLI may send notes to your model provider.

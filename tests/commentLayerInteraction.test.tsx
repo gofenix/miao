@@ -225,6 +225,23 @@ const modes: [string, (threads: CommentThread[]) => Promise<Fixture>][] = [["edi
 describe.each(modes)("%s comment layer", (_mode, fixture) => {
   const composer = (q: Fixture) => q.root.querySelector(".miao-composer-input");
 
+  it("compacts author labels only while the rail is open in a narrow split", async () => {
+    const q = await fixture([thread("a", "charlie")]);
+    let width = 360;
+    Object.defineProperty(q.root, "clientWidth", { configurable: true, get: () => width });
+    const compact = () => q.root.classList.contains("miao-compact-authors");
+    q.comments.setRailExpanded(false);
+    q.tick();
+    expect(compact()).toBe(false);
+    q.comments.setRailExpanded(true);
+    q.tick();
+    expect(compact()).toBe(true);
+    width = 960;
+    q.comments.contentsEdited();
+    q.tick();
+    expect(compact()).toBe(false);
+  });
+
   it("reveals a highlight that reflow pushes off screen when the collapsed rail opens", async () => {
     const open = (threads: CommentThread[]) => _mode === "editor" ? editorFixture(threads, 2000) : readingFixture(threads, undefined, 2000);
     const q = await open([thread("a", "charlie"), thread("b", "delta")]);

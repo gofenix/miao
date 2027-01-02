@@ -1,6 +1,5 @@
 import { tr } from "../i18n";
 import { CompanionPanel } from "./companion";
-import type { MarkdownView } from "obsidian";
 import type { JSX } from "preact";
 import { Fragment, memo } from "preact/compat";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -17,9 +16,21 @@ import { type OpenFile, CopyMessage, ReplyBody, followBottom, trackScroll, prese
 import { Draft, refill, Icon, IconButton, useObservable, type UIActions } from "./shared";
 import { rowEstimate } from "./streamMarkdown";
 
+type Cursor = { line: number; ch: number };
+type ChatNoteView = {
+  file?: { path: string } | null;
+  getMode(): string;
+  editor: {
+    getCursor(side: "from" | "to"): Cursor;
+    posToOffset(position: Cursor): number;
+    getValue(): string;
+    focus(): void;
+  };
+};
+
 export type ChatProps = {
   chat: VaultChat; shape: Shape; setShape: (shape: Shape) => void; currentNote: () => NoteContext | undefined;
-  currentNoteView?: () => MarkdownView | undefined;
+  currentNoteView?: () => ChatNoteView | undefined;
   openFile: OpenFile; draft: Draft; draftFor?: (id?: string) => Draft; peekDraft?: (id: string) => Draft | undefined; actions: UIActions; runtime: RuntimeSelection;
   companion?: {
     board: import("../core/companion").Companion;
@@ -61,7 +72,7 @@ const MessageRow = memo(function MessageRow({ item, chat, text, draft, actions, 
   </article>;
 });
 
-function selectionLines(view?: MarkdownView) {
+function selectionLines(view?: ChatNoteView) {
   if (!view || view.getMode() !== "source") return "";
   const from = view.editor.getCursor("from"), to = view.editor.getCursor("to");
   if (from.line === to.line && from.ch === to.ch) return "";

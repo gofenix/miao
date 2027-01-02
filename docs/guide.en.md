@@ -20,7 +20,7 @@ You need Obsidian Desktop 1.8.7 or later and at least one working CLI. Sign in a
 
 1. In **Settings → Community plugins → Browse**, search for [Miao](https://community.obsidian.md/plugins/miao). Install and enable it.
 2. Open **Settings → Miao**. Select **Detect** (检测) or **Recheck** (重新检测) to see each CLI’s path and version. If an installed CLI shows **Not installed** (未安装), enter its absolute path and try again.
-3. Before sending anything, review **Full Access** (完全访问权限) at the bottom of the settings page. **It is on by default.** Agents can run commands and read or write files outside your vault. Consider starting in a test vault and turning it off. [Restrictions vary by agent](#data-and-permissions).
+3. **Full Access** (完全访问权限) is on by default so your agent can run commands and read or write files outside your vault without pausing for approval. To limit access, turn it off at the bottom of **Settings → Miao**. [Permissions vary by agent](#data-and-permissions).
 
 For a manual install, copy `manifest.json`, `main.js`, and `styles.css` from the same [release](https://github.com/gofenix/miao/releases) or [local build](#development) to `.obsidian/plugins/miao/` in your vault. Substitute your custom configuration folder if needed. Restart Obsidian and enable Miao.
 
@@ -102,13 +102,13 @@ A star on the cat indicates a new reply or change. An exclamation mark means som
 
 ## Data and permissions
 
-Miao uses the CLI accounts configured on your computer. Miao itself makes no direct external network requests and collects no analytics. Your CLI can send prompts, note contents, tool results, and attachments to its configured provider. Local Markdown storage does not guarantee local inference.
+Miao runs your local coding agent CLI using your existing sign-in. Miao itself makes no direct external network requests and collects no analytics. Your CLI may send prompts, note contents, tool results, and attachments to the model provider you configured.
 
-**Full Access** is on by default for each vault on each device. Changes apply from the next turn, including resumed sessions. Miao stores the choice separately under `~/.config/miao/permissions/`. Turning it off persists across upgrades. Check it again on another device or after moving your vault.
+You can turn **Full Access** on or off at the bottom of **Settings → Miao**. It’s on by default for each vault on each device. Miao saves your choice under `~/.config/miao/permissions/` and keeps it across upgrades. Changes take effect on the next turn, including in resumed sessions. Moving a vault to a new path gives it a separate setting.
 
 With Full Access on, Pi follows its local tool configuration. Native Claude Code and Codex skip permission prompts. Miao approves tool requests in the active Antigravity or OpenCode session. Agents can run commands, access files outside the vault, and use signed-in services, subject to local and provider policies.
 
-**Turning Full Access off does not confine agents to the vault.** Miao’s read, comment, and follow-up tools remain available. Other permissions depend on the agent.
+With Full Access off, agents may still read files outside the vault. Miao’s read, comment, and follow-up tools remain available. Other permissions depend on the agent.
 
 | Agent | With Full Access off |
 | --- | --- |

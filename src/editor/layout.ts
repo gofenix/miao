@@ -1,5 +1,7 @@
 export type CardTarget = { id: string; anchor: number; height: number; selected?: boolean };
 export type Placement = CardTarget & { top: number };
+// 272px rail + 108px author labels + 100px of text. Below this, keep the author stripe.
+export const AUTHOR_RAIL_MIN_WIDTH = 480;
 export const BADGE_HEIGHT = 23;
 const BADGE_SPACING = BADGE_HEIGHT + 3;
 
