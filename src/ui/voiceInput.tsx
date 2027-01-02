@@ -12,9 +12,11 @@ type NativeRemote = {
   getCurrentWebContents?: () => unknown;
 };
 export type Dictation = { start: () => void; stop: () => void };
+export type VoicePhase = "idle" | "preparing" | "recording" | "transcribing" | "error" | "empty";
 
 const DICTATION_LABEL = /start dictation|开始听写|開始聽寫|音声入力を開始|받아쓰기 시작|diktat starten|démarrer la dictée|iniciar dictado/i;
 const BARS = 5;
+const EMPTY_MS = 2500;
 
 function findItem(items: readonly NativeItem[] | undefined): NativeItem | undefined {
   for (const item of items ?? []) {
@@ -107,55 +109,145 @@ function PreviewLine({ text }: { text: string }) {
   return <div ref={line} class="miao-voice-preview" role="status">{text}</div>;
 }
 
-export function VoiceButton({ focus, help, disabled = false, dictation: given, insert, token }: {
-  focus: () => void; help: (text: string) => void; disabled?: boolean; dictation?: Dictation | null;
-  insert?: (text: string) => void; token?: unknown;
-}) {
-  const local = useMemo(() => hasLocalVoice(), []);
-  const dictation = useMemo(() => given === undefined ? hostDictation() : given ?? undefined, [given]);
+const idleBars = () => Array.from({ length: BARS }, () => 0.12);
+const busyPhase = (phase: VoicePhase) => phase === "preparing" || phase === "recording" || phase === "transcribing";
+
+const ownerListeners = new Set<() => void>();
+let held: { owner: object; claim: number } | undefined;
+let claimSeq = 0;
+
+function notifyOwner() {
+  for (const listener of ownerListeners) listener();
+}
+
+function claim(owner: object): number {
+  if (held && held.owner !== owner) return 0;
+  const id = ++claimSeq;
+  held = { owner, claim: id };
+  notifyOwner();
+  return id;
+}
+
+function release(owner: object, id: number) {
+  if (!id || held?.owner !== owner || held.claim !== id) return;
+  held = undefined;
+  notifyOwner();
+}
+
+function takenByOther(owner: object) {
+  return !!held && held.owner !== owner;
+}
+
+export type VoiceInputOptions = {
+  owner: unknown;
+  disabled?: boolean;
+  enabled?: boolean;
+  focus: () => void;
+  help: (text: string) => void;
+  insert?: (text: string) => boolean | void;
+  waitUntilReady?: () => void | Promise<void>;
+  dictation?: Dictation | null;
+};
+
+export type VoiceInput = {
+  local: boolean;
+  phase: VoicePhase;
+  bars: number[];
+  elapsed: number;
+  preview: string;
+  error: string;
+  fallback: boolean;
+  preparing: boolean;
+  recording: boolean;
+  transcribing: boolean;
+  blocksSubmission: boolean;
+  freezesEditor: boolean;
+  sendPending: boolean;
+  busyElsewhere: boolean;
+  dictation?: Dictation;
+  start: (doc?: Document) => void;
+  stop: () => void;
+  cancel: () => void;
+  retry: () => void;
+  dismiss: () => void;
+  submitAfterDictation: (run: () => void | Promise<void>) => boolean;
+  startDictation: (doc: Document) => void;
+};
+
+export function useVoiceInput(options: VoiceInputOptions): VoiceInput {
+  const enabled = options.enabled !== false;
+  const local = useMemo(() => enabled && hasLocalVoice(), [enabled]);
+  const dictation = useMemo(() => options.dictation === undefined ? hostDictation() : options.dictation ?? undefined, [options.dictation]);
+  const owner = useMemo(() => ({ key: options.owner }), [options.owner]);
+  const rootDoc = useRef<Document>(typeof document === "undefined" ? undefined as unknown as Document : document);
   const target = useRef<Element | null>(null);
-  const root = useRef<HTMLElement>(null);
   const abort = useRef<AbortController>();
   const session = useRef<{ stop: () => Promise<string> }>();
   const generation = useRef(0);
   const alive = useRef(true);
-  const insertRef = useRef(insert);
-  const helpRef = useRef(help);
-  insertRef.current = insert;
-  helpRef.current = help;
-  const [phase, setPhase] = useState<"idle" | "starting" | "recording" | "transcribing">("idle");
-  const [bars, setBars] = useState(() => Array.from({ length: BARS }, () => 0.12));
+  const finishing = useRef(false);
+  const pending = useRef<(() => void | Promise<void>) | undefined>(undefined);
+  const insertRef = useRef(options.insert);
+  const helpRef = useRef(options.help);
+  const focusRef = useRef(options.focus);
+  const waitRef = useRef(options.waitUntilReady);
+  insertRef.current = options.insert;
+  helpRef.current = options.help;
+  focusRef.current = options.focus;
+  waitRef.current = options.waitUntilReady;
+  const [phase, setPhase] = useState<VoicePhase>("idle");
+  const [bars, setBars] = useState(idleBars);
   const [elapsed, setElapsed] = useState(0);
   const [preview, setPreview] = useState("");
+  const [error, setError] = useState("");
   const [fallback, setFallback] = useState(false);
-  const [previewHost, setPreviewHost] = useState<HTMLElement | null>(null);
+  const [sendPending, setSendPending] = useState(false);
+  const [, setOwnerTick] = useState(0);
+  const phaseRef = useRef(phase);
+  const claimRef = useRef(0);
+  phaseRef.current = phase;
+
+  const resetUi = (next: VoicePhase = "idle") => {
+    setPhase(next);
+    setElapsed(0);
+    setPreview("");
+    setBars(idleBars());
+    if (next !== "error") setError("");
+    if (next === "idle") { setFallback(false); setSendPending(false); pending.current = undefined; }
+  };
+  const halt = (paint = true, keepError = false) => {
+    generation.current++;
+    finishing.current = false;
+    pending.current = undefined;
+    abort.current?.abort();
+    abort.current = undefined;
+    session.current = undefined;
+    release(owner, claimRef.current);
+    claimRef.current = 0;
+    if (!paint || !alive.current) return;
+    setSendPending(false);
+    if (!keepError) resetUi("idle");
+    else { setPhase("error"); setElapsed(0); setPreview(""); setBars(idleBars()); setSendPending(false); }
+  };
   const endDictation = () => {
     const input = target.current;
     target.current = null;
     if (input && input.ownerDocument.activeElement === input && input.ownerDocument.hasFocus()) dictation?.stop();
   };
-  const halt = (paint = true) => {
-    generation.current++;
-    abort.current?.abort();
-    abort.current = undefined;
-    session.current = undefined;
-    if (!paint || !alive.current) return;
-    setPhase("idle");
-    setElapsed(0);
-    setPreview("");
-    setBars(Array.from({ length: BARS }, () => 0.12));
-  };
-  useLayoutEffect(() => endDictation, [dictation]);
-  useLayoutEffect(() => { if (disabled) { endDictation(); halt(); } }, [disabled]);
+
+  const seenOwner = useRef(owner);
   useLayoutEffect(() => {
-    alive.current = true;
-    setPhase("idle");
-    setElapsed(0);
-    setPreview("");
-    setFallback(false);
-    setBars(Array.from({ length: BARS }, () => 0.12));
-    return () => { alive.current = false; endDictation(); halt(false); };
-  }, [token]);
+    const bump = () => setOwnerTick(tick => tick + 1);
+    ownerListeners.add(bump);
+    return () => { ownerListeners.delete(bump); };
+  }, []);
+  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; endDictation(); halt(false); }; }, [owner, dictation]);
+  useLayoutEffect(() => {
+    if (seenOwner.current === owner) return;
+    seenOwner.current = owner;
+    halt();
+  }, [owner]);
+  useLayoutEffect(() => { if (options.disabled) { endDictation(); halt(); } }, [options.disabled]);
   useLayoutEffect(() => {
     if (phase !== "recording") return;
     const started = Date.now();
@@ -165,7 +257,166 @@ export function VoiceButton({ focus, help, disabled = false, dictation: given, i
     return () => clearInterval(timer);
   }, [phase]);
   useLayoutEffect(() => {
-    if (!preview || phase === "idle") { setPreviewHost(null); return; }
+    if (phase !== "empty") return;
+    const timer = setTimeout(() => { if (alive.current) resetUi("idle"); }, EMPTY_MS);
+    return () => clearTimeout(timer);
+  }, [phase]);
+  useLayoutEffect(() => {
+    if (!busyPhase(phase)) return;
+    const doc = rootDoc.current;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      halt();
+    };
+    doc.addEventListener("keydown", onKey, true);
+    return () => doc.removeEventListener("keydown", onKey, true);
+  }, [phase, owner]);
+
+  const offerFallback = dictation ? tr("可改用系统听写。", " You can use system dictation instead.") : "";
+  const fail = (reason: unknown, fallbackText: string) => {
+    if (aborted(reason) || !alive.current) return;
+    pending.current = undefined;
+    setSendPending(false);
+    setError(messageOf(reason, fallbackText) + offerFallback);
+    if (dictation) setFallback(true);
+    halt(true, true);
+  };
+
+  const finishLocal = async (submit: boolean) => {
+    const current = session.current;
+    const mine = generation.current;
+    if (!current || finishing.current) return;
+    finishing.current = true;
+    if (submit) setSendPending(true);
+    setPhase("transcribing");
+    try {
+      const text = (await current.stop()).trim();
+      if (!alive.current || generation.current !== mine) return;
+      await waitRef.current?.();
+      if (!alive.current || generation.current !== mine) return;
+      session.current = undefined;
+      abort.current = undefined;
+      release(owner, claimRef.current);
+      claimRef.current = 0;
+      finishing.current = false;
+      if (!text) {
+        pending.current = undefined;
+        setSendPending(false);
+        resetUi("empty");
+        return;
+      }
+      const wrote = insertRef.current?.(text);
+      if (wrote === false) {
+        pending.current = undefined;
+        setSendPending(false);
+        resetUi("idle");
+        return;
+      }
+      const run = pending.current;
+      pending.current = undefined;
+      if (run) {
+        await waitRef.current?.();
+        if (!alive.current || generation.current !== mine) return;
+        try { await run(); }
+        finally { if (alive.current && generation.current === mine) resetUi("idle"); }
+        return;
+      }
+      resetUi("idle");
+    } catch (reason) {
+      if (!alive.current || generation.current !== mine) return;
+      finishing.current = false;
+      fail(reason, tr("语音识别失败。", "Speech recognition failed."));
+    }
+  };
+
+  const beginLocal = async () => {
+    if (!enabled || options.disabled || !local) return;
+    if (takenByOther(owner)) return;
+    halt(false);
+    const claimed = claim(owner);
+    if (!claimed) return;
+    claimRef.current = claimed;
+    setFallback(false);
+    setError("");
+    const mine = generation.current;
+    const signal = (abort.current = new AbortController()).signal;
+    setPhase("preparing");
+    try {
+      focusRef.current();
+      const next = await startVoiceRecording(signal, level => {
+        if (!alive.current || generation.current !== mine || signal.aborted) return;
+        const value = Math.max(0.08, Math.min(1, Number.isFinite(level) ? level : 0));
+        setBars(prev => [...prev.slice(1), value]);
+      }, text => {
+        if (!alive.current || generation.current !== mine || signal.aborted) return;
+        setPreview(text);
+      }, reason => {
+        if (!alive.current || generation.current !== mine) return;
+        fail(reason, tr("语音识别失败。", "Speech recognition failed."));
+      });
+      if (!alive.current || generation.current !== mine || signal.aborted) {
+        void next.stop().catch(() => {});
+        release(owner, claimed);
+        if (claimRef.current === claimed) claimRef.current = 0;
+        return;
+      }
+      session.current = next;
+      setPhase("recording");
+    } catch (reason) {
+      if (!alive.current || generation.current !== mine) return;
+      fail(reason, tr("无法开始录音。", "Couldn’t start recording."));
+    }
+  };
+
+  const startDictation = (doc: Document) => {
+    rootDoc.current = doc;
+    focusRef.current();
+    if (!dictation) return helpRef.current(dictationHelp());
+    try {
+      dictation.start();
+      const input = doc.activeElement;
+      target.current = input !== doc.body ? input : null;
+      setFallback(false);
+    } catch { helpRef.current(dictationHelp()); }
+  };
+
+  const busyElsewhere = takenByOther(owner);
+  return {
+    local, phase, bars, elapsed, preview, error, fallback,
+    preparing: phase === "preparing",
+    recording: phase === "recording",
+    transcribing: phase === "transcribing",
+    blocksSubmission: busyPhase(phase),
+    freezesEditor: sendPending,
+    sendPending, busyElsewhere, dictation,
+    start: (doc?: Document) => { if (doc) rootDoc.current = doc; void beginLocal(); },
+    stop: () => { void finishLocal(false); },
+    cancel: () => halt(),
+    retry: () => { halt(); void beginLocal(); },
+    dismiss: () => halt(),
+    submitAfterDictation: run => {
+      const current = phaseRef.current;
+      if (current === "preparing" || options.disabled) return false;
+      if (current !== "recording" && current !== "transcribing") return false;
+      if (pending.current) return true;
+      pending.current = run;
+      setSendPending(true);
+      if (current === "recording") void finishLocal(true);
+      return true;
+    },
+    startDictation
+  };
+}
+
+function VoiceMeter({ voice, disabled = false, token, focus }: {
+  voice: VoiceInput; disabled?: boolean; token?: unknown; focus?: () => void;
+}) {
+  const root = useRef<HTMLElement>(null);
+  const [previewHost, setPreviewHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!voice.preview || voice.phase === "idle") { setPreviewHost(null); return; }
     const tools = root.current?.closest(".miao-composer-tools");
     const parent = tools?.parentElement;
     if (!tools || !parent) { setPreviewHost(null); return; }
@@ -174,125 +425,78 @@ export function VoiceButton({ focus, help, disabled = false, dictation: given, i
     parent.insertBefore(host, tools);
     setPreviewHost(host);
     return () => { host.remove(); setPreviewHost(null); };
-  }, [!!preview, phase, token]);
+  }, [!!voice.preview, voice.phase, token]);
 
-  const offerFallback = dictation ? tr("可改用系统听写。", " You can use system dictation instead.") : "";
-  const fail = (error: unknown, fallbackText: string) => {
-    if (aborted(error)) return;
-    helpRef.current(messageOf(error, fallbackText) + offerFallback);
-    if (dictation) setFallback(true);
-  };
-
-  const startDictation = (doc: Document) => {
-    focus();
-    if (!dictation) return help(dictationHelp());
-    try {
-      dictation.start();
-      const input = doc.activeElement;
-      target.current = input !== doc.body ? input : null;
-      setFallback(false);
-    } catch { help(dictationHelp()); }
-  };
-
-  const beginLocal = async () => {
-    halt();
-    setFallback(false);
-    const mine = generation.current;
-    const signal = (abort.current = new AbortController()).signal;
-    setPhase("starting");
-    try {
-      const next = await startVoiceRecording(signal, level => {
-        if (!alive.current || generation.current !== mine || signal.aborted) return;
-        const value = Math.max(0.08, Math.min(1, Number.isFinite(level) ? level : 0));
-        setBars(prev => [...prev.slice(1), value]);
-      }, text => {
-        if (!alive.current || generation.current !== mine || signal.aborted) return;
-        setPreview(text);
-      }, error => {
-        if (!alive.current || generation.current !== mine) return;
-        halt();
-        fail(error, tr("语音识别失败。", "Speech recognition failed."));
-      });
-      if (!alive.current || generation.current !== mine || signal.aborted) {
-        void next.stop().catch(() => {});
-        return;
-      }
-      session.current = next;
-      setPhase("recording");
-    } catch (error) {
-      if (!alive.current || generation.current !== mine) return;
-      halt();
-      fail(error, tr("无法开始录音。", "Couldn’t start recording."));
+  const previewNode = voice.preview && voice.phase !== "idle" ? <PreviewLine text={voice.preview} /> : null;
+  const live = voice.phase === "recording";
+  const waiting = voice.phase === "preparing";
+  if (voice.local && (busyPhase(voice.phase) || voice.phase === "error" || voice.phase === "empty")) {
+    if (voice.phase === "empty") {
+      return <span ref={root} class="miao-voice-live miao-voice-empty" role="status">{tr("没有听到语音", "No speech heard")}</span>;
     }
-  };
-
-  const finishLocal = async () => {
-    const current = session.current;
-    const mine = generation.current;
-    if (!current) return;
-    setPhase("transcribing");
-    try {
-      const text = (await current.stop()).trim();
-      if (!alive.current || generation.current !== mine) return;
-      const write = insertRef.current;
-      halt();
-      if (!alive.current) return;
-      if (text) write?.(text);
-      else helpRef.current(tr("没有识别到语音。", "No speech recognized."));
-    } catch (error) {
-      if (!alive.current || generation.current !== mine) return;
-      halt();
-      fail(error, tr("语音识别失败。", "Speech recognition failed."));
+    if (voice.phase === "error") {
+      return <span ref={root} class="miao-voice-live miao-voice-error" role="status">
+        <span class="miao-voice-error-text">{voice.error}</span>
+        <button type="button" class="miao-text-button miao-voice-retry" aria-label={tr("重新录音", "Record again")}
+          title={tr("重新录音", "Record again")} onMouseDown={event => event.preventDefault()}
+          onClick={() => voice.retry()}>{tr("重录", "Retry")}</button>
+        <button type="button" class="miao-icon-button miao-voice-dismiss" aria-label={tr("关闭语音错误", "Dismiss voice error")}
+          title={tr("关闭", "Dismiss")} onMouseDown={event => event.preventDefault()}
+          onClick={() => voice.dismiss()}><Icon name="close" /></button>
+        {voice.fallback && voice.dictation && <button type="button" class="miao-text-button miao-voice-fallback"
+          aria-label={tr("改用系统听写", "Use system dictation")} title={tr("改用系统听写", "Use system dictation")}
+          onMouseDown={event => event.preventDefault()}
+          onClick={event => { const doc = event.currentTarget.ownerDocument; voice.dismiss(); voice.startDictation(doc); }}>{tr("改用系统听写", "Use system dictation")}</button>}
+      </span>;
     }
-  };
-
-  const previewNode = preview && phase !== "idle" ? <PreviewLine text={preview} /> : null;
-
-  if (local && phase !== "idle") {
-    const live = phase === "recording";
-    const waiting = phase === "starting";
     return <span ref={root} class="miao-voice-live" role="status" aria-live="polite"
       aria-label={waiting ? tr("等待麦克风…", "Waiting for microphone…") : live ? tr("正在录音", "Recording") : tr("转写中…", "Transcribing…")}>
       {previewHost ? createPortal(previewNode, previewHost) : previewNode}
       {live && <>
-        <span class="miao-voice-dot" aria-hidden="true" />
         <span class="miao-voice-bars" aria-hidden="true">
-          {bars.map((level, index) => <i key={index} style={{ height: Math.round(3 + level * 11) + "px" }} />)}
+          {voice.bars.map((level, index) => <i key={index} style={{ height: Math.round(3 + level * 11) + "px" }} />)}
         </span>
-        <span class="miao-voice-time">{clock(elapsed)}</span>
-        <button type="button" class="miao-icon-button miao-voice-stop" aria-label={tr("停止并填入", "Stop and insert")}
-          title={tr("停止并填入", "Stop and insert")} onMouseDown={event => event.preventDefault()}
-          onClick={() => void finishLocal()}><Icon name="check" /></button>
+        <span class="miao-voice-time">{clock(voice.elapsed)}</span>
+        <button type="button" class="miao-icon-button miao-voice-stop" aria-label={tr("停止录音", "Stop recording")}
+          title={tr("停止录音", "Stop recording")} onMouseDown={event => event.preventDefault()}
+          onClick={() => voice.stop()}><Icon name="check" /></button>
       </>}
       {(waiting || !live) && <span class="miao-voice-status">{waiting ? tr("等待麦克风…", "Waiting for microphone…") : tr("转写中…", "Transcribing…")}</span>}
       <button type="button" class="miao-icon-button miao-voice-cancel" aria-label={tr("取消语音输入", "Cancel voice input")}
         title={tr("取消", "Cancel")} onMouseDown={event => event.preventDefault()}
-        onClick={() => halt()}><Icon name="close" /></button>
+        onClick={() => voice.cancel()}><Icon name="close" /></button>
     </span>;
   }
 
-  const label = local ? tr("开始语音输入", "Start voice input")
-    : dictation ? tr("开始系统听写", "Start system dictation") : tr("系统听写帮助", "System dictation help");
+  const label = voice.local ? tr("开始语音输入", "Start voice input")
+    : voice.dictation ? tr("开始系统听写", "Start system dictation") : tr("系统听写帮助", "System dictation help");
   return <span ref={root} class="miao-voice-idle">
-    <button type="button" class={"miao-icon-button miao-voice-button" + (!local && !dictation ? " is-help" : "")}
-      aria-label={label} title={label} disabled={disabled}
+    <button type="button" class={"miao-icon-button miao-voice-button" + (!voice.local && !voice.dictation ? " is-help" : "")}
+      aria-label={label} title={label} disabled={disabled || voice.busyElsewhere}
       onMouseDown={event => event.preventDefault()}
       onClick={event => {
         const doc = event.currentTarget.ownerDocument;
-        focus();
-        if (local) { void beginLocal(); return; }
-        if (!dictation) return help(dictationHelp());
-        try {
-          dictation.start();
-          const input = doc.activeElement;
-          target.current = input !== doc.body ? input : null;
-        } catch { help(dictationHelp()); }
+        if (voice.local) { focus?.(); voice.start(doc); return; }
+        voice.startDictation(doc);
       }}>
       <MicIcon />
     </button>
-    {fallback && dictation && <button type="button" class="miao-text-button miao-voice-fallback"
-      aria-label={tr("改用系统听写", "Use system dictation")} title={tr("改用系统听写", "Use system dictation")}
-      onMouseDown={event => event.preventDefault()}
-      onClick={event => startDictation(event.currentTarget.ownerDocument)}>{tr("改用系统听写", "Use system dictation")}</button>}
   </span>;
+}
+
+function StandaloneVoiceButton({ focus, help, disabled = false, dictation, insert, token, waitUntilReady }: {
+  focus: () => void; help: (text: string) => void; disabled?: boolean; dictation?: Dictation | null;
+  insert?: (text: string) => boolean | void; token?: unknown; waitUntilReady?: () => void | Promise<void>;
+}) {
+  const voice = useVoiceInput({ owner: token ?? "voice", disabled, focus, help, insert, waitUntilReady, dictation });
+  return <VoiceMeter voice={voice} disabled={disabled} token={token} focus={focus} />;
+}
+
+export function VoiceButton({ focus, help, disabled = false, dictation, insert, token, waitUntilReady, session }: {
+  focus?: () => void; help?: (text: string) => void; disabled?: boolean; dictation?: Dictation | null;
+  insert?: (text: string) => boolean | void; token?: unknown; waitUntilReady?: () => void | Promise<void>; session?: VoiceInput;
+}) {
+  if (session) return <VoiceMeter voice={session} disabled={disabled} token={token} />;
+  return <StandaloneVoiceButton focus={focus!} help={help!} disabled={disabled}
+    dictation={dictation} insert={insert} token={token} waitUntilReady={waitUntilReady} />;
 }

@@ -13,7 +13,7 @@ import { resumableNativeSession } from "../core/nativeSession";
 import { AGENT_LABELS, mentionedAnyAgent, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { CONTEXT_FILE_ACCEPT, isDocumentFile, readDocuments, splitFiles } from "../ui/documentContext";
 import { detectMention, useContextMentions, mentionToken, NoteMentionOption, type ContextMention } from "../ui/noteMention";
-import { useVoiceHelp, VoiceButton } from "../ui/voiceInput";
+import { useVoiceHelp, useVoiceInput, VoiceButton } from "../ui/voiceInput";
 import { agentStatus, waitingForResponse, type LiveChatSegment } from "../core/types";
 import { Draft, Icon, type UIActions, useObservable } from "../ui/shared";
 import { AgentIcon } from "../ui/agentIcon";
@@ -329,6 +329,13 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
     paint.selectedAgent, paint.model, paint.thinking]);
   const voiceAt = useRef({ from: 0, to: 0, text: "" });
   const pendingVoice = useRef<{ text: string; edit?: string }>();
+  const voiceWait = useRef<(() => void)[]>([]);
+  const flushVoiceWait = () => {
+    if (composing.current || pendingVoice.current) return;
+    const waiting = voiceWait.current;
+    voiceWait.current = [];
+    for (const resume of waiting) resume();
+  };
   const changed = () => {
     if (composing.current) return;
     voiceHelp.hide();
@@ -358,8 +365,6 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
     input.focus({ preventScroll: true });
   };
   const filled = !!text || !!files.length;
-  const canSend = !steering && !media.pending && !queueMedia?.pending && filled && (!editing || !!present);
-  const canSteer = running && canSend && !files.length && paint.supportsSteer && actions.canSteerLive(id, text);
   const steerLabel = paint.agent === "claude" ? tr("停止并发送", "Stop and send") : tr("补充", "Steer");
   const sendLabel = running || (!paint.hasDraft && queue.items.length) ? tr("排队发送", "Add to queue") : tr("发送", "Send");
   const placeholder = running || queue.items.length ? tr("接着说，或补充一句…", "Continue or add a detail…")
@@ -371,7 +376,6 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
     if (input.value !== value) input.value = value;
     growInlineInput(input);
   }, [value, editing?.id, phase]);
-  useLayoutEffect(() => { if (!filled) setFollowOpen(false); }, [filled]);
   const setEditing = (next?: InlineSession["editingDraft"]) => {
     if (!session) return;
     if (next?.id !== session.editingDraft?.id) area.current?.focus();
@@ -518,9 +522,9 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
       if (!editing && first && modifier && (event.shiftKey || (!files.length && !media.pending && !fullText().trim())))
         promote(first.id);
       else if (event.shiftKey) return;
-      else if (editing) void submit();
-      else if (modifier && running) void submit(true);
-      else void submit();
+      else if (editing) afterVoice(() => submit());
+      else if (modifier && running) afterVoice(() => submit(true));
+      else afterVoice(() => submit());
     } else {
       if (["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(event.key)) recall.cursor.anchor = -1;
       if (menu && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) setMenu(undefined);
@@ -531,8 +535,8 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
   };
   const insertVoice = (text: string) => {
     const input = area.current;
-    if (!input) return;
-    if (composing.current) { pendingVoice.current = { text, edit: editing?.id }; return; }
+    if (!input) return false;
+    if (composing.current) { pendingVoice.current = { text, edit: editing?.id }; return true; }
     const same = input.value === voiceAt.current.text;
     const from = same ? voiceAt.current.from : input.selectionStart;
     const to = same ? voiceAt.current.to : input.selectionStart;
@@ -543,13 +547,33 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
     const active = input.ownerDocument.activeElement;
     if (!active || active === input || active === input.ownerDocument.body || input.closest(".miao-inline-block")?.contains(active))
       input.focus({ preventScroll: true });
+    flushVoiceWait();
+    return true;
   };
-  const voice = ui && h(VoiceButton, { token: editing ? id + ":edit:" + editing.id : id, focus: () => {
-    const input = area.current;
-    if (!input) return;
-    voiceAt.current = { from: input.selectionStart, to: input.selectionEnd, text: input.value };
-    input.focus({ preventScroll: true });
-  }, help: voiceHelp.show, insert: insertVoice });
+  const speech = useVoiceInput({
+    owner: editing ? id + ":edit:" + editing.id : id,
+    disabled: !ui,
+    help: voiceHelp.show,
+    waitUntilReady: () => composing.current || pendingVoice.current
+      ? new Promise<void>(resolve => { voiceWait.current.push(resolve); })
+      : undefined,
+    insert: insertVoice,
+    focus: () => {
+      const input = area.current;
+      if (!input) return;
+      voiceAt.current = { from: input.selectionStart, to: input.selectionEnd, text: input.value };
+      input.focus({ preventScroll: true });
+    }
+  });
+  const afterVoice = (run: () => void | Promise<void>) => {
+    if (speech.preparing || speech.sendPending) return;
+    if (speech.submitAfterDictation(run)) return;
+    void run();
+  };
+  const canSend = !steering && !media.pending && !queueMedia?.pending && !speech.preparing && !speech.sendPending && (filled || speech.blocksSubmission) && (!editing || !!present);
+  useLayoutEffect(() => { if (!filled && !speech.blocksSubmission) setFollowOpen(false); }, [filled, speech.blocksSubmission]);
+  const canSteer = running && canSend && !files.length && paint.supportsSteer && actions.canSteerLive(id, text);
+  const voice = ui && h(VoiceButton, { token: editing ? id + ":edit:" + editing.id : id, session: speech });
   useLayoutEffect(() => () => { pendingVoice.current = undefined; }, [id, editing?.id]);
   return h(Fragment, null,
     queue.items.length > 0 && h("div", { class: "miao-inline-queue" }, h(Queued, {
@@ -587,7 +611,7 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
       h("textarea", {
         ref: area, class: "miao-inline-input miao-composer-input", rows: 1, value: draft,
         placeholder: folds.length ? "" : placeholder, "aria-label": editing ? tr("编辑待发送消息，回车更新，Esc 取消", "Edit queued message. Press Enter to update or Esc to cancel.") : tr("行内 AI 输入", "Inline AI prompt"),
-        onKeyDown: keydown,
+        onKeyDown: keydown, readOnly: speech.freezesEditor,
         "aria-controls": matches.length ? id + "-mentions" : undefined,
         "aria-activedescendant": matches.length ? id + "-mention-" + highlighted : undefined,
         onPaste: paste,
@@ -610,6 +634,7 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
           const pending = pendingVoice.current;
           pendingVoice.current = undefined;
           if (pending && pending.edit === editing?.id) insertVoice(pending.text);
+          flushVoiceWait();
         },
         onInput: changed
       })),
@@ -619,7 +644,7 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
           h("small", null, present ? tr("编辑待发送消息", "Editing queued message") : tr("消息已离开队列", "Message is no longer queued"))),
         h("button", { type: "button", class: "miao-text-button miao-inline-edit-cancel", onClick: () => setEditing() }, tr("取消", "Cancel")),
         h("button", { type: "button", class: "miao-text-button miao-inline-edit-save",
-          disabled: !canSend, onClick: () => void submit() }, tr("更新 ↵", "Update ↵")),
+          disabled: !canSend, onClick: () => afterVoice(() => submit()) }, tr("更新 ↵", "Update ↵")),
         voice,
         running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: tr("停止", "Stop"), "aria-label": tr("停止", "Stop"),
           onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })))
@@ -633,24 +658,24 @@ function InlineComposer({ paint, actions, selector, area }: PanelProps & { area:
         ui && h("input", { type: "file", ref: picker, multiple: true, hidden: true, accept: CONTEXT_FILE_ACCEPT,
           onChange: event => { add(event.currentTarget.files); event.currentTarget.value = ""; } }),
         selector && h("div", { class: "miao-inline-runtime-host" }, selector),
-        running && filled && h("button", { type: "button", class: "miao-inline-send miao-send",
+        running && canSend && h("button", { type: "button", class: "miao-inline-send miao-send",
           title: tr("排队发送", "Add to queue"), "aria-label": tr("排队发送", "Add to queue"), disabled: !canSend,
-          onClick: () => void submit() }, h(Icon, { name: "send", size: 15 })),
-        running && filled && paint.supportsSteer && !files.length && h("button", { ref: follow, type: "button", class: "miao-icon-button miao-follow-toggle",
+          onClick: () => afterVoice(() => submit()) }, h(Icon, { name: "send", size: 15 })),
+        running && (filled || speech.blocksSubmission) && paint.supportsSteer && !files.length && h("button", { ref: follow, type: "button", class: "miao-icon-button miao-follow-toggle",
           "aria-label": tr("发送方式", "Send options"), title: tr("发送方式", "Send options"), "aria-haspopup": "menu", "aria-expanded": followOpen,
           onClick: () => setFollowOpen(open => !open) }, h(Icon, { name: "down", size: 14 })),
         followOpen && running && paint.supportsSteer && !files.length && h(Popover, { anchor: follow, close: () => setFollowOpen(false), label: tr("发送方式", "Send options"), width: 168,
           children: [
-            h(MenuItem, { text: tr("排队发送", "Add to queue"), hint: "↵", title: tr("排队发送", "Add to queue"), onClick: () => { setFollowOpen(false); void submit(); } }),
+            h(MenuItem, { text: tr("排队发送", "Add to queue"), hint: "↵", title: tr("排队发送", "Add to queue"), onClick: () => { setFollowOpen(false); afterVoice(() => submit()); } }),
             paint.supportsSteer && h(MenuItem, { text: steerLabel, hint: steerHint, title: steerLabel, disabled: !canSteer,
-              onClick: () => { setFollowOpen(false); void submit(true); } })
+              onClick: () => { setFollowOpen(false); afterVoice(() => submit(true)); } })
           ] }),
         running && h("button", { type: "button", class: "miao-stop miao-inline-stop", title: tr("停止", "Stop"), "aria-label": tr("停止", "Stop"),
           onClick: () => actions.stop(id) }, h(Icon, { name: "square", size: 15 })),
         !running && h("button", { type: "button", class: "miao-inline-send miao-send",
           title: sendLabel, "aria-label": sendLabel, disabled: !canSend,
-          onClick: () => void submit() }, h(Icon, { name: "send", size: 15 }))),
-      !editing && !!voiceHelp.text && h("small", { class: "miao-quote-hint miao-voice-help", role: "status", onClick: voiceHelp.hide }, voiceHelp.text)));
+          onClick: () => afterVoice(() => submit()) }, h(Icon, { name: "send", size: 15 }))),
+      !!voiceHelp.text && h("small", { class: "miao-quote-hint miao-voice-help", role: "status", onClick: voiceHelp.hide }, voiceHelp.text)));
 }
 
 function InlinePanel({ paint, actions }: PanelProps) {

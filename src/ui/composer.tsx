@@ -7,7 +7,7 @@ import { uid, type Attachment, type Message } from "../core/types";
 import { AGENT_LABELS, mentionedAnyAgent, type RuntimeChoice, type RuntimeSelection } from "../runtime/runtimeSelection";
 import { CONTEXT_FILE_ACCEPT, isDocumentFile, readDocuments, splitFiles } from "./documentContext";
 import { detectMention, useContextMentions, mentionToken, NoteMentionOption, type ContextMention } from "./noteMention";
-import { useVoiceHelp, VoiceButton } from "./voiceInput";
+import { useVoiceHelp, useVoiceInput, VoiceButton } from "./voiceInput";
 import { choiceEquals, supportsSteer } from "../runtime/chatRuntimeBind";
 import { AgentIcon } from "./agentIcon";
 import { MenuItem, Popover } from "./popover";
@@ -46,6 +46,8 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
   const mentionMenu = useRef<HTMLDivElement>(null);
   // Never borrow the live draft or mutate the queued attachments while editing.
   const [editing, setEditing] = useState<{ id: string; text: string; media?: QueueMedia }>();
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   useLayoutEffect(() => { setEditing(undefined); }, [scope, draft, !!queue?.hidden]);
   const staged = editing?.media;
   useLayoutEffect(() => () => staged?.discard(), [staged]);
@@ -89,7 +91,6 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
   const queued = editing && queue?.items.find(item => item.id === editing.id);
   useLayoutEffect(() => { if (!queued) staged?.discard(); }, [staged, !!queued]);
   const files = editing ? queueMedia?.files ?? queued?.attachments ?? [] : draft.attachments;
-  const editable = queued && queue?.action(queued.id) !== "busy" && !queueMedia?.pending && (!!editing?.text.trim() || !!files.length);
   function currentParts(): { parts: DraftPart[]; chips: QuoteChip[] } {
     if (!editing) return { parts: draft.parts, chips: draft.chips };
     const loaded = loadSent(editing.text);
@@ -104,11 +105,16 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
     area.current?.focus({ preventScroll: true });
   }
   function finish(save: boolean) {
+    const current = editingRef.current;
     if (save) {
-      if (!editable || !queue || !editing) return;
+      const item = current && queue?.items.find(row => row.id === current.id);
+      const media = current?.media;
+      const attached = media?.files ?? item?.attachments ?? [];
+      if (!item || !queue || !current || queue.action(item.id) === "busy" || media?.pending) return;
+      if (!current.text.trim() && !attached.length) return;
       try {
-        if (queueMedia) { queue.edit(queued.id, editing.text, queueMedia.files); queueMedia.commit(); }
-        else queue.edit(queued.id, editing.text);
+        if (media) { queue.edit(item.id, current.text, media.files); media.commit(); }
+        else queue.edit(item.id, current.text);
       }
       catch (failure) { actions.report(failure); return; }
     }
@@ -177,8 +183,6 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
   }, [draft.epoch, draft.text, draft.chips.length, editing?.text, preserveHeightOnSubmit, empty]);
   const canSend = (!stop || (allowQueue && (!comment || comment.toAgent || !!mentioned))) && !disabled && !draft.pending && !sending && (!!draft.chips.length || !!draft.text.trim() || !!draft.attachments.length);
   const steer = requestedSteer && supportsSteer(requestedSteer.runtime.agent) ? requestedSteer : undefined;
-  const canSteer = canSend && steer && !draft.attachments.length && target === mentioned &&
-    choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime);
   function remember() {
     if (editing) return;
     leaveHistory();
@@ -211,7 +215,10 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
     keepFocus.current = !!el && (el.ownerDocument.activeElement === el || keepFocus.current);
   }
   async function send(now = false) {
-    if (!canSend || composing.current) return;
+    if (composing.current) return;
+    const filledNow = !!draft.chips.length || !!draft.text.trim() || !!draft.attachments.length;
+    if (!filledNow || disabled || draft.pending || sending) return;
+    if (stop && !(allowQueue && (!comment || comment.toAgent || !!mentioned))) return;
     const el = area.current;
     keepFocus.current = !!el && (el.ownerDocument.activeElement === el || keepFocus.current);
     cursor.reset();
@@ -287,6 +294,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
   const voiceDraft = useRef(draft);
   const voiceEdit = useRef(editing?.id);
   const pendingVoice = useRef<{ text: string; draft: Draft; edit?: string }>();
+  const voiceWait = useRef<(() => void)[]>([]);
   const restoreVoiceFocus = (el: HTMLElement, caret: number) => {
     const active = el.ownerDocument.activeElement;
     if (active && active !== el && active !== el.ownerDocument.body && !el.closest(".miao-composer")?.contains(active)) return;
@@ -310,7 +318,9 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
       if (!el) return;
       const next = replaceRange(loaded.parts, from, to, [{ type: "text", value: text }]);
       paintEditor(el, next.parts, new Map(loaded.chips.map(item => [item.id, item])));
-      setEditing({ ...editing, text: serializeDraft(next.parts, new Map(loaded.chips.map(item => [item.id, item]))) });
+      const nextEdit = { ...editing, text: serializeDraft(next.parts, new Map(loaded.chips.map(item => [item.id, item]))) };
+      editingRef.current = nextEdit;
+      setEditing(nextEdit);
       restoreVoiceFocus(el, next.caret);
       return;
     }
@@ -321,39 +331,67 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
     painted.current = -1;
     if (el) restoreVoiceFocus(el, next.caret);
   };
-  const voice = <VoiceButton key={scope} token={draft} disabled={disabled || sending} help={voiceHelp.show} insert={text => {
-    if (voiceDraft.current !== draft || voiceEdit.current !== editing?.id) return;
-    if (composing.current) { pendingVoice.current = { text, draft, edit: editing?.id }; return; }
-    applyVoice(text);
-  }} focus={() => {
-    const el = area.current;
-    voiceDraft.current = draft;
-    voiceEdit.current = editing?.id;
-    const fallback = { from: editing ? partsLength(el ? readEditor(el).parts : draft.parts) : draft.caret, to: 0 };
-    fallback.to = fallback.from;
-    voiceRange.current = fallback;
-    if (!el) {
-      voiceSnap.current = offsetText(draft.parts);
-      return;
+  const flushVoiceWait = () => {
+    if (composing.current || pendingVoice.current) return;
+    const waiting = voiceWait.current;
+    voiceWait.current = [];
+    for (const resume of waiting) resume();
+  };
+  const speech = useVoiceInput({
+    owner: editing ? "edit:" + editing.id : draft,
+    disabled: disabled || sending,
+    help: voiceHelp.show,
+    waitUntilReady: () => composing.current || pendingVoice.current
+      ? new Promise<void>(resolve => { voiceWait.current.push(resolve); })
+      : undefined,
+    insert: text => {
+      if (voiceDraft.current !== draft || voiceEdit.current !== editing?.id) return false;
+      if (composing.current) { pendingVoice.current = { text, draft, edit: editing?.id }; return true; }
+      applyVoice(text);
+      flushVoiceWait();
+      return true;
+    },
+    focus: () => {
+      const el = area.current;
+      voiceDraft.current = draft;
+      voiceEdit.current = editing?.id;
+      const fallback = { from: editing ? partsLength(el ? readEditor(el).parts : draft.parts) : draft.caret, to: 0 };
+      fallback.to = fallback.from;
+      voiceRange.current = fallback;
+      if (!el) {
+        voiceSnap.current = offsetText(draft.parts);
+        return;
+      }
+      try {
+        const sel = el.ownerDocument.getSelection();
+        if (sel?.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode)) voiceRange.current = selectionRange(el);
+        else if (!editing) {
+          try { el.focus({ preventScroll: true }); setCaret(el, draft.caret); } catch { /* happy-dom selection */ }
+        } else try { el.focus({ preventScroll: true }); } catch { /* happy-dom selection */ }
+      } catch { /* happy-dom selection */ }
+      voiceSnap.current = offsetText((editing ? readEditor(el) : { parts: draft.parts }).parts);
     }
-    try {
-      const sel = el.ownerDocument.getSelection();
-      if (sel?.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode)) voiceRange.current = selectionRange(el);
-      else if (!editing) {
-        try { el.focus({ preventScroll: true }); setCaret(el, draft.caret); } catch { /* happy-dom selection */ }
-      } else try { el.focus({ preventScroll: true }); } catch { /* happy-dom selection */ }
-    } catch { /* happy-dom selection */ }
-    voiceSnap.current = offsetText((editing ? readEditor(el) : { parts: draft.parts }).parts);
-  }} />;
+  });
+  const afterVoice = (run: () => void | Promise<void>) => {
+    if (speech.preparing || speech.sendPending) return;
+    if (speech.submitAfterDictation(run)) return;
+    void run();
+  };
+  const filled = editing ? !!editing.text.trim() || !!files.length : !!draft.chips.length || !!draft.text.trim() || !!draft.attachments.length;
+  const editable = queued && queue?.action(queued.id) !== "busy" && !queueMedia?.pending && !speech.preparing && (filled || speech.blocksSubmission);
+  const readyToSend = !speech.preparing && !speech.sendPending && (canSend || (speech.blocksSubmission && (!stop || (allowQueue && (!comment || comment.toAgent || !!mentioned))) && !disabled && !draft.pending && !sending));
+  const canSteer = readyToSend && !!steer && !draft.attachments.length && target === mentioned &&
+    choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime);
+  const voice = <VoiceButton key={scope} token={editing ? "edit:" + editing.id : draft} session={speech} disabled={disabled || sending} />;
   const personal = !!comment && !comment.toAgent && !target;
   const followLabel = steer?.runtime.agent === "claude" ? tr("先停下，改说这条", "Stop and send this instead") : tr("现在插话补充", "Send follow-up now");
-  const steerReason = !canSend ? ""
+  const steerReason = !readyToSend ? ""
     : draft.attachments.length ? tr("含图片时请按回车加入队列", "Press Enter to queue a message with images")
     : target && target !== mentioned ? AGENT_LABELS[target] + tr(" 已停用", " is disabled")
     : !steer ? tr("这位伙伴这轮没法中途补充", "This agent can’t take follow-ups during this turn")
     : !choiceEquals(mentioned ? runtime.choiceFor(mentioned) : runtime.value, steer.runtime) ? tr("发送设置和当前回复不同，请按回车加入队列", "Your settings differ from this turn. Press Enter to queue the message.")
     : "";
-  useLayoutEffect(() => { if (!canSend) setFollowOpen(false); }, [canSend]);
+  useLayoutEffect(() => { if (!readyToSend) setFollowOpen(false); }, [readyToSend]);
   useLayoutEffect(() => {
     const el = mentionMenu.current, input = area.current, win = input?.ownerDocument.defaultView;
     if (!el || !input || !win || !matches.length) return;
@@ -391,7 +429,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
     <span id={inputLabelId} hidden>{placeholder}</span>
     <div aria-labelledby={inputLabelId} ref={area} className="miao-composer-input" role="textbox" aria-multiline="true"
       aria-placeholder={editing ? tr("编辑待发送消息", "Edit queued message") : placeholder} data-placeholder={editing ? tr("编辑待发送消息", "Edit queued message") : placeholder}
-      data-empty={empty ? "true" : undefined} contentEditable={!disabled} aria-busy={sending || undefined} aria-controls={matches.length ? menuId : undefined}
+      data-empty={empty ? "true" : undefined} contentEditable={!disabled && !speech.freezesEditor} aria-busy={sending || speech.sendPending || undefined} aria-controls={matches.length ? menuId : undefined}
       aria-expanded={comment ? !!matches.length : undefined}
       onInput={() => { holdHeight.current = false; voiceHelp.hide(); if (!composing.current) sync(); }}
       onCompositionStart={event => {
@@ -409,6 +447,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
         const pending = pendingVoice.current;
         pendingVoice.current = undefined;
         if (pending && pending.draft === draft && pending.edit === editing?.id) applyVoice(pending.text);
+        flushVoiceWait();
       }}
       onKeyUp={() => { if (area.current && !editing) draft.caret = editorCaret(area.current, draft); }}
       onMouseUp={() => { cursor.anchor = -1; if (area.current && !editing) draft.caret = editorCaret(area.current, draft); }}
@@ -490,7 +529,9 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
         }
         if (editing) {
           if (event.key === "Escape" || (event.key === "Enter" && !event.shiftKey)) {
-            event.preventDefault(); event.stopPropagation(); finish(event.key === "Enter");
+            event.preventDefault(); event.stopPropagation();
+            if (event.key === "Enter") afterVoice(() => finish(true));
+            else finish(false);
           } else if (event.key === "Enter") { event.preventDefault(); insertPlain(el, "\n"); sync(false); }
           return;
         }
@@ -535,12 +576,12 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
             return;
           }
         }
-        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!canSend || (event.repeat && restoredOnSend.current)) return;
+        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!readyToSend || (event.repeat && restoredOnSend.current)) return;
           const immediate = event.metaKey || event.ctrlKey;
           if (stop && immediate && !canSteer) {
             actions.report(new Error(steerReason || tr("当前无法插话，请按回车加入队列", "Can’t interrupt now. Press Enter to queue your message."))); return;
           }
-          void send(!!canSteer && immediate); }
+          afterVoice(() => send(!!canSteer && immediate)); }
       }} />
     {editing ? <div class="miao-composer-tools">
       <div class="miao-composer-leading">{queued && queueMedia && <QueueAttachButton media={queueMedia} disabled={disabled} />}<small>{queued ? tr("编辑 · ", "Editing · ") + AGENT_LABELS[queued.runtime?.agent ?? "pi"] : tr("消息已离开队列", "Message no longer queued")}</small></div>
@@ -552,7 +593,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
         } else actions.report(new Error(tr("请先处理输入框中的草稿。", "Send or clear your current draft first.")));
       }}>{tr("转存为草稿", "Save as draft")}</button>}
       <button type="button" class="miao-text-button" aria-label={tr("取消编辑", "Cancel edit")} onClick={() => finish(false)}>{tr("取消", "Cancel")}</button>
-      <button type="button" class="miao-text-button" disabled={!editable} aria-label={!editable ? tr("这条已经发出或内容为空，无法更新", "This message is empty or already sent and can’t be updated.") : tr("更新待发送消息", "Update queued message")} onClick={() => finish(true)}>{tr("更新 ↵", "Update ↵")}</button>
+      <button type="button" class="miao-text-button" disabled={!editable} aria-label={!editable ? tr("这条已经发出或内容为空，无法更新", "This message is empty or already sent and can’t be updated.") : tr("更新待发送消息", "Update queued message")} onClick={() => afterVoice(() => finish(true))}>{tr("更新 ↵", "Update ↵")}</button>
       {voice}
       {stop && <button class="miao-stop" type="button" aria-label={tr("停止生成", "Stop generating")} onClick={stop}><Icon name="square" size={15} /></button>}
     </div> : <>
@@ -579,10 +620,10 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
       {comment && <button class="miao-icon-button miao-add-image" type="button" aria-label={tr("添加图片或文档", "Add image or document")} title={tr("添加图片或文档", "Add image or document")}
         onClick={() => picker.current?.click()} disabled={disabled || sending}><Icon name="image" /></button>}
       {comment && voice}
-      {stop && canSend && <>
+      {stop && readyToSend && <>
         <button class="miao-send" type="button" aria-label={tr("排队发送", "Queue message")}
           onMouseDown={event => event.preventDefault()}
-          onClick={() => { holdComposerFocus(); void send(); }}>
+          onClick={() => { holdComposerFocus(); afterVoice(() => send()); }}>
           <Icon name="send" size={15} />
         </button>
         {steer && <>
@@ -590,9 +631,9 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
             aria-haspopup="menu" aria-expanded={followOpen}
             onClick={() => setFollowOpen(open => !open)}><Icon name="down" size={14} /></button>
           {followOpen && <Popover anchor={follow} close={() => setFollowOpen(false)} label={tr("发送方式", "Send options")} width={followLabel.length > 12 ? 224 : 168}>
-            <MenuItem text={tr("排队发送", "Queue message")} hint="↵" onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); void send(); }} />
+            <MenuItem text={tr("排队发送", "Queue message")} hint="↵" onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); afterVoice(() => send()); }} />
             <MenuItem text={followLabel} hint="⌘↵" disabled={!canSteer} title={steerReason || followLabel}
-              onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); void send(true); }} />
+              onClick={() => { setFollowOpen(false); area.current?.focus({ preventScroll: true }); afterVoice(() => send(true)); }} />
           </Popover>}
         </>}
       </>}
@@ -600,9 +641,9 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
         onClick={stop}><Icon name="square" size={15} /></button>}
       {!stop && <button class="miao-send" type="button"
         aria-label={comment?.sendHint ?? tr("发送", "Send")} title={comment?.sendHint}
-        disabled={!canSend}
+        disabled={!readyToSend}
         onMouseDown={event => event.preventDefault()}
-        onClick={() => { holdComposerFocus(); void send(); }}><Icon name="send" size={15} /></button>}
+        onClick={() => { holdComposerFocus(); afterVoice(() => send()); }}><Icon name="send" size={15} /></button>}
     </div>
     {!!matches.length && area.current && createPortal(<div ref={mentionMenu} class={"miao-mention is-portal" + (actions.notes ? " miao-context-mention" : "")} id={menuId} role="listbox" aria-labelledby={menuId + "-label"}>
       <span id={menuId + "-label"} hidden>{actions.notes ? tr("提及伙伴或笔记", "Mention an agent or note") : tr("提及伙伴", "Mention an agent")}</span>
@@ -614,6 +655,7 @@ export function Composer({ draft, queue, scope, recall, history, actions, runtim
     {quoteHint && <small class="miao-quote-hint">{quoteHint}</small>}
     {voiceHelp.text && <small class="miao-quote-hint miao-voice-help" role="status" onClick={voiceHelp.hide}>{voiceHelp.text}</small>}
     </>}
+    {editing && voiceHelp.text && <small class="miao-quote-hint miao-voice-help" role="status" onClick={voiceHelp.hide}>{voiceHelp.text}</small>}
   </div>
   </>;
 }

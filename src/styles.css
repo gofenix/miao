@@ -463,7 +463,7 @@
   .miao-chat button.miao-note-context { padding-inline: 3px; }
 }
 @container miao-tools (max-width: 300px) {
-  .miao-comment-card .miao-composer-tools button.miao-icon-button { width: 20px; flex-basis: 20px; }
+  .miao-comment-card .miao-composer-tools button.miao-icon-button:not(.miao-voice-button, .miao-voice-stop, .miao-voice-cancel, .miao-voice-dismiss) { width: 20px; flex-basis: 20px; }
   .miao-comment-card .miao-composer-leading { min-width: min-content; gap: 0; }
   .miao-comment-card .miao-runtime-selector > button.miao-pill { padding-inline: 2px; }
   .miao-comment-card .miao-runtime-selector > button.miao-pill > svg:last-child { display: none; }
@@ -472,7 +472,7 @@
 .miao-composer-leading .miao-recipient { max-width: 42%; overflow: hidden; text-overflow: ellipsis; }
 .miao-composer-tools button:is(.miao-send, .miao-stop) {
   display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px; padding: 0;
-  border-radius: 50%; color: var(--miao-send-icon); background: var(--miao-send); border: 0;
+  border-radius: 50%; color: var(--miao-send-icon); background: var(--miao-send); border: 0; flex-shrink: 0;
 }
 .miao-composer-tools button:is(.miao-send, .miao-stop) > svg { stroke-width: 2; }
 .miao-composer-tools button:is(.miao-send, .miao-stop):hover:not(:disabled) {
@@ -1799,40 +1799,75 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .miao-note-option-name, .miao-note-option-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .miao-note-option-name { font-size: 14px; line-height: 20px; color: var(--text-normal); }
 .miao-note-option-folder { font-size: 12px; line-height: 16px; color: var(--text-muted); }
-.miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button,
-.miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button:hover:not(:disabled),
-.miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button:active:not(:disabled) { background: transparent; box-shadow: none; }
+.miao-composer,
+.miao-composer-tools,
+.miao-composer-leading,
+.miao-voice-idle,
+.miao-voice-preview-host { min-width: 0; max-width: 100%; }
+.miao-voice-live { max-width: 100%; }
+.miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button {
+  width: 26px; height: 26px; flex: 0 0 26px; background: transparent; box-shadow: none;
+}
+.miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button:hover:not(:disabled) {
+  background: var(--background-modifier-hover); color: var(--text-normal); box-shadow: none;
+}
 .miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button > svg { width: 16px; height: 16px; }
-.miao-voice-idle { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.miao-voice-idle { display: inline-flex; align-items: center; gap: 4px; }
 .miao-voice-fallback {
   font-size: 12px; line-height: 16px; color: var(--text-muted); white-space: nowrap; padding: 0 2px;
 }
-.miao-voice-preview-host { min-width: 0; max-width: 100%; }
+.miao-voice-preview-host { width: 100%; height: 20px; overflow: hidden; }
 .miao-voice-preview {
-  display: block; min-width: 0; max-width: 100%; margin: 0;
-  font-size: 12px; line-height: 16px; color: var(--text-muted);
-  white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  display: block; width: 100%; height: 20px; max-height: 20px; margin: 0;
+  font-size: 14px; line-height: 20px; color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: clip; scrollbar-width: none;
 }
-.miao-voice-preview::-webkit-scrollbar { display: none; }
+.miao-voice-preview::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .miao-voice-live {
-  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
-  color: var(--text-muted); flex: 0 1 auto;
+  display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box;
+  height: 32px; padding: 0 4px; border-radius: 16px;
+  background: var(--background-secondary); color: var(--text-normal);
+  flex: 0 0 auto; min-width: max-content;
 }
-.miao-voice-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-error); flex: none; }
-.miao-voice-bars { display: inline-flex; align-items: center; gap: 2px; height: 16px; flex: none; }
-.miao-voice-bars > i { display: block; width: 2px; min-height: 3px; border-radius: 1px; background: currentColor; }
-.miao-voice-time { font: 12px/1 var(--font-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--text-muted); flex: none; }
+.miao-voice-bars { display: inline-flex; align-items: center; gap: 2px; height: 16px; flex: none; color: var(--text-normal); }
+.miao-voice-bars > i { display: block; width: 2px; min-height: 3px; border-radius: 1px; background: var(--text-normal); }
+.miao-voice-time { font: 12px/1 var(--font-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--text-normal); flex: none; }
 .miao-voice-status { font-size: 12px; line-height: 16px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button,
-.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button:hover:not(:disabled),
-.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button:active:not(:disabled) {
-  background: transparent; box-shadow: none; color: var(--text-muted);
+.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button {
+  width: 24px; height: 24px; flex: 0 0 24px; background: transparent; box-shadow: none; color: var(--text-normal);
+}
+.miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button:hover:not(:disabled) {
+  background: var(--background-modifier-hover); color: var(--text-normal); box-shadow: none;
 }
 .miao-composer .miao-composer-tools .miao-voice-live button.miao-icon-button > svg { width: 16px; height: 16px; }
-.miao-comment-card .miao-voice-live { max-width: min(100%, 156px); }
-@container miao-tools (max-width: 300px) {
-  .miao-comment-card .miao-voice-bars > i:nth-child(n+4) { display: none; }
-  .miao-comment-card .miao-voice-live { max-width: min(100%, 132px); }
+.miao-composer .miao-voice-live button.miao-text-button {
+  flex: none; height: 24px; min-height: 24px; padding: 0 6px; white-space: nowrap;
+}
+.miao-voice-empty {
+  min-width: 0; padding-inline: 12px; color: var(--text-muted); font-size: 14px; line-height: 20px;
+}
+.miao-voice-error {
+  min-width: 0;
+  background: color-mix(in srgb, var(--text-error, #c00) 8%, var(--background-secondary));
+  color: var(--miao-error-text, var(--text-error, var(--text-normal)));
+}
+.miao-voice-error-text {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; line-height: 16px;
+}
+.miao-composer .miao-voice-help {
+  display: block; max-width: 100%; margin-top: 4px; overflow-wrap: anywhere;
+  color: var(--text-muted); font-size: 12px; line-height: 16px;
+}
+.miao-composer-tools:has(.miao-voice-live) > :is(.miao-send, .miao-stop, .miao-follow-toggle),
+.miao-composer-tools:has(.miao-voice-live) > button.miao-text-button { flex: none; }
+.miao-composer .miao-composer-tools:has(.miao-voice-live),
+.cm-editor .miao-inline-actions:has(.miao-voice-live) { flex-wrap: wrap; row-gap: 4px; }
+.miao-chat .miao-composer-tools:has(.miao-voice-live) { justify-content: flex-end; }
+@container miao-tools (max-width: 400px) {
+  .miao-composer-leading:has(.miao-voice-live) { flex: 1 1 100%; order: -1; flex-wrap: wrap; }
+  .miao-composer-tools > .miao-voice-live { flex: 1 1 100%; order: 1; }
+  .miao-composer-tools:has(> .miao-voice-live) > :not(.miao-voice-live) { order: 0; }
 }
 .miao-queue .miao-queue-item > span.miao-queue-grip {
   display: grid; place-items: center; flex: none; width: 14px; height: 22px; overflow: visible;

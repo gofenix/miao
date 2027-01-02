@@ -147,7 +147,7 @@ it("records locally with a compact meter, timer, stop and cancel", async () => {
   act(() => render(<VoiceButton focus={vi.fn()} help={vi.fn()} insert={insert} />, host));
   expect(button().getAttribute("aria-label")).toBe("开始语音输入");
   await startLocal();
-  expect(live().querySelector(".miao-voice-dot")).toBeTruthy();
+  expect(live().querySelector(".miao-voice-dot")).toBeNull();
   expect(live().querySelectorAll(".miao-voice-bars i")).toHaveLength(5);
   expect(live().querySelector(".miao-voice-time")?.textContent).toBe("00:00");
   expect(live().querySelector(".miao-voice-stop")).toBeTruthy();
@@ -191,14 +191,19 @@ it("shows a clear error when recording or transcription fails", async () => {
   const help = vi.fn();
   act(() => render(<VoiceButton focus={vi.fn()} help={help} insert={vi.fn()} />, host));
   await act(async () => { button().click(); });
-  await vi.waitFor(() => expect(help).toHaveBeenCalledWith("需要麦克风权限"));
+  await vi.waitFor(() => expect(live().querySelector(".miao-voice-error-text")?.textContent).toContain("需要麦克风权限"));
+  expect(help).not.toHaveBeenCalled();
+  expect(live().querySelector(".miao-voice-retry")).toBeTruthy();
+  expect(live().querySelector(".miao-voice-dismiss")).toBeTruthy();
+  act(() => live().querySelector<HTMLButtonElement>(".miao-voice-dismiss")!.click());
 
   const rec = recording();
   act(() => render(<VoiceButton focus={vi.fn()} help={help} insert={vi.fn()} />, host));
   await startLocal();
   await act(async () => { live().querySelector<HTMLButtonElement>(".miao-voice-stop")!.click(); });
   await act(async () => { rec.reject(new Error("本地语音转写失败。")); });
-  await vi.waitFor(() => expect(help).toHaveBeenCalledWith("本地语音转写失败。"));
+  await vi.waitFor(() => expect(live().querySelector(".miao-voice-error-text")?.textContent).toContain("本地语音转写失败。"));
+  expect(help).not.toHaveBeenCalled();
 });
 
 function composer(draft = new Draft()) {
@@ -274,11 +279,16 @@ it("waits for the microphone without timing and can cancel", async () => {
 it("hints when transcription is empty", async () => {
   const rec = recording();
   const help = vi.fn();
-  act(() => render(<VoiceButton focus={vi.fn()} help={help} insert={vi.fn()} />, host));
+  const insert = vi.fn();
+  act(() => render(<VoiceButton focus={vi.fn()} help={help} insert={insert} />, host));
   await startLocal();
   await act(async () => { live().querySelector<HTMLButtonElement>(".miao-voice-stop")!.click(); });
   await act(async () => { rec.complete("   "); });
-  await vi.waitFor(() => expect(help).toHaveBeenCalledWith("没有识别到语音。"));
+  await vi.waitFor(() => expect(live().classList.contains("miao-voice-empty")).toBe(true));
+  expect(live().textContent).toBe("没有听到语音");
+  expect(insert).not.toHaveBeenCalled();
+  expect(help).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(button()).toBeTruthy(), { timeout: 3500 });
 });
 
 it("keeps the live composer caret instead of resetting it before recording", async () => {
@@ -493,12 +503,13 @@ it("offers system dictation after a helper error without switching automatically
   const dictation = { start: () => calls.push("start"), stop: () => calls.push("stop") };
   act(() => render(<VoiceButton focus={() => calls.push("focus")} help={help} dictation={dictation} insert={vi.fn()} />, host));
   await act(async () => { button().click(); });
-  await vi.waitFor(() => expect(help).toHaveBeenCalledWith(expect.stringContaining("缺少语言包")));
-  expect(calls).toEqual(["focus"]);
+  await vi.waitFor(() => expect(live().querySelector(".miao-voice-error-text")?.textContent).toContain("缺少语言包"));
+  expect(help).not.toHaveBeenCalled();
+  expect(calls).toEqual(["focus", "focus"]);
   const fallback = host.querySelector<HTMLButtonElement>(".miao-voice-fallback")!;
   expect(fallback).toBeTruthy();
   act(() => fallback.click());
-  expect(calls).toEqual(["focus", "focus", "start"]);
+  expect(calls).toEqual(["focus", "focus", "focus", "start"]);
 });
 
 it("checks native voice availability once per button lifetime", () => {
@@ -515,6 +526,245 @@ it("shows a helper error that arrives while recording", async () => {
   act(() => render(<VoiceButton focus={vi.fn()} help={help} insert={vi.fn()} dictation={null} />, host));
   await startLocal();
   act(() => rec.error(new Error("缺少语言包")));
-  await vi.waitFor(() => expect(help).toHaveBeenCalledWith("缺少语言包"));
+  await vi.waitFor(() => expect(live().querySelector(".miao-voice-error-text")?.textContent).toContain("缺少语言包"));
+  expect(help).not.toHaveBeenCalled();
+  act(() => live().querySelector<HTMLButtonElement>(".miao-voice-dismiss")!.click());
   expect(button()).toBeTruthy();
+});
+
+const press = (el: EventTarget, key: string) =>
+  act(() => { el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+
+it("blocks send while the microphone is preparing", async () => {
+  voice.local = true;
+  voice.start.mockImplementation(() => new Promise(() => {}));
+  const c = composer(new Draft("已有草稿"));
+  await act(async () => { button().click(); });
+  await vi.waitFor(() => expect(live().textContent).toContain("等待麦克风…"));
+  expect(host.querySelector<HTMLButtonElement>(".miao-send")!.disabled).toBe(true);
+  press(host.querySelector(".miao-composer-input")!, "Enter");
+  expect(c.submit).not.toHaveBeenCalled();
+});
+
+it("sends after dictation when Enter is pressed while recording, even from an empty draft", async () => {
+  const rec = recording();
+  const c = composer(new Draft());
+  await startLocal();
+  expect(host.querySelector<HTMLButtonElement>(".miao-send")!.disabled).toBe(false);
+  press(host.querySelector(".miao-composer-input")!, "Enter");
+  expect(c.submit).not.toHaveBeenCalled();
+  await act(async () => { rec.complete("直接发出"); });
+  await vi.waitFor(() => expect(c.submit).toHaveBeenCalledOnce());
+  expect(c.submit.mock.calls[0]![0]).toContain("直接发出");
+});
+
+it("does not send twice if Enter is pressed again while transcribing", async () => {
+  const rec = recording();
+  const c = composer(new Draft("原稿"));
+  await startLocal();
+  const area = host.querySelector(".miao-composer-input")!;
+  press(area, "Enter");
+  press(area, "Enter");
+  await act(async () => { rec.complete("补一句"); });
+  await vi.waitFor(() => expect(c.submit).toHaveBeenCalledOnce());
+});
+
+it("does not send when recording is cancelled, fails, or has no speech", async () => {
+  const rec = recording();
+  const c = composer(new Draft());
+  await startLocal();
+  press(host.querySelector(".miao-composer-input")!, "Enter");
+  act(() => live().querySelector<HTMLButtonElement>(".miao-voice-cancel")!.click());
+  rec.complete("不该发出");
+  await act(async () => {});
+  expect(c.submit).not.toHaveBeenCalled();
+
+  const failed = recording();
+  await startLocal();
+  press(host.querySelector(".miao-composer-input")!, "Enter");
+  await act(async () => { failed.reject(new Error("转写失败")); });
+  await vi.waitFor(() => expect(live().classList.contains("miao-voice-error")).toBe(true));
+  expect(c.submit).not.toHaveBeenCalled();
+  act(() => live().querySelector<HTMLButtonElement>(".miao-voice-dismiss")!.click());
+
+  const empty = recording();
+  await startLocal();
+  press(host.querySelector(".miao-composer-input")!, "Enter");
+  await act(async () => { empty.complete("  "); });
+  await vi.waitFor(() => expect(live().classList.contains("miao-voice-empty")).toBe(true));
+  expect(c.submit).not.toHaveBeenCalled();
+});
+
+it("cancels only the current recording on Escape and keeps the draft", async () => {
+  recording();
+  const draft = new Draft("留下原稿");
+  const c = composer(draft);
+  await startLocal();
+  press(document, "Escape");
+  expect(draft.text).toBe("留下原稿");
+  expect(button()).toBeTruthy();
+  expect(c.submit).not.toHaveBeenCalled();
+});
+
+it("sends a comment after dictation", async () => {
+  const rec = recording();
+  const runtime = new RuntimeSelection({ pi: load, codex: load }, choice, vi.fn());
+  const submit = vi.fn();
+  act(() => render(<Composer draft={new Draft()} runtime={runtime} submit={submit}
+    comment={{ toAgent: true, set: vi.fn() }} actions={{ attach: vi.fn(), remove: vi.fn(), report: vi.fn() }} placeholder="评论" />, host));
+  await startLocal();
+  press(host.querySelector(".miao-composer-input")!, "Enter");
+  await act(async () => { rec.complete("评论语音"); });
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  expect(submit.mock.calls[0]![0]).toContain("评论语音");
+});
+
+it("updates a queued composer edit after dictation", async () => {
+  const rec = recording();
+  const queue = {
+    items: [{ id: "q1", text: "排队原文", runtime: choice, attachments: [] as { path: string; name: string }[] }],
+    action: () => "steer" as const,
+    promote: vi.fn(), edit: vi.fn(), remove: vi.fn()
+  };
+  const runtime = new RuntimeSelection({ pi: load, codex: load }, choice, vi.fn());
+  act(() => render(<Composer queue={queue} draft={new Draft("旁边草稿")} runtime={runtime} submit={vi.fn()}
+    actions={{ attach: vi.fn(), remove: vi.fn(), report: vi.fn() }} placeholder="输入" />, host));
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="编辑待发送消息"]')!.click());
+  await vi.waitFor(() => expect(host.querySelector(".miao-composer-input")?.textContent).toBe("排队原文"));
+  await startLocal();
+  press(host.querySelector(".miao-composer-input")!, "Enter");
+  await act(async () => { rec.complete("补一句"); });
+  await vi.waitFor(() => expect(queue.edit).toHaveBeenCalled());
+  expect(String(queue.edit.mock.calls[0]![1])).toContain("补一句");
+});
+
+it("sends inline AI after dictation", async () => {
+  const rec = recording();
+  const report = vi.fn();
+  const execute = vi.fn(({ request }: DocJob) => new Promise<DocResult>(resolve => {
+    request.signal.addEventListener("abort", () => resolve({ status: "stopped", segments: [], text: "" }));
+  }));
+  const inline = new InlineAgent(
+    { read: async () => "text", update: vi.fn(), readTitle: async () => "n", renameTitle: vi.fn() },
+    execute, new PresenceBoard(), report, () => choice
+  );
+  const runtime = new RuntimeSelection({ pi: load, codex: load }, choice, vi.fn());
+  const ui = { report, remove: vi.fn(async () => {}), attach: vi.fn() };
+  const view = new EditorView({ doc: "text", parent: document.body,
+    extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report, runtime, ui })] });
+  inline.openCompose("n.md", 0);
+  const find = <T extends HTMLElement>(selector: string) => vi.waitFor(() => {
+    const el = view.dom.querySelector<T>(selector);
+    if (!el) throw new Error(selector);
+    return el;
+  });
+  try {
+    const area = await find<HTMLTextAreaElement>(".miao-inline-input");
+    await act(async () => { (await find<HTMLButtonElement>(".miao-voice-button")).click(); });
+    await vi.waitFor(() => expect(view.dom.querySelector(".miao-voice-stop")).toBeTruthy());
+    press(area, "Enter");
+    await act(async () => { rec.complete("行内语音"); });
+    await vi.waitFor(() => expect(execute).toHaveBeenCalled());
+  } finally { view.destroy(); view.dom.remove(); inline.dispose(); }
+});
+
+it("updates a queued inline edit after dictation", async () => {
+  const rec = recording();
+  const report = vi.fn();
+  const execute = vi.fn(({ request }: DocJob) => new Promise<DocResult>(resolve => {
+    request.signal.addEventListener("abort", () => resolve({ status: "stopped", segments: [], text: "" }));
+  }));
+  const inline = new InlineAgent(
+    { read: async () => "text", update: vi.fn(), readTitle: async () => "n", renameTitle: vi.fn() },
+    execute, new PresenceBoard(), report, () => choice
+  );
+  const runtime = new RuntimeSelection({ pi: load, codex: load }, choice, vi.fn());
+  const ui = { report, remove: vi.fn(async () => {}), attach: vi.fn() };
+  const view = new EditorView({ doc: "text", parent: document.body,
+    extensions: [inlineAiEditorExtension({ inline, path: () => "n.md", report, runtime, ui })] });
+  const session = inline.openCompose("n.md", 0);
+  const find = <T extends HTMLElement>(selector: string) => vi.waitFor(() => {
+    const el = view.dom.querySelector<T>(selector);
+    if (!el) throw new Error(selector);
+    return el;
+  });
+  try {
+    await find(".miao-inline-input");
+    await inline.send(session.id, "start", undefined, true);
+    await inline.send(session.id, "排队原文", undefined, true);
+    (await find('[aria-label="编辑待发送消息"]')).click();
+    const area = await find<HTMLTextAreaElement>(".miao-inline-input");
+    await vi.waitFor(() => expect(area.value).toBe("排队原文"));
+    await act(async () => { (await find<HTMLButtonElement>(".miao-voice-button")).click(); });
+    await vi.waitFor(() => expect(view.dom.querySelector(".miao-voice-stop")).toBeTruthy());
+    press(area, "Enter");
+    await act(async () => { rec.complete("补一句"); });
+    await vi.waitFor(() => expect(inline.queueOf(session.id).some(item => item.text.includes("补一句"))).toBe(true));
+    expect(session.inputDraft ?? "").not.toContain("补一句");
+  } finally { view.destroy(); view.dom.remove(); inline.dispose(); }
+});
+
+it("re-enables another mounted composer after the recording owner releases", async () => {
+  recording();
+  const runtime = new RuntimeSelection({ pi: load, codex: load }, choice, vi.fn());
+  const actions = { attach: vi.fn(), remove: vi.fn(), report: vi.fn() };
+  act(() => render(<>
+    <Composer draft={new Draft("对话")} runtime={runtime} submit={vi.fn()} actions={actions} placeholder="输入" />
+    <Composer draft={new Draft()} runtime={runtime} submit={vi.fn()} comment={{ toAgent: true, set: vi.fn() }}
+      actions={actions} placeholder="评论" />
+  </>, host));
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".miao-voice-button")];
+  expect(buttons()).toHaveLength(2);
+  await act(async () => { buttons()[0]!.click(); });
+  await vi.waitFor(() => expect(live()?.querySelector(".miao-voice-stop")).toBeTruthy());
+  expect(buttons()).toHaveLength(1);
+  expect(buttons()[0]!.disabled).toBe(true);
+  act(() => live().querySelector<HTMLButtonElement>(".miao-voice-cancel")!.click());
+  await vi.waitFor(() => expect(buttons()).toHaveLength(2));
+  expect(buttons().every(item => !item.disabled)).toBe(true);
+});
+
+it("keeps a newer recording of the same owner when an earlier start finishes late", async () => {
+  let finishFirst: ((session: { stop: () => Promise<string> }) => void) | undefined;
+  const rec = recording();
+  voice.start.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+  const insert = vi.fn();
+  act(() => render(<VoiceButton focus={vi.fn()} help={vi.fn()} insert={insert} />, host));
+  await act(async () => { button().click(); });
+  await vi.waitFor(() => expect(live().textContent).toContain("等待麦克风…"));
+  act(() => live().querySelector<HTMLButtonElement>(".miao-voice-cancel")!.click());
+  await startLocal();
+  finishFirst?.({ stop: async () => "迟了" });
+  await act(async () => {});
+  expect(live()?.querySelector(".miao-voice-stop")).toBeTruthy();
+  expect(insert).not.toHaveBeenCalled();
+  await act(async () => { live().querySelector<HTMLButtonElement>(".miao-voice-stop")!.click(); });
+  await act(async () => { rec.complete("新录音"); });
+  await vi.waitFor(() => expect(insert).toHaveBeenCalledWith("新录音"));
+});
+
+it("does not swallow Escape in another editor after a finished empty or error prompt", async () => {
+  const rec = recording();
+  act(() => render(<VoiceButton focus={vi.fn()} help={vi.fn()} insert={vi.fn()} />, host));
+  await startLocal();
+  await act(async () => { live().querySelector<HTMLButtonElement>(".miao-voice-stop")!.click(); });
+  await act(async () => { rec.complete("   "); });
+  await vi.waitFor(() => expect(live().classList.contains("miao-voice-empty")).toBe(true));
+  const outside = document.body.appendChild(document.createElement("textarea"));
+  const emptyEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  outside.dispatchEvent(emptyEsc);
+  expect(emptyEsc.defaultPrevented).toBe(false);
+  outside.remove();
+  act(() => render(null, host));
+
+  voice.local = true;
+  voice.start.mockRejectedValue(new Error("需要麦克风权限"));
+  act(() => render(<VoiceButton focus={vi.fn()} help={vi.fn()} insert={vi.fn()} />, host));
+  await act(async () => { button().click(); });
+  await vi.waitFor(() => expect(live().classList.contains("miao-voice-error")).toBe(true));
+  const editor = document.body.appendChild(document.createElement("textarea"));
+  const errorEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  editor.dispatchEvent(errorEsc);
+  expect(errorEsc.defaultPrevented).toBe(false);
+  editor.remove();
 });
