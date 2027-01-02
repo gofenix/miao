@@ -1,7 +1,7 @@
 {
   "id": "miao",
   "name": "Miao",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "minAppVersion": "1.8.7",
   "description": "Write and edit Markdown with AI agents like Claude Code and Codex. Discuss a passage in the margin, rewrite it inline, or chat across your vault.",
   "author": "gofenix",
