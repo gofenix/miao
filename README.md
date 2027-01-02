@@ -39,7 +39,7 @@ Miao runs locally installed CLI agents using your existing login and model confi
 
 ## Current Host & Roadmap
 
-- **Available now — Obsidian Desktop (0.1.13)** — All features above for Obsidian Desktop 1.8.7+.
+- **Available now — Obsidian Desktop (0.1.14)** — All features above for Obsidian Desktop 1.8.7+.
 - **Next — Standalone Desktop App** — Open any local Markdown folder directly (compatible with existing Obsidian vaults, zero migration), built on the same host-agnostic core (`src/core`) and agent runtime (`src/runtime`).
 
 ## Install (Obsidian Edition)
@@ -75,12 +75,12 @@ Requires Obsidian Desktop 1.8.7+ and at least one supported CLI working in your 
 ## Privacy, Network & Local Access
 
 - **Network use & accounts** — Miao itself makes no direct external network requests and collects no telemetry or analytics. It invokes your locally installed AI CLI (`Pi`, `Claude Code`, `Codex`, `Antigravity`, or `OpenCode`), which sends prompts and referenced note context to the model provider you configured using your own account or API credentials.
-- **Files outside the vault** — In addition to commands or files an agent may access while **Full Access** is enabled (configurable at the bottom of Settings), Miao extracts its bundled helper scripts (`miao-history.cjs`, `miao-history-pi.js`) to `~/.config/miao/helpers/` and uses temporary directories in your OS temp folder for diffing, undo, and turn-scoped MCP tool IPC.
-- **Optional local voice** — If a local OpenAI `whisper` CLI, `ffmpeg`, and an already cached model are present, Miao can use the microphone on demand, transcribe locally, put the result only in the current draft, and delete temporary files. It does not download models. If those pieces are missing, voice input uses system dictation or help, which the OS handles.
+- **Files outside the vault** — In addition to commands or files an agent may access while **Full Access** is enabled (configurable at the bottom of Settings), Miao extracts its bundled helpers (`miao-history.cjs`, `miao-history-pi.js`, and on supported Macs the Apple Speech helper) to `~/.config/miao/helpers/` and uses temporary directories in your OS temp folder for diffing, undo, and turn-scoped MCP tool IPC.
+- **Optional local voice** — On macOS 26 or later with Apple Silicon, Miao can transcribe microphone audio on this Mac with Apple Speech. The helper is already inside the plugin; first use copies it to your private helpers folder. It reads audio from Miao and does not keep recordings. Apple Speech uses language resources supplied by macOS; if a needed language pack is missing, the system may ask to download it. Miao itself does not download speech models. If Apple Speech is unavailable, voice input uses system dictation or help, which the OS handles. Installing the plugin does not require Xcode or extra command-line tools.
 
 ## Development
 
-Requires Node.js 20+.
+Requires Node.js 20+. A macOS build with SDK 26+ embeds the Apple Speech helper; Linux, preview, and older SDKs still produce a working plugin that falls back to system dictation. People who install a release do not need Xcode.
 
 ```sh
 npm ci

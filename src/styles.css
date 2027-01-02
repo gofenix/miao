@@ -1803,6 +1803,17 @@ button.miao-menu-item.is-stack { align-items: flex-start; padding-top: 6px; padd
 .miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button:hover:not(:disabled),
 .miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button:active:not(:disabled) { background: transparent; box-shadow: none; }
 .miao-composer .miao-composer-tools button.miao-icon-button.miao-voice-button > svg { width: 16px; height: 16px; }
+.miao-voice-idle { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.miao-voice-fallback {
+  font-size: 12px; line-height: 16px; color: var(--text-muted); white-space: nowrap; padding: 0 2px;
+}
+.miao-voice-preview-host { min-width: 0; max-width: 100%; }
+.miao-voice-preview {
+  display: block; min-width: 0; max-width: 100%; margin: 0;
+  font-size: 12px; line-height: 16px; color: var(--text-muted);
+  white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
+.miao-voice-preview::-webkit-scrollbar { display: none; }
 .miao-voice-live {
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
   color: var(--text-muted); flex: 0 1 auto;
